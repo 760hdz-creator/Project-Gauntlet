@@ -547,6 +547,12 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   pack link (Google Drive, optional). Packages checked: no disc files, no lifted code, template APK has no libmain/game.
   Old history (8f8fc8c..2504216) still has assets/pdb_match.tsv (function names from the PDB); user told, left as is.
 
+- RELEASED v0.2.3 (2026-12-03, GitLab + forge; setup, Windows zip, Linux package built in WSL from the tag into ~/gt/rel023):
+  forge issue #1 (install on a USB D: drive fails, moved folder asks to reinstall). launcher.exe without --launcher is the launcher
+  of its folder; a moved install re-registers (shortcuts, InstallLocation, uninstall entry); Unpack reports the failing step + tar
+  output (%TEMP%\ProjectGauntlet-setup.log) and accepts a non-zero tar exit when VERSION (the payload's last entry) is back.
+  The D: cause is NOT confirmed (non-C NTFS works; exFAT untested, needs admin): waiting for the reporter's error text and file system.
+  Not done: setup over the same installed version still rebuilds (2 min) on Yes.
 - RELEASED v0.2.2 (tag cb83482, 2026-11-25): GitLab + forge, setup, Windows zip and Linux package; downloads from both match the
   notes. Not yet submitted to RecompLauncher.
 - 2026-11-25 RECOMPLAUNCHER + NO VISUAL STUDIO (0.2.2). Same as

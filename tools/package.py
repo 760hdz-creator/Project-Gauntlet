@@ -88,8 +88,9 @@ def main():
     if bad:
         sys.exit("FORBIDDEN files staged: " + ", ".join(map(str, bad[:10])))
     zpath = ROOT / "dist" / "payload.zip"
+    # VERSION goes last: the setup deletes it before unpacking and takes its return as proof the whole kit was written
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for p in sorted(out.rglob("*")):
+        for p in sorted(out.rglob("*"), key=lambda p: (p.relative_to(out).as_posix() == "VERSION", p)):
             if p.is_file():
                 z.write(p, p.relative_to(out).as_posix())
     print(f"staged {len(files)} tracked files + python {PY_VER} + capstone {capstone.__version__} -> {zpath} "

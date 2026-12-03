@@ -226,19 +226,68 @@ template <class F> static int RunLines(std::wstring cmd, const std::wstring& cwd
 }
 
 // ---- install / update worker ----
+static std::wstring ErrorText(DWORD e) {
+    wchar_t* m = nullptr;
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, e,
+                   0, (LPWSTR)&m, 0, nullptr);
+    std::wstring s = m ? m : L"";
+    LocalFree(m);
+    while (!s.empty() && (s.back() == L'\n' || s.back() == L'\r' || s.back() == L' ')) s.pop_back();
+    return s + L" (error " + std::to_wstring(e) + L")";
+}
+// Unpacks the kit into dir. On failure g_error says which step failed and why; the same text and tar's output go to
+// %TEMP%\ProjectGauntlet-setup.log (dir\build\setup.log does not exist yet at this point).
 static bool Unpack(const std::wstring& dir) {
     PostStatus(L"Copying files...");
-    CreateDirectoryW(dir.c_str(), nullptr);
-    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    wchar_t tmp[MAX_PATH] = L"";
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring tlog = std::wstring(tmp) + L"ProjectGauntlet-setup.log", out;
+    auto fail = [&](const std::wstring& what) {
+        g_error = L"Could not write the files to " + dir + L".\n\n" + what + L"\n\nDetails: " + tlog;
+        if (FILE* f = _wfopen(tlog.c_str(), L"w, ccs=UTF-8")) {
+            fwprintf(f, L"Project Gauntlet setup %ls\nfolder: %ls\n%ls\n\ntar output:\n%ls\n", kVersion, dir.c_str(),
+                     what.c_str(), out.c_str());
+            fclose(f);
+        }
+        return false;
+    };
+    int r = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    if (r != ERROR_SUCCESS && r != ERROR_ALREADY_EXISTS && r != ERROR_FILE_EXISTS)
+        return fail(L"Creating the folder failed: " + ErrorText(r));
     std::wstring zip = dir + L"\\payload.zip";
-    if (!WriteResource(IDR_PAYLOAD, zip)) return false;
+    if (!WriteResource(IDR_PAYLOAD, zip)) return fail(L"Writing payload.zip failed: " + ErrorText(GetLastError()));
+    DeleteFileW((dir + L"\\VERSION").c_str());   // comes back from this payload: proof the unpack wrote the new kit
     wchar_t sys[MAX_PATH];
     GetSystemDirectoryW(sys, MAX_PATH);
     int code = RunLines(L"\"" + std::wstring(sys) + L"\\tar.exe\" -xf \"" + zip + L"\" -C \"" + dir + L"\"", L"",
-                        [](const std::string&) {});
+                        [&](const std::string& l) { out += Widen(l) + L"\n"; });
     DeleteFileW(zip.c_str());
     WriteResource(IDR_SETUP_ICON, dir + L"\\gauntlet.ico");
-    return code == 0;
+    // tar also exits non-zero on warnings (file times or attributes it cannot set, e.g. on some USB drives):
+    // the unpack counts as done when the kit's key files are there
+    if (code == 0 || (Exists(dir + L"\\VERSION") && Exists(dir + L"\\python\\python.exe") &&
+                      Exists(dir + L"\\tools\\gt_build.py")))
+        return true;
+    std::wstring last = out;   // tar's last lines say what went wrong
+    if (last.size() > 400) last = L"..." + last.substr(last.size() - 400);
+    return fail(L"Unpacking failed (tar exit code " + std::to_wstring(code) + L")." + (last.empty() ? L"" : L"\n" + last));
+}
+
+// Shortcuts (the ticked ones, and the existing ones: older ones pointed at gauntlet.exe or at a folder the player has
+// since moved), the per-user record and the uninstall entry, all for the install in dir.
+static void Register(const std::wstring& dir, bool desktop, bool startMenu) {
+    std::wstring un = dir + L"\\launcher.exe";
+    std::wstring desk = KnownDir(FOLDERID_Desktop) + L"\\" + kShortcut, sm = KnownDir(FOLDERID_Programs) + L"\\" + kShortcut;
+    if (desktop || Exists(desk)) MakeShortcut(desk, un, dir, L"--launcher");
+    if (startMenu || Exists(sm)) MakeShortcut(sm, un, dir, L"--launcher");
+    SetReg(HKEY_CURRENT_USER, kRegKey, L"InstallLocation", dir);
+    SetReg(HKEY_CURRENT_USER, kRegKey, L"Version", kVersion);
+    SetReg(HKEY_CURRENT_USER, kUninstKey, L"DisplayName", kAppName);
+    SetReg(HKEY_CURRENT_USER, kUninstKey, L"DisplayVersion", kVersion);
+    SetReg(HKEY_CURRENT_USER, kUninstKey, L"Publisher", L"8gram Labs");
+    SetReg(HKEY_CURRENT_USER, kUninstKey, L"DisplayIcon", dir + L"\\gauntlet.ico");
+    SetReg(HKEY_CURRENT_USER, kUninstKey, L"InstallLocation", dir);
+    SetReg(HKEY_CURRENT_USER, kUninstKey, L"UninstallString", L"\"" + un + L"\" --uninstall --dir \"" + dir + L"\"");
 }
 
 static void Work(std::wstring iso, std::wstring dir, std::wstring hd, bool desktop, bool startMenu, bool update) {
@@ -247,7 +296,7 @@ static void Work(std::wstring iso, std::wstring dir, std::wstring hd, bool deskt
     g_ok = false;
     auto done = [&](bool ok) { g_ok = ok; g_doneDir = dir; PostMessageW(g_wnd, WM_APP_DONE, ok, 0); CoUninitialize(); };
     PostProgress(2);
-    if (!Unpack(dir)) { g_error = L"Could not write the files to " + dir + L"."; return done(false); }
+    if (!Unpack(dir)) return done(false);
     PostProgress(5);
     std::wstring cmd = L"\"" + dir + L"\\python\\python.exe\" -I \"" + dir + L"\\tools\\gt_build.py\" --root \"" + dir +
                        L"\" --version " + kVersion;
@@ -295,25 +344,13 @@ static void Work(std::wstring iso, std::wstring dir, std::wstring hd, bool deskt
         g_error = L"Could not write " + dir + L"\\launcher.exe (is the launcher still open?).";
         return done(false);
     }
-    std::wstring un = dir + L"\\launcher.exe";
     DeleteFileW((dir + L"\\uninstall.exe").c_str());   // 0.1.0 kept the uninstaller there
     if (!hd.empty()) {
         IniSet(dir, L"launcher", L"HdFolder", hd);
         IniSet(dir, L"settings", L"GT_HDTEX", hd);
     }
     if (g_portable) { PostProgress(100); return done(true); }
-    // shortcuts: the ticked ones, and on an update the existing ones (older ones pointed at gauntlet.exe)
-    std::wstring desk = KnownDir(FOLDERID_Desktop) + L"\\" + kShortcut, sm = KnownDir(FOLDERID_Programs) + L"\\" + kShortcut;
-    if (desktop || Exists(desk)) MakeShortcut(desk, un, dir, L"--launcher");
-    if (startMenu || Exists(sm)) MakeShortcut(sm, un, dir, L"--launcher");
-    SetReg(HKEY_CURRENT_USER, kRegKey, L"InstallLocation", dir);
-    SetReg(HKEY_CURRENT_USER, kRegKey, L"Version", kVersion);
-    SetReg(HKEY_CURRENT_USER, kUninstKey, L"DisplayName", kAppName);
-    SetReg(HKEY_CURRENT_USER, kUninstKey, L"DisplayVersion", kVersion);
-    SetReg(HKEY_CURRENT_USER, kUninstKey, L"Publisher", L"8gram Labs");
-    SetReg(HKEY_CURRENT_USER, kUninstKey, L"DisplayIcon", dir + L"\\gauntlet.ico");
-    SetReg(HKEY_CURRENT_USER, kUninstKey, L"InstallLocation", dir);
-    SetReg(HKEY_CURRENT_USER, kUninstKey, L"UninstallString", L"\"" + un + L"\" --uninstall --dir \"" + dir + L"\"");
+    Register(dir, desktop, startMenu);
     PostProgress(100);
     done(true);
 }
@@ -1268,7 +1305,15 @@ static int Prepare(const std::wstring& game, const std::wstring& dir) {
     }
     if (!GameClosed(dir)) { Out("Project Gauntlet is running. Close the game, then try again.\n"); return 1; }
     Out("progress 0.01 Copying files\n");
-    if (!Unpack(dir)) { Out("Could not write the files to the game's folder.\n"); return 1; }
+    if (!Unpack(dir)) {
+        std::wstring e = g_error;
+        for (auto& c : e) if (c == L'\n') c = L' ';
+        int n = WideCharToMultiByte(CP_UTF8, 0, e.c_str(), (int)e.size(), nullptr, 0, nullptr, nullptr);
+        std::string s(n, 0);
+        WideCharToMultiByte(CP_UTF8, 0, e.c_str(), (int)e.size(), s.data(), n, nullptr, nullptr);
+        Out(s + "\n");
+        return 1;
+    }
     std::wstring cmd = L"\"" + dir + L"\\python\\python.exe\" -I -B \"" + dir + L"\\tools\\gt_build.py\" --progress --root \"" + dir +
                        L"\" --version " + kVersion;
     if (!game.empty()) cmd += L" --game \"" + game + L"\"";
@@ -1328,6 +1373,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         dirArg = rl;
         if (!update && !uninstall && Exists(dirArg + L"\\gauntlet.exe")) launcher = true;
     }
+    // launcher.exe opened from its folder without --launcher (Explorer, or a folder the player moved): it is the launcher
+    if (!launcher && !update && !uninstall && dirArg.empty() && isoArg.empty() && !*rl) {
+        wchar_t self[MAX_PATH];
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        const wchar_t* name = wcsrchr(self, L'\\');
+        if (name && !_wcsicmp(name + 1, L"launcher.exe") && Exists(ExeDir() + L"\\gauntlet.exe")) launcher = true;
+    }
     if (launcher) {   // the installed copy: its own folder is the install
         g_instDir = dirArg.empty() ? ExeDir() : dirArg;
         if (!Exists(g_instDir + L"\\gauntlet.exe")) {
@@ -1336,6 +1388,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             return 1;
         }
         g_launcher = true;
+        // the folder was moved (the recorded install is gone): shortcuts, record and uninstall entry follow it
+        std::wstring reg = GetReg(L"InstallLocation");
+        if (!g_portable && (reg.empty() || !Exists(reg + L"\\gauntlet.exe"))) Register(g_instDir, false, false);
         kPanel = {60, 50, 800, 850};
     }
     std::wstring dir = dirArg.empty() ? DefaultDir() : dirArg;

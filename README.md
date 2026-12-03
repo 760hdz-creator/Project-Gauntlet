@@ -114,6 +114,11 @@ Left: the original textures. Right: the HD pack. The yellow box on each full vie
    the first time and about 1 minute for updates.
 4. Start the game with the **Project Gauntlet** shortcut. It opens the launcher.
 
+`launcher.exe` in the install folder opens the launcher too. You can move the install folder later, for example to
+another drive: start `launcher.exe` from the new place once and it moves the shortcuts and the uninstall entry with
+it (0.2.3 and newer). If the setup cannot write to the folder you chose, its error says which step failed and why;
+the details are also in `%TEMP%\ProjectGauntlet-setup.log`. Please attach that file to a bug report.
+
 ![Installer](docs/images/installer.jpg)
 
 Without an installer: `ProjectGauntlet-<version>-Windows-x64.zip` from the same page.

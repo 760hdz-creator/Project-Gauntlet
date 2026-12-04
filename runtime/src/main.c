@@ -84,6 +84,10 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *r = ep->ExceptionRecord;
     uintptr_t addr = r->NumberParameters >= 2 ? (uintptr_t)r->ExceptionInformation[1] : 0;
     if (r->ExceptionCode < 0xC0000000u) return EXCEPTION_CONTINUE_SEARCH; /* debug prints etc. */
+    /* Software-raised codes (customer bit 29: C++ throw 0xE06D7363, CLR, ...) are first-chance exceptions that
+     * their raiser usually catches; graphics drivers throw and catch C++ exceptions during D3D11 setup
+     * (RTX 5080 startup crash, GitHub issue #1). Only hardware faults are fatal here. */
+    if (r->ExceptionCode & 0x20000000u) return EXCEPTION_CONTINUE_SEARCH;
     HMODULE base = GetModuleHandleA(NULL);
     LOG("FATAL: host exception %08lX at +%llX, data %p (guest %08llX)\n", r->ExceptionCode,
         (unsigned long long)((uintptr_t)r->ExceptionAddress - (uintptr_t)base), (void *)addr,

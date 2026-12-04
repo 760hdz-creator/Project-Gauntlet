@@ -547,6 +547,10 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   pack link (Google Drive, optional). Packages checked: no disc files, no lifted code, template APK has no libmain/game.
   Old history (8f8fc8c..2504216) still has assets/pdb_match.tsv (function names from the PDB); user told, left as is.
 
+- RELEASED v0.2.4 (2026-12-04, GitLab + forge + GitHub): GitHub issue #1, RTX 5080 startup crash "FATAL: host exception
+  E06D7363" right after D3D11 init. The vectored crash handler (runtime/src/main.c) treated first-chance C++ throws from the
+  driver as fatal; codes with the customer bit (0x20000000) now continue the search (reporter's fix, verified by them).
+  Checked here: zip --prepare build from the ISO (0.2.4, linked); no game run. Linux package from the tag in WSL (~/gt/rel024).
 - RELEASED v0.2.3 (2026-12-03, GitLab + forge; setup, Windows zip, Linux package built in WSL from the tag into ~/gt/rel023):
   forge issue #1 (install on a USB D: drive fails, moved folder asks to reinstall). launcher.exe without --launcher is the launcher
   of its folder; a moved install re-registers (shortcuts, InstallLocation, uninstall entry); Unpack reports the failing step + tar

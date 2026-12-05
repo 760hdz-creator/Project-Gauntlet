@@ -268,6 +268,22 @@ compiler. Visual Studio is not needed anywhere.
 
 ## Legal
 
-Gauntlet: Dark Legacy is a trademark of its owners. This project is not affiliated with or endorsed by them. It
-contains no game code, data or assets. You need your own copy of the game. HD texture packs are third-party
-community work and are not part of this project; the link above points to a community upload.
+This is an unofficial fan project. It isn't made, approved or supported by the owners of *Gauntlet* or by Microsoft.
+*Gauntlet*, *Gauntlet: Dark Legacy* and everything related belong to their respective owners. Xbox is a trademark
+of Microsoft.
+
+- **No game files are included.** This repository and the installer only have original source code, build scripts
+  and settings. They contain no game program, translated game code, graphics, sound, video or text. The translated
+  code is made on your own PC and is never published.
+- **You need to own the game.** The installer only works with your own Xbox disc image of *Gauntlet: Dark Legacy*.
+  It checks the image and builds the game on your own PC. Please don't ask for or share game files or disc images
+  here. Those issues will be closed.
+- **No piracy.** This project doesn't help anyone get the game. To read the game's code, the tools unpack the program
+  from your own disc on your own PC, the same way other Xbox recompilation projects do.
+- **Android:** the APK is built on your own PC and holds your own game files. Please don't share it.
+- **HD texture packs** are third-party community work and are not part of this project; the link above points to a
+  community upload.
+- **Screenshots** in `docs/images/` were taken with this project running the author's own copy of the game. They're
+  only here to show progress.
+- **Rights holders:** if you have a concern, please open an issue or contact the maintainer, and it will be handled
+  quickly.

@@ -347,7 +347,41 @@ void x86_hook(X86Context *c, uint32_t va) {
 }
 
 /* fs: a guest file was opened */
-void script_file_event(const char *path) { anchor_event(0, path); }
+static int g_cloud9;   /* the level being loaded is levelS9 (Cloud9, the Spire bonus level) */
+void script_file_event(const char *path) {
+    const char *l = strstr(path, "levels\\level");
+    if (l) g_cloud9 = !strncmp(l + 12, "S9\\", 3);
+    anchor_event(0, path);
+}
+
+/* GT_SKIPCLOUD9=1 (launcher cheat, Reddit request: the cloud bonus level in Spire is near impossible to finish):
+ * Cloud9 counts as completed 2 s after it starts. Same path as picking up the last coin (item pickup 5016B): the
+ * game's PlayersGiveSecretCoin (86C70) adds a coin for every joined player and, at the level's count [BD4AD8], sets
+ * the secret-level bit and returns 1; then the level timer [BD4CB8] = 1 s with [BD4CEC] = 1, and do_wave_timer
+ * (46C70) exits the level when it runs out. [BD4C00] == 0xC: secret level running. */
+static void gt_cloud9_poll(X86Context *c) {
+    static int on = -1, done; static uint64_t t0;
+    if (on < 0) { const char *e = getenv("GT_SKIPCLOUD9"); on = e && *e == '1'; }
+    if (!on) return;
+    if (!g_cloud9 || RD32(0xBD4D60u) != 0x4010u || RD32(0xBD4C00u) != 0xCu) { t0 = 0; done = 0; return; }
+    uint64_t now = sched_now_100ns();
+    if (!t0) t0 = now;
+    if (done || now - t0 < 20000000) return;
+    done = 1;
+    int n = (int)RD32(0xBD4AD8u), r = 0, k;
+    for (k = 0; k < n + 1 && k < 1000 && !r; k++) {
+        X86Context sub = *c;
+        sub.esp = c->esp - 256;
+        guest_call(&sub, 0x86C70, 0, NULL);
+        r = (int)sub.eax;
+    }
+    if (r) {
+        uint32_t one = 0x3F800000u;
+        WR32(0xBD4CB8u, one);
+        WR32(0xBD4CECu, 1);
+    }
+    LOG("[cheat] Cloud9 skipped: %d coins given (level needs %d), completed %d\n", k, n, r);
+}
 
 static int ev_active(const ScriptEv *ev, double now) {
     double base = 0;
@@ -816,6 +850,7 @@ void x86_hle(X86Context *c, uint32_t va) {
         fill_state(ARG(1), (int)(h & 3));
         gt_prefs_poll();
         if ((h & 3) == 0) gt_teleport_poll();
+        if ((h & 3) == 0) gt_cloud9_poll(c);
         if ((h & 3) == 0) {   /* GT_INVLOG=1: player 0's powerup slots (time, type, flags) when they change */
             static int il = -1; static uint8_t last[31 * 16];
             if (il < 0) { const char *e = getenv("GT_INVLOG"); il = e && *e == '1'; }

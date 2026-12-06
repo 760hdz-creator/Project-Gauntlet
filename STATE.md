@@ -547,6 +547,33 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   pack link (Google Drive, optional). Packages checked: no disc files, no lifted code, template APK has no libmain/game.
   Old history (8f8fc8c..2504216) still has assets/pdb_match.tsv (function names from the PDB); user told, left as is.
 
+- 2026-12-06 GITHUB ISSUES #2-#4 + REDDIT REQUESTS (local commits, NOT pushed: the user said hold releases until told;
+  the reporter will send more bugs). Realm letters: A castle, B mountain, C desert, D FOREST (D1 = Swamp; old notes
+  calling B1 "forest" were wrong), E temple, F hell, G town (Province), H battle, I ice, J dream, K sky (K1 Spire,
+  K3 Shipyard), L tower, S secret (S9 = Cloud9). Names in game/WDATA/<REALM>.WAD.
+  - #2 60 fps stuck at ledges (Swamp D1 crystal ledge at 36.5 21.3 -90.6; Sky Shipyards K3 platform): FIXED, user
+    verified in D1. PlayerCollideFloor 6BDA0 return 2 = edge pull-back (move -= probe offset from a probe one radius
+    ahead), ~0.13 per frame = the whole 60 fps step. gt_floor_step (hle.c, SOURCE_PATCHES around call 6F5E7): on
+    1-tick frames ([BEB238] == 1) move x2 before the call, x0.5 after. GT_FLOORFIX=0 off. K3 not re-tested.
+    Debug: GT_FLOORLOG=1 (only when most of the move is taken back) / 2 (every frame), floor + walls (6BBA0);
+    GT_TELEPORT=x,y,z[,s] (applied inside the player update; +0x44/54/64/D0/9E0 + local pos). The floor function
+    reuses its argument slots: read pointers before the call (an early logger crashed on this).
+  - Audio settings reset at start: FIXED, user verified. Options block [BCDC20..3F] (sfx, music, stereo, ...);
+    init_prefs 5DDA0 -> gt_prefs_restore loads T:\GameOptions.opt (out/hdd/p1/TDATA/4d57000e), gt_prefs_poll writes
+    it 1 s after a change. The game itself only read it on save load and wrote it on save creation.
+  - #4 wheel missing items (fire breath, hammer): FIXED, user verified. Counted items keep time -1.3 and uses
+    (float) at slot +8; game rule (61440) = time != 0 over slots 0..30. invui.c INVUI_SLOTS, "xN" readout.
+    GT_INVLOG=1 logs player 0's slots.
+  - #3 level-end progress screen looked different: user wants the original. Hooks 59030/59140/591F0 removed, full
+    panel back to the game's (Tower inventory too); only the in-level wheel is HD. Verified on A1's end screens.
+  - Cloud9 skip (Reddit: Spire's cloud bonus level): user chose auto-complete. Launcher Cheats entry
+    GT_SKIPCLOUD9=1; hle.c gt_cloud9_poll: in levelS9 ([BD4C00] == 0xC) after 2 s calls PlayersGiveSecretCoin 86C70
+    until it returns 1, then [BD4CB8] = 1.0, [BD4CEC] = 1 (same as the last coin pickup at 5016B). BUILT, NOT TESTED:
+    need K1's secret exit number (0x0Cxx; GT_EXITLIST lists exits when the exit cheat fires in the level) and a
+    route; the last attempt (pad B00) never anchored on levelK1. Launcher (setup.cpp) not rebuilt.
+  - Tests: scratchpad run.py style (SHOWWIN env), user plays in the window; title60 route from input_char-1_60.txt.
+    A title-tap route can land in the Tower Settings and move the volume sliders: restore GameOptions.opt after.
+  - Not answered on GitHub yet: #2, #3, #4 (ask the user before posting).
 - RELEASED v0.2.6 (2026-12-05, GitLab + forge + GitHub): launcher "Classic inventory" label was cut off (x+490 had
   150 px of 640). Row 2 is now FXAA | CRT scanlines | Classic inventory (x, x+130, x+320); "FXAA (smooths edges)" ->
   "FXAA". Checked on a PrintWindow capture of the launcher (scratchpad lshot.ps1).

@@ -547,6 +547,9 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   pack link (Google Drive, optional). Packages checked: no disc files, no lifted code, template APK has no libmain/game.
   Old history (8f8fc8c..2504216) still has assets/pdb_match.tsv (function names from the PDB); user told, left as is.
 
+- RELEASED v0.2.6 (2026-12-05, GitLab + forge + GitHub): launcher "Classic inventory" label was cut off (x+490 had
+  150 px of 640). Row 2 is now FXAA | CRT scanlines | Classic inventory (x, x+130, x+320); "FXAA (smooths edges)" ->
+  "FXAA". Checked on a PrintWindow capture of the launcher (scratchpad lshot.ps1).
 - RELEASED v0.2.5 (2026-12-05, GitLab + forge + GitHub): HD ITEM WHEEL (runtime/src/invui.c, first draft by Gemini from
   docs/inventory-hd-ui-brief.md, not committed). Default on; launcher "Classic inventory" = GT_INVUI=0 (original UI).
   - Hooks: lift.py SOURCE_PATCHES make print_n_of_m 59030 report the panel, disp_piece 59140 / animate_panel_piece

@@ -1230,9 +1230,10 @@ static void CreateLauncherControls() {
     g_status = Make(L"STATIC", L"Checking for updates...", SS_LEFT, ID_STATUS, x, t + 205, fw - 220, 50, g_smallFont);
     MakeCheck(L"Fullscreen (F11 toggles)", ID_FULLSCREEN, x, t + 296, 300);
     MakeCheck(L"Widescreen", ID_WIDESCREEN, x + 320, t + 296, 160);
-    MakeCheck(L"FXAA (smooths edges)", ID_FXAA, x, t + 334, 300);
-    MakeCheck(L"CRT scanlines", ID_CRT, x + 320, t + 334, 160);
-    MakeCheck(L"Classic inventory", ID_CLASSICINV, x + 490, t + 334, 190);   // off: the HD item wheel
+    // row 2 (labels measured in Segoe UI 22 px + 38 px box: FXAA 103, CRT scanlines 180, Classic inventory 211)
+    MakeCheck(L"FXAA", ID_FXAA, x, t + 334, 120);
+    MakeCheck(L"CRT scanlines", ID_CRT, x + 130, t + 334, 185);
+    MakeCheck(L"Classic inventory", ID_CLASSICINV, x + 320, t + 334, 240);   // off: the HD item wheel
     MakeCheck(L"60 fps", ID_FPS60, x + 490, t + 296, 190);
     MakeCombo(ID_MONITOR, kMonitor, g_nMonitors, cx, t + 366, cw);
     MakeCombo(ID_SCALE, kScale, 6, cx, t + 402, cw);

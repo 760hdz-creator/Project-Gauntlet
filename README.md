@@ -51,6 +51,19 @@ widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item
 >   or from recomp launcher sites like [RecompLauncher](https://recomplauncher.com) or [Quiver](https://github.com/tgeorgiadis/quiver). All of the source
 >   code is right here, so you're always welcome to check what it does or [build it yourself](#building-from-source-developers).
 
+## Contents
+
+- [Features](#features)
+- [HD textures: before and after](#hd-textures-before-and-after)
+- [Widescreen](#widescreen)
+- [Install](#install)
+- [Controls](#controls)
+- [Item wheel (new)](#item-wheel-new)
+- [Status](#status)
+- [How it works](#how-it-works)
+- [Building from source (developers)](#building-from-source-developers)
+- [Legal](#legal)
+
 ## Features
 
 - **Native builds, no emulator.** Every function of `Default.xbe` is lifted to C and compiled for the machine it

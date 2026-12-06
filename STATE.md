@@ -554,7 +554,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   - #2 60 fps stuck at ledges (Swamp D1 crystal ledge at 36.5 21.3 -90.6; Sky Shipyards K3 platform): FIXED, user
     verified in D1. PlayerCollideFloor 6BDA0 return 2 = edge pull-back (move -= probe offset from a probe one radius
     ahead), ~0.13 per frame = the whole 60 fps step. gt_floor_step (hle.c, SOURCE_PATCHES around call 6F5E7): on
-    1-tick frames ([BEB238] == 1) move x2 before the call, x0.5 after. GT_FLOORFIX=0 off. K3 not re-tested.
+    1-tick frames ([BEB238] == 1) move x2 before the call, x0.5 after. GT_FLOORFIX=0 off. K3 verified 2026-12-06 by the user at 60 fps (lever platform near -93.8 12.5 -90.0,
+    level exit reached). K3 route: hub pad 0B00 (K2) first, then 0B01 = K3 (0B01 is locked on a new game).
     Debug: GT_FLOORLOG=1 (only when most of the move is taken back) / 2 (every frame), floor + walls (6BBA0);
     GT_TELEPORT=x,y,z[,s] (applied inside the player update; +0x44/54/64/D0/9E0 + local pos). The floor function
     reuses its argument slots: read pointers before the call (an early logger crashed on this).

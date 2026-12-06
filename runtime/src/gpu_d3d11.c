@@ -19,6 +19,7 @@
 #include "rt.h"
 #include "kelvin.h"
 #include "hdtex.h"
+#include "invui.h"
 
 static int g_scale = 0;   /* GT_SCALE=1..8: host render-target scale over the guest resolution; 0 = from the monitor */
 static int g_msaa = 4;    /* GT_MSAA=1/2/4/8: samples per pixel on host render targets */
@@ -1663,7 +1664,8 @@ static void flip_impl(uint32_t addr) {
         static int warned;
         if (warned++ < 4) LOG("[gpu] flip: no surface at %08X\n", addr);
     }
-    if (s && shot_bb && shot_every > 0 && frame_no % shot_every == 0) {
+    if (s) invui_draw(dev, ctx, bb_rtv, bb_w, bb_h, s->k, 1, compile);   /* GT_INVUI=1: HD inventory (invui.c) */
+    if (s && shot_bb && shot_every > 0 && frame_no % shot_every == 0 && (int)frame_no >= shot_from) {
         ID3D11Texture2D *bb = NULL;
         if (SUCCEEDED(IDXGISwapChain_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&bb))) {
             screenshot_tex(bb);

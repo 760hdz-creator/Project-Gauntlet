@@ -190,6 +190,7 @@ if [ ! -f "$dir/settings.ini" ]; then
 ; GT_SHARPEN=50          ; sharpening 0..100
 ; GT_FXAA=1
 ; GT_CRT=1
+; GT_INVUI=0            ; the classic text inventory instead of the HD item wheel
 ; GT_MONITOR=0           ; display number
 ; GT_PADS=2              ; gamepads in the game (1..4)
 ; GT_NOUPDATE=1          ; no update check at start

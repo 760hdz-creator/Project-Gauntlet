@@ -41,13 +41,14 @@ static uint32_t packet;
 
 /* ---- scripted input: GT_INPUT="t:button[:hold[:port]],..." (guest seconds; hold default 0.2; port 1-4, default 1) ----
  * buttons: up down left right start back a b x y black white lt rt lthumb rthumb,
- * left stick: su sd sl sr (full deflection); "exit" = test cheat (player 0 stands on an exit, see 0x51100);
+ * left stick: su sd sl sr (full deflection); right stick: ru rd rl rr; host LB/RB (L1/R1): lb rb;
+ * "exit" = test cheat (player 0 stands on an exit, see 0x51100);
  * "t:exit:hold:NUM" picks the exit numbered NUM (hex, e.g. 702 = Tower pad III) instead of the nearest.
  * "@VA[:min]" (VA = a function listed in recomp/hooks.txt) is an anchor: the times of the events after it count
  * from the first call of that function after the previous anchor fired, and at least min seconds after it (or
  * after t=0 for the first anchor); until then those events are inactive. "@f:text[:min]" fires instead when the
  * game opens a file whose guest path contains text (case-insensitive). */
-typedef struct { double t, hold; uint16_t digital; int analog; int stick; int cheat; int anchor; int port; } ScriptEv;
+typedef struct { double t, hold; uint16_t digital, host; int analog; int stick; int cheat; int anchor; int port; } ScriptEv;
 static ScriptEv script[8192];
 static int n_script = -1;
 typedef struct { uint32_t va; double t, min; int armed, fired; char file[48]; } Anchor;
@@ -92,8 +93,8 @@ static void script_init(void) {
         static const char *dn[] = {"up", "down", "left", "right", "start", "back", "lthumb", "rthumb"};
         static const char *an[] = {"a", "b", "x", "y", "black", "white", "lt", "rt"};
         ScriptEv *ev = &script[n_script];
-        static const char *sn[] = {"su", "sd", "sl", "sr"};
-        ev->t = t; ev->hold = hold; ev->digital = 0; ev->analog = -1; ev->stick = -1; ev->cheat = 0;
+        static const char *sn[] = {"su", "sd", "sl", "sr", "ru", "rd", "rl", "rr"};
+        ev->t = t; ev->hold = hold; ev->digital = 0; ev->host = 0; ev->analog = -1; ev->stick = -1; ev->cheat = 0;
         ev->anchor = anchor;
         ev->port = port - 1;
         if (!strcmp(name, "exit")) {   /* "t:exit[:hold[:NUM]]": NUM (hex) = exit number to touch, default nearest */
@@ -103,8 +104,10 @@ static void script_init(void) {
         }
         for (int i = 0; i < 8; i++) if (!strcmp(name, dn[i])) ev->digital = (uint16_t)(1u << i);
         for (int i = 0; i < 8; i++) if (!strcmp(name, an[i])) ev->analog = i;
-        for (int i = 0; i < 4; i++) if (!strcmp(name, sn[i])) ev->stick = i;
-        if (ev->digital || ev->analog >= 0 || ev->stick >= 0 || ev->cheat) n_script++;
+        for (int i = 0; i < 8; i++) if (!strcmp(name, sn[i])) ev->stick = i;
+        if (!strcmp(name, "lb")) ev->host = 0x0100;
+        if (!strcmp(name, "rb")) ev->host = 0x0200;
+        if (ev->digital || ev->host || ev->analog >= 0 || ev->stick >= 0 || ev->cheat) n_script++;
         else LOG("[input] unknown button '%s'\n", name);
     }
     LOG("[input] %d scripted events, %d anchors\n", n_script, n_anchors);
@@ -410,11 +413,40 @@ static void fill_state(uint32_t dst, int port) {
     host_xinput_init();
     if (host_xinput_get_state) host_xinput_get_state((DWORD)port, &h);
     maps_init();
+    if (n_script < 0) script_init();
+    if (n_script > 0) {   /* scripted host-side input (right stick, LB/RB) before the wheel and the button maps see it */
+        double now = sched_now_100ns() / 1e7;
+        for (int i = 0; i < n_script; i++) {
+            if (script[i].port != port || !ev_active(&script[i], now)) continue;
+            h.Gamepad.wButtons |= script[i].host;
+            switch (script[i].stick) {
+            case 4: h.Gamepad.sThumbRY = 32767; break;
+            case 5: h.Gamepad.sThumbRY = -32767; break;
+            case 6: h.Gamepad.sThumbRX = -32767; break;
+            case 7: h.Gamepad.sThumbRX = 32767; break;
+            }
+        }
+    }
+    /* GT_INVUI: while this player's item wheel is open, the right stick picks an item and LB/RB (L1/R1) turn the
+     * page; the game does not see them meanwhile. */
+    int wheel_open = 0;
+    if (invui_enabled() && invui_wheel_input(port, h.Gamepad.sThumbRX, h.Gamepad.sThumbRY,
+                                             (h.Gamepad.wButtons & 0x0100) != 0, (h.Gamepad.wButtons & 0x0200) != 0)) {
+        wheel_open = 1;
+        h.Gamepad.wButtons &= (uint16_t)~0x0300u;
+        h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0;
+    }
     uint16_t b = h.Gamepad.wButtons;
     uint16_t buttons = (b & 0x0040 ? 0x40 : 0)    /* LTHUMB */
                      | (b & 0x0080 ? 0x80 : 0);   /* RTHUMB */
     for (int i = 0; i < 6; i++)                   /* dpad up/down/left/right, START, BACK (pad_map) */
         if (pad_src(&h, pad_map[i]) > 30) buttons |= 1u << i;
+#ifndef __ANDROID__   /* the on-screen controls have no right stick: there the d-pad still steps through items */
+    if (wheel_open) buttons &= (uint16_t)~0x000Cu;   /* wheel: the pad's right stick picks items, not its d-pad
+                                                     * left/right (keyboard arrows below still step through items) */
+#else
+    (void)wheel_open;
+#endif
     uint8_t analog[8];                            /* A B X Y BLACK WHITE LT RT */
     for (int i = 0; i < 8; i++) analog[i] = (uint8_t)pad_src(&h, pad_map[6 + i]);
     /* keyboard (kb_map; default arrows = dpad, Enter = START, Backspace = BACK, Z/X/C/V = A/B/X/Y, F/G = Black/White,
@@ -643,7 +675,25 @@ void x86_hle(X86Context *c, uint32_t va) {
                 for (int k = 0; k < 3; k++) { uint32_t w = RD32(0xBB4F60u + 0x44 + k * 4); memcpy(&v[k], &w, 4); }
                 int ne = 0;   /* enemy slots (0xBD4D80, stride 0x394): non-zero state */
                 for (int k = 0; k < 64; k++) ne += RD32(0xBD4D80u + k * 0x394u) != 0;
-                LOG("[pos] t=%.1f %.2f %.2f %.2f enemies %d\n", now / 1e7, v[0], v[1], v[2], ne);
+                uint32_t fy = RD32(0xBB4F60u + 0xA18); float fyf; memcpy(&fyf, &fy, 4);
+                LOG("[pos] t=%.1f %.2f %.2f %.2f enemies %d floor %.2f wobj %08X\n", now / 1e7, v[0], v[1], v[2], ne,
+                    fyf, RD32(0xBB4F60u + 0xA28));
+                /* GT_ITEMLIST=1 (with GT_POSLOG): every level item (type, subtype, number, position) when the count
+                 * changes. Items at [BD48F8] (stride 0xF0, count [BD4ACC], +0xC4 == -1 = unused), info [[item]]. */
+                static int il = -1, il_n = -1;
+                if (il < 0) { const char *e = getenv("GT_ITEMLIST"); il = e && *e == '1'; }
+                int n = (int)RD32(0xBD4ACC);
+                if (il && n != il_n && n > 0 && n < 4096) {
+                    il_n = n;
+                    uint32_t q = RD32(0xBD48F8);
+                    for (int i = 0; i < n; i++, q += 0xF0) {
+                        if ((int16_t)RD16(q + 0xC4) == -1 || !RD32(q)) continue;
+                        float ip[3];
+                        memcpy(ip, g_mem + q + 0x44, 12);
+                        LOG("[item] %3d %08X type %d sub %d num %04X pos %.1f %.1f %.1f\n", i, q, RD32(RD32(q)),
+                            RD32(RD32(q) + 4), RD16(q + 0xDC), ip[0], ip[1], ip[2]);
+                    }
+                }
             }
         }
         {   /* GT_GOD=1 (test cheat): keep every living player at full health. Health = float at player + 0x3658
@@ -690,6 +740,50 @@ void x86_hle(X86Context *c, uint32_t va) {
                         LOG("[cheat] player %d level %d -> 99\n", i, lv);
                     }
                 }
+            /* GT_POWERUPS=1 (test cheat, inventory UI): once per level, joined players get five powerups through
+             * PlayerAddPowerup (62140; cdecl player, type, attributeadd (float), specialflags, seconds): Fire Shield,
+             * FireBall, Speed, Magic, XRay. GT_POWERUPS=2: twelve (wheel pages), timers 20 s + 15 s per item.
+             * Level = game mode [BD4D60] 0x4010. */
+            static int pups = -1, pups_done;
+            if (pups < 0) { const char *e = getenv("GT_POWERUPS"); pups = e ? atoi(e) : 0; }
+            if (pups) {
+                if (RD32(0xBD4D60u) != 0x4010u) pups_done = 0;
+                else if (!pups_done) {
+                    static const uint32_t set[12][2] = {{6, 0x1}, {5, 0x40000}, {7, 0}, {8, 0}, {9, 0x2},
+                                                        {9, 0x1}, {9, 0x4}, {9, 0x100}, {6, 0x2},
+                                                        {5, 0x100000}, {5, 0x80000}, {9, 0x80000}};
+                    int nset = pups >= 2 ? 12 : 5;
+                    uint32_t all[31][2];
+                    if (pups >= 3) {   /* GT_POWERUPS=3: the first 31 items of the mini_inv_items table (0x123788) */
+                        uint32_t cnt = RD32(0x123B0Cu);
+                        nset = 0;
+                        for (uint32_t e = 0; e < cnt && e < 128 && nset < 31; e++) {
+                            uint32_t ty = RD32(0x123788u + e * 12u), fl = RD32(0x123788u + e * 12u + 4u);
+                            if (ty < 5 || ty > 9 || (fl & 0xF000u && ty == 9)) continue;   /* skip boss pieces */
+                            all[nset][0] = ty; all[nset][1] = fl; nset++;
+                        }
+                    }
+                    float one = 1.0f;
+                    uint32_t one_b;
+                    memcpy(&one_b, &one, 4);
+                    for (int i = 0; i < 4; i++) {
+                        uint32_t p = 0xBB4F60u + (uint32_t)i * 0x6140u;
+                        if (!RD32(p + 0xE8)) continue;
+                        for (int k = 0; k < nset; k++) {
+                            float secs = pups == 2 ? 20.0f + 15.0f * (float)k : 120.0f;
+                            uint32_t secs_b;
+                            memcpy(&secs_b, &secs, 4);
+                            uint32_t ty = pups >= 3 ? all[k][0] : set[k][0], fl = pups >= 3 ? all[k][1] : set[k][1];
+                            uint32_t args[5] = {p, ty, one_b, fl, secs_b};
+                            X86Context sub = *c;
+                            sub.esp = c->esp - 256;
+                            guest_call(&sub, 0x62140, 5, args);
+                        }
+                        LOG("[cheat] player %d: %d powerups\n", i, nset);
+                    }
+                    pups_done = 1;
+                }
+            }
         }
         ret_std(c, 2, 0);
         return;

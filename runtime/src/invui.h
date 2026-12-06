@@ -1,0 +1,9 @@
+/* HD inventory UI overlay (invui.c), drawn by the renderer before Present when GT_INVUI=1. */
+#pragma once
+#include <stdint.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+
+typedef ID3DBlob *(*InvuiCompileFn)(const char *src, const char *target);
+void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11RenderTargetView *bb_rtv, uint32_t bb_w,
+                uint32_t bb_h, float wide_k, int overscan, InvuiCompileFn compile_fn);

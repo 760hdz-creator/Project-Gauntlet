@@ -12,6 +12,8 @@ uint32_t gt_frame_need(void) { return g_frame_ms; }
 void gt_fncount(uint32_t va) { (void)va; }
 void gt_quit_game(void) {}
 float g_cull_x = 1, g_cull_far = 1;
+int invui_enabled(void) { return 0; }
+void invui_panel_hook(uint32_t x0, uint32_t alpha) { (void)x0; (void)alpha; }
 
 typedef struct { uint32_t va; GuestFunc fn; } FuncEntry;
 extern const FuncEntry g_functable[];

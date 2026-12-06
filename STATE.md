@@ -547,6 +547,22 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   pack link (Google Drive, optional). Packages checked: no disc files, no lifted code, template APK has no libmain/game.
   Old history (8f8fc8c..2504216) still has assets/pdb_match.tsv (function names from the PDB); user told, left as is.
 
+- RELEASED v0.2.5 (2026-12-05, GitLab + forge + GitHub): HD ITEM WHEEL (runtime/src/invui.c, first draft by Gemini from
+  docs/inventory-hd-ui-brief.md, not committed). Default on; launcher "Classic inventory" = GT_INVUI=0 (original UI).
+  - Hooks: lift.py SOURCE_PATCHES make print_n_of_m 59030 report the panel, disp_piece 59140 / animate_panel_piece
+    591F0 / draw_label 61530 return early when invui_enabled(). gpu_d3d11.c flip_impl calls invui_draw after present.
+  - Wheel per player (8 per page, dots, L1/R1 pages), right stick selects (hle.c fill_state -> invui_wheel_input; pad
+    d-pad left/right hidden while open except on Android; keyboard arrows still step), d-pad up toggles. In-use tray
+    (state 2 only: 1 = held, 3 = off; time only runs when ON) above the HUD box. Icons decoded at runtime from
+    game/INVENTORY/objects.ps2 + textures.ps2 (8-bit CSM1 CLUT, one 16-bit CLUT icon), mapped by (type, flag bit)
+    in kIconBit; invui/<name>.png or invui/SHP_<icon>.png override.
+  - Test cheats: GT_POWERUPS=1 (5 items), 2 (12, staggered timers), 3 (31 table items). Script input: ru rd rl rr
+    (right stick), lb rb (host shoulders). GT_SHOTFROM now also applies to GT_SHOTBB shots.
+  - Tested: forest B1 at 60 fps (new game), the Tower on a copy of the user's save (out/usertest, never commit),
+    31 items all with icons. Not tested: 2-4 players on screen, the new launcher checkbox, Linux/Android builds.
+  - Open (user asked to wait for the redditor's log): item labels invisible until first use in the classic UI
+    (lead: DrawText 20B80 never sets text alpha, reuses the last text call's); 60 fps-only blocked path in the
+    first forest level (levelB1, not located; GT_ITEMLIST=1 + GT_POSLOG dump items and floor/wobj).
 - RELEASED v0.2.4 (2026-12-04, GitLab + forge + GitHub): GitHub issue #1, RTX 5080 startup crash "FATAL: host exception
   E06D7363" right after D3D11 init. The vectored crash handler (runtime/src/main.c) treated first-chance C++ throws from the
   driver as fatal; codes with the customer bit (0x20000000) now continue the search (reporter's fix, verified by them).

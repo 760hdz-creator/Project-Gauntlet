@@ -43,6 +43,9 @@ void gt_fncount(uint32_t va);  /* debug lifts (GT_LIFT_FNCOUNT=1): count calls p
 void gt_quit_game(void);      /* "Quit Game?" confirmed (lift.py SOURCE_PATCHES): exits unless GT_QUIT=title */
 extern float g_cull_x;        /* culling: horizontal scale (1 / widescreen factor), set by the renderer */
 extern float g_cull_far;      /* culling: far distance multiplier (GT_DRAWDIST percent / 100) */
+int invui_enabled(void);      /* GT_INVUI=1: HD inventory UI (runtime invui.c); lift.py SOURCE_PATCHES skip the game's drawing */
+void invui_panel_hook(uint32_t x0, uint32_t alpha);   /* print_n_of_m: this port's full inventory panel ran this frame */
+int invui_wheel_input(int port, int16_t rx, int16_t ry, int lb, int rb);   /* hle.c XInputGetState: right stick + LB/RB */
 
 /* ---- memory ---- */
 static inline uint8_t RD8(uint32_t a) { return g_mem[a]; }

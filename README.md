@@ -23,7 +23,11 @@ This project is free, and it stays free. I work on it in my free time. If you'd 
 
 A static recompilation by 8gram Labs: the original x86 game code is translated to C and compiled natively for
 64-bit Windows (Direct3D 11), Linux (Vulkan through DXVK) and Android phones (arm64, Vulkan), with HD texture packs,
-widescreen, a locked 60 fps, MSAA, support for almost any controller and a launcher.
+widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item wheel and a launcher.
+
+![The new HD item wheel](docs/images/item_wheel.jpg)
+
+![Items in use above the HUD box](docs/images/item_tray.jpg)
 
 ![Launcher](docs/images/launcher.jpg)
 
@@ -73,6 +77,8 @@ widescreen, a locked 60 fps, MSAA, support for almost any controller and a launc
 - **Local multiplayer for up to 4 players** on almost any controller: Xbox, PlayStation 3/4/5, Switch Pro and
   Joy-Con, Steam Controller, 8BitDo and other USB or Bluetooth pads (SDL3). **Online netplay is coming soon**; for
   now, multiplayer is local (same screen).
+- **HD item wheel.** A per-player radial inventory with the game's item icons, timers, pages and an
+  items-in-use bar. Pick items with the right stick, change page with L1/R1. See [Item wheel](#item-wheel-new).
 - **Remappable controls.** Rebind keyboard keys and gamepad buttons in the launcher.
 - **Launcher.** Play, check for updates, change display and control settings, pick an HD pack, uninstall.
 - **Auto-update.** A new release is downloaded and the game is rebuilt from your installed data, without the disc
@@ -201,6 +207,38 @@ is signed with the same key.
 Controllers work too: Xbox, PlayStation, Switch Pro, 8BitDo and most other pads (buttons go by position, so the bottom face button is A). A pad that is not recognised gets a generic layout; its SDL mapping line can go in `controllers.txt` in the game folder. Set the number of players and remap keys and buttons in the launcher (**Controls**).
 
 ![Launcher controls page](docs/images/launcher_controls.jpg)
+
+## Item wheel (new)
+
+An HD item wheel replaces the game's small text inventory. Each player gets their own wheel, sized to fit above
+their own HUD box, so it works with 4 players on one screen. It shows the game's own item icons, read from your
+game files (nothing is shipped).
+
+**How to use it in a level or in the Tower:**
+
+| Action | Controller | Keyboard |
+|---|---|---|
+| Open the wheel | D-pad up | Up arrow |
+| Select an item | Right stick: point at the item | Left / Right arrows |
+| Next / previous page | R1 / L1 (RB / LB) | |
+| Turn the selected item on or off | D-pad up | Up arrow |
+| Close the wheel | D-pad down | Down arrow |
+
+- The center shows the item's name, **ON** or **OFF**, and its time left. A ring around each icon shows the time
+  left too.
+- The wheel holds 8 items per page. With more items, the dots between **L1** and **R1** show which page you are
+  on. The hints above the wheel show these controls in the game.
+- While the wheel is open, the d-pad left/right and the right stick do not reach the game.
+- An item only uses up its time while it is **ON**.
+
+When the wheel is closed, every item that is **ON** shows as a small icon above your HUD box with its seconds left.
+Under 10 seconds the number turns red and the icon blinks.
+
+The wheel is on by default. To go back to the game's original text inventory, tick **Classic inventory** in the
+launcher (or set `GT_INVUI=0` under `[settings]` in `settings.ini`). On Android the on-screen controls have no right
+stick, so there the d-pad left/right still step through items. Your own icons can
+replace the game's: put PNG files in an `invui` folder in the game folder, named after the item (for example
+`fire_shield.png`) or after the game's icon (for example `SHP_FIRE_SHIELD.png`).
 
 ## Status
 

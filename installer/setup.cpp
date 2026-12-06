@@ -578,7 +578,8 @@ static const Cheat kCheats[] = {
     {L"Max gold (99,999)", L"GT_GOLD", L"1", nullptr, nullptr},
     {L"Open all Tower gates (all crystals)", L"GT_CRYSTALS", L"1", nullptr, nullptr},
     {L"All shards and runes (unlocks the final worlds)", L"GT_SHARDS", L"7FE", L"GT_RUNES", L"FFFF"},
-    {L"Skip the Cloud9 bonus level (counts as completed)", L"GT_SKIPCLOUD9", L"1", nullptr, nullptr},
+    // Cloud9 skip (GT_SKIPCLOUD9) is hidden until it is tested in the Spire (K1):
+    // {L"Skip the Cloud9 bonus level (counts as completed)", L"GT_SKIPCLOUD9", L"1", nullptr, nullptr},
 };
 static const int kNumCheats = sizeof kCheats / sizeof kCheats[0];
 

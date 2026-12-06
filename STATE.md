@@ -572,7 +572,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     until it returns 1, then [BD4CB8] = 1.0, [BD4CEC] = 1 (same as the last coin pickup at 5016B). BUILT, NOT TESTED:
     need K1's secret exit number (0x0Cxx; GT_EXITLIST lists exits when the exit cheat fires in the level) and a
     route; the last attempt (pad B00) never anchored on levelK1. Launcher (setup.cpp) not rebuilt.
-  - Tests: scratchpad run.py style (SHOWWIN env), user plays in the window; title60 route from input_char-1_60.txt.
+  - Tests: always GT_MAXLEVEL=1 GT_GOD=1 (user request: max level clears levels faster). Windows the user may
+    play in must never be killed on a timer (launch detached). scratchpad run.py style (SHOWWIN env), user plays in the window; title60 route from input_char-1_60.txt.
     A title-tap route can land in the Tower Settings and move the volume sliders: restore GameOptions.opt after.
   - Not answered on GitHub yet: #2, #3, #4 (ask the user before posting).
 - RELEASED v0.2.6 (2026-12-05, GitLab + forge + GitHub): launcher "Classic inventory" label was cut off (x+490 had

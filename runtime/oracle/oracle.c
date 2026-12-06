@@ -11,6 +11,10 @@ uint32_t g_frame_ms = 34;
 uint32_t gt_frame_need(void) { return g_frame_ms; }
 void gt_fncount(uint32_t va) { (void)va; }
 void gt_quit_game(void) {}
+void gt_prefs_restore(void) {}
+void gt_floor_step(int phase, uint32_t esp) { (void)phase; (void)esp; }
+void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) { (void)phase; (void)esp; (void)ret; }
+void gt_walls_dbg(int phase, uint32_t mv, uint32_t pos, uint32_t player, uint32_t ret) { (void)phase; (void)mv; (void)pos; (void)player; (void)ret; }
 float g_cull_x = 1, g_cull_far = 1;
 int invui_enabled(void) { return 0; }
 void invui_panel_hook(uint32_t x0, uint32_t alpha) { (void)x0; (void)alpha; }

@@ -1230,6 +1230,19 @@ SOURCE_PATCHES = [
     (0x6A3F0, "L_0006A73B:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006A73B:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+0]
     (0x6A3F0, "L_0006AABB:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006AABB:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+A80]
     (0x6A3F0, "L_0006AFDE:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006AFDE:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+A84]
+    # 5DDA0 init_prefs resets the options block [BCDC20..BCDC3F] (sfx, music, stereo, ...) to defaults. The game reads
+    # T:\GameOptions.opt only when a save loads and writes it only when a save is created, so audio changes were lost
+    # at every start. gt_prefs_restore (runtime hle.c) loads the copy the host keeps up to date (gt_prefs_poll).
+    (0x5DDA0, "    WR32((uint32_t)(0xBCDC3Cu), (uint32_t)(eax));\nL_0005DDE8:;",
+     "    WR32((uint32_t)(0xBCDC3Cu), (uint32_t)(eax)); gt_prefs_restore();\nL_0005DDE8:;", 1),
+    # 6EB50 player update -> PlayerCollideFloor (6BDA0, return 6F5EC). gt_floor_step (runtime hle.c): at 60 fps the
+    # floor check gets the 30 fps step (move x2) and half its result is applied (GitHub issue #2: at ledges its
+    # per-frame edge pull-back cancelled the whole 60 fps step). GT_FLOORLOG=1: debug log (gt_floor_dbg).
+    (0x6EB50, "    esp -= 4; WR32(esp, 0x6F5ECu);", "    gt_floor_step(0, esp); gt_floor_dbg(0, esp, 0); esp -= 4; WR32(esp, 0x6F5ECu);", 1),
+    (0x6EB50, "L_0006F5EC:;\n", "L_0006F5EC:;\n    gt_floor_dbg(1, esp, eax); gt_floor_step(1, esp);\n", 1),
+    # and PlayerCollideWalls (6BBA0; eax = &move, edi = &pos, stack: player, ...), return 6F545.
+    (0x6EB50, "    esp -= 4; WR32(esp, 0x6F545u);", "    gt_walls_dbg(0, eax, edi, RD32(esp), 0); esp -= 4; WR32(esp, 0x6F545u);", 1),
+    (0x6EB50, "L_0006F545:;\n", "L_0006F545:;\n    gt_walls_dbg(1, 0, 0, RD32(esp), eax);\n", 1),
 ]
 
 # HD inventory UI (runtime/src/invui.c, GT_INVUI=1): the game's own inventory drawing returns at once and the host

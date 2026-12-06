@@ -509,6 +509,155 @@ static uint32_t pad_mask(void) {
 }
 static int pad_ok(uint32_t h) { return (h & ~3u) == PAD_HANDLE && (pad_mask() >> (h & 3) & 1); }
 
+/* Options that last between sessions (GitHub/Reddit report: the audio volume reset at every start).
+ * The options block is [BCDC20..BCDC3F]: +0 sfx volume, +4 music volume (0..255, default 0x80), +8 stereo, then the
+ * other menu options. init_prefs (5DDA0) resets it at boot; the game reads T:\GameOptions.opt (same 32 bytes) only
+ * when a save loads (check_prefs_loaded 57CF0) and writes it only when a save is created (MemCardCreateGaunt 57550).
+ * gt_prefs_poll (every XInputGetState) writes the file when the block changes; gt_prefs_restore (end of init_prefs,
+ * lift.py SOURCE_PATCHES) loads it, so the game's own loader reads the same values. */
+#define PREFS_VA   0xBCDC20u
+#define PREFS_FILE "out/hdd/p1/TDATA/4d57000e/GameOptions.opt"
+static uint8_t g_prefs[0x20];
+static int g_prefs_on;            /* 1 after init_prefs ran: the block holds real options */
+static uint64_t g_prefs_dirty;    /* time of the last unsaved change (0 = saved) */
+
+void gt_prefs_restore(void) {
+    uint8_t b[0x20];
+    FILE *f = fopen(PREFS_FILE, "rb");
+    size_t n = f ? fread(b, 1, sizeof b, f) : 0;
+    if (f) fclose(f);
+    uint32_t sfx, mus;
+    memcpy(&sfx, b, 4); memcpy(&mus, b + 4, 4);
+    if (n == sizeof b && sfx <= 255 && mus <= 255) {
+        memcpy(b + 8, g_mem + PREFS_VA + 8, 4);   /* stereo comes from the console's audio flags, not the file */
+        memcpy(g_mem + PREFS_VA, b, sizeof b);
+        WR32(0x1186A8u, sfx);                       /* AudioSetVolSfx / AudioSetVolMusic globals */
+        WR32(0x1186ACu, mus);
+        LOG("[prefs] restored sfx %u music %u\n", sfx, mus);
+    }
+    memcpy(g_prefs, g_mem + PREFS_VA, sizeof g_prefs);
+    g_prefs_on = 1;
+    g_prefs_dirty = 0;
+}
+
+/* GT_TELEPORT=x,y,z[,s] (test aid): player 0 is moved there once per level, s (default 12) seconds after it starts.
+ * gt_teleport_poll arms it; gt_floor_dbg applies it inside the player update (6EB50), which works on a local copy
+ * of the position: the local copy and the player's copies (+0x44, +0x54, +0x64, +0xD0, +0x9E0) move by one delta. */
+static int g_tp_on = -1, g_tp_armed;
+static float g_tp[4] = {0, 0, 0, 12};
+
+static void gt_teleport_poll(void) {
+    static uint64_t t0; static int done;
+    if (g_tp_on < 0) {
+        const char *e = getenv("GT_TELEPORT");
+        g_tp_on = e && sscanf(e, "%f,%f,%f,%f", &g_tp[0], &g_tp[1], &g_tp[2], &g_tp[3]) >= 3;
+    }
+    if (!g_tp_on) return;
+    if (RD32(0xBD4D60u) != 0x4010u) { t0 = 0; done = 0; g_tp_armed = 0; return; }
+    uint64_t now = sched_now_100ns();
+    if (!t0) t0 = now;
+    if (done || now - t0 < (uint64_t)(g_tp[3] * 1e7)) return;
+    done = 1;
+    g_tp_armed = 1;
+}
+
+/* GT_FLOORLOG=1: player 0's PlayerCollideWalls (6BBA0) in the player update, logged when it took back most of the
+ * move or returned non-zero. */
+void gt_walls_dbg(int phase, uint32_t mv, uint32_t pos, uint32_t player, uint32_t ret) {
+    static int on = -1;
+    static uint32_t mvp, psp;
+    static float m0[3];
+    if (on < 0) { const char *e = getenv("GT_FLOORLOG"); on = e ? atoi(e) : 0; }
+    if (!on || player != 0xBB4F60u) return;
+    if (!phase) { mvp = mv; psp = pos; memcpy(m0, g_mem + mv, 12); return; }
+    float m1[3], ps[3], py, fy;
+    memcpy(m1, g_mem + mvp, 12); memcpy(ps, g_mem + psp, 12);
+    memcpy(&py, g_mem + player + 0x48, 4); memcpy(&fy, g_mem + player + 0xA18, 4);
+    float l0 = sqrtf(m0[0] * m0[0] + m0[2] * m0[2]), l1 = sqrtf(m1[0] * m1[0] + m1[2] * m1[2]);
+    if (on < 2 && (l0 < 0.01f || (l1 > l0 * 0.5f && !ret))) return;
+    LOG("[walls] t=%.2f pos %.2f %.2f %.2f y %.2f floorY %.2f move %.3f %.3f %.3f -> %.3f %.3f %.3f ret %d\n",
+        sched_now_100ns() / 1e7, ps[0], ps[1], ps[2], py, fy, m0[0], m0[1], m0[2], m1[0], m1[1], m1[2], (int)ret);
+}
+
+/* 60 fps ledge fix (GitHub issue #2: stuck "running in place" at some ledges, Swamp D1, Sky Shipyards K3).
+ * PlayerCollideFloor (6BDA0) probes the floor one radius ahead and, near an edge, takes back a distance that does
+ * not shrink with the step (return 2: move -= probe offset). At 30 fps the step is longer than that pull-back; at
+ * 60 fps it is half as long and the pull-back cancelled it every frame. On frames of one 60 Hz tick ([BEB238] == 1)
+ * the check gets the 30 fps step (move x2) and half of its result is applied: it decides as at 30 fps while the
+ * player covers the same distance per second. Every player. GT_FLOORFIX=0 turns it off (A/B tests). */
+void gt_floor_step(int phase, uint32_t esp) {
+    static int on = -1;
+    static uint32_t mvp;
+    if (on < 0) { const char *e = getenv("GT_FLOORFIX"); on = !(e && *e == '0'); }
+    if (!phase) {
+        mvp = 0;
+        if (!on || RD32(0xBEB238u) != 1) return;
+        mvp = RD32(esp + 8);   /* &move (PlayerCollideFloor reuses its argument slots: keep it) */
+        float *mv = (float *)(g_mem + mvp);
+        for (int i = 0; i < 3; i++) mv[i] *= 2.0f;
+    } else if (mvp) {
+        float *mv = (float *)(g_mem + mvp);
+        for (int i = 0; i < 3; i++) mv[i] *= 0.5f;
+        mvp = 0;
+    }
+}
+
+/* GT_FLOORLOG=1 (60 fps research, GitHub issue #2): player 0's PlayerCollideFloor (6BDA0) call in the player
+ * update (6EB50, return 6F5EC), logged when the floor check took back most of the move.
+ * Args at esp: player, &pos, &move, radius (float), height (float), walls result. */
+void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) {
+    static int on = -1;
+    static float m0[3], rad, h;
+    static uint32_t mvp, psp, wret;   /* PlayerCollideFloor reuses its argument slots: read them before the call */
+    if (on < 0) { const char *e = getenv("GT_FLOORLOG"); on = e ? atoi(e) : 0; }
+    if (!phase) {
+        if (RD32(esp) != 0xBB4F60u) { mvp = 0; return; }
+        mvp = RD32(esp + 8); psp = RD32(esp + 4); wret = RD32(esp + 20);
+        memcpy(&rad, g_mem + esp + 12, 4); memcpy(&h, g_mem + esp + 16, 4);
+    } else if (!mvp) return;
+    float *mv = (float *)(g_mem + mvp), *ps = (float *)(g_mem + psp);
+    if (!phase && g_tp_armed) {
+        g_tp_armed = 0;
+        uint32_t p = 0xBB4F60u;
+        float *a = (float *)(g_mem + p + 0x44), d[3];
+        for (int k = 0; k < 3; k++) d[k] = g_tp[k] - a[k];
+        static const uint32_t offs[] = {0x44, 0x54, 0x64, 0xD0, 0x9E0};
+        for (int o = 0; o < 5; o++)
+            for (int k = 0; k < 3; k++) ((float *)(g_mem + p + offs[o]))[k] += d[k];
+        for (int k = 0; k < 3; k++) ps[k] += d[k];
+        LOG("[teleport] player 0 -> %.2f %.2f %.2f\n", g_tp[0], g_tp[1], g_tp[2]);
+    }
+    if (!on) return;
+    if (!phase) { memcpy(m0, mv, 12); return; }
+    float l0 = sqrtf(m0[0] * m0[0] + m0[2] * m0[2]), l1 = sqrtf(mv[0] * mv[0] + mv[2] * mv[2]);
+    if (on < 2 && (l0 < 0.01f || l1 > l0 * 0.5f)) return;
+    float fy;
+    uint32_t w = RD32(0xBB4F60u + 0xA18); memcpy(&fy, &w, 4);
+    LOG("[floor] t=%.2f pos %.2f %.2f %.2f move %.3f %.3f %.3f -> %.3f %.3f %.3f ret %d walls %d floorY %.2f poly %08X "
+        "rad %.2f h %.2f\n", sched_now_100ns() / 1e7, ps[0], ps[1], ps[2], m0[0], m0[1], m0[2], mv[0], mv[1], mv[2],
+        (int)ret, (int)wret, fy, RD32(0xBB4F60u + 0xA28), rad, h);
+}
+
+static void gt_prefs_poll(void) {
+    if (!g_prefs_on) return;
+    uint64_t now = sched_now_100ns();
+    if (memcmp(g_prefs, g_mem + PREFS_VA, sizeof g_prefs)) {
+        memcpy(g_prefs, g_mem + PREFS_VA, sizeof g_prefs);
+        g_prefs_dirty = now ? now : 1;
+    }
+    if (g_prefs_dirty && now - g_prefs_dirty > 10000000) {   /* 1 s without changes: a slider is not moving */
+        FILE *f = fopen(PREFS_FILE, "wb");
+        if (f) {
+            fwrite(g_prefs, 1, sizeof g_prefs, f);
+            fclose(f);
+            uint32_t sfx, mus;
+            memcpy(&sfx, g_prefs, 4); memcpy(&mus, g_prefs + 4, 4);
+            LOG("[prefs] saved sfx %u music %u\n", sfx, mus);
+        }
+        g_prefs_dirty = 0;
+    }
+}
+
 void x86_hle(X86Context *c, uint32_t va) {
     sched_maybe_yield();
     switch (va) {
@@ -665,6 +814,8 @@ void x86_hle(X86Context *c, uint32_t va) {
         uint32_t h = ARG(0);
         if (!pad_ok(h)) { ret_std(c, 2, ERROR_DEVICE_NOT_CONNECTED_); return; }
         fill_state(ARG(1), (int)(h & 3));
+        gt_prefs_poll();
+        if ((h & 3) == 0) gt_teleport_poll();
         {   /* GT_POSLOG=1: player 0 position (parent-relative floats at +0x44) every 0.5 s (frame-rate research) */
             static int on = -1; static uint64_t next;
             if (on < 0) on = getenv("GT_POSLOG") != NULL;

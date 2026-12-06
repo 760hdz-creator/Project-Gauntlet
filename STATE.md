@@ -547,6 +547,9 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   pack link (Google Drive, optional). Packages checked: no disc files, no lifted code, template APK has no libmain/game.
   Old history (8f8fc8c..2504216) still has assets/pdb_match.tsv (function names from the PDB); user told, left as is.
 
+- RELEASED v0.2.7 (2026-12-06, GitLab + forge + GitHub; setup, Windows zip, Linux package from the tag in WSL ~/gt/rel027):
+  issues #2 #3 #4 + audio settings persist; issues commented and closed. Zip --prepare from the ISO passed (82 s).
+  Cloud9 skip launcher checkbox commented out in installer/setup.cpp until tested in K1 (user: hold it).
 - 2026-12-06 GITHUB ISSUES #2-#4 + REDDIT REQUESTS (local commits, NOT pushed: the user said hold releases until told;
   the reporter will send more bugs). Realm letters: A castle, B mountain, C desert, D FOREST (D1 = Swamp; old notes
   calling B1 "forest" were wrong), E temple, F hell, G town (Province), H battle, I ice, J dream, K sky (K1 Spire,

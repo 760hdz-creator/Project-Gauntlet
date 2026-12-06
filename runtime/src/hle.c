@@ -816,6 +816,21 @@ void x86_hle(X86Context *c, uint32_t va) {
         fill_state(ARG(1), (int)(h & 3));
         gt_prefs_poll();
         if ((h & 3) == 0) gt_teleport_poll();
+        if ((h & 3) == 0) {   /* GT_INVLOG=1: player 0's powerup slots (time, type, flags) when they change */
+            static int il = -1; static uint8_t last[31 * 16];
+            if (il < 0) { const char *e = getenv("GT_INVLOG"); il = e && *e == '1'; }
+            uint8_t *sl = g_mem + 0xBB4F60u + 0x130u;
+            if (il && memcmp(last, sl, sizeof last)) {
+                for (int i = 0; i < 31; i++) {
+                    float t; memcpy(&t, sl + i * 16, 4);
+                    float o; memcpy(&o, last + i * 16, 4);
+                    if ((t != 0.0f) != (o != 0.0f) || memcmp(sl + i * 16 + 4, last + i * 16 + 4, 12))
+                        LOG("[inv] slot %d time %.1f type %u +8 %08X flags %08X state %u\n", i, t, RD32(0xBB4F60u + 0x134u + i * 16),
+                            RD32(0xBB4F60u + 0x138u + i * 16), RD32(0xBB4F60u + 0x13Cu + i * 16), g_mem[0xBB4F60u + 0x330u + i]);
+                }
+                memcpy(last, sl, sizeof last);
+            }
+        }
         {   /* GT_POSLOG=1: player 0 position (parent-relative floats at +0x44) every 0.5 s (frame-rate research) */
             static int on = -1; static uint64_t next;
             if (on < 0) on = getenv("GT_POSLOG") != NULL;

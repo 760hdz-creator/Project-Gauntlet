@@ -109,6 +109,9 @@
 #define OFF_PL_ALTTYPE            0x000Cu
 #define OFF_PL_JOINED             0x00E8u
 #define OFF_PL_POWERUPS           0x0130u  /* P_POWERUP[32], stride 0x10 */
+/* Slots the game's mini inventory walks (find_next_selectable_item 61440): 0..30, present when the time is
+ * not 0.0. Some items keep a negative time (GitHub issue #4: fire breath, hammer did not show with "> 0"). */
+#define INVUI_SLOTS               31
 #define OFF_PL_POWERUP_STATES     0x0330u  /* uint8_t[32]: 2=on, 3=off */
 #define OFF_PL_NPOWERUPS          0x0350u
 #define OFF_PL_SAVE_STUFF_BASE    0x0F34u  /* + alttype * 0x254 */
@@ -1236,10 +1239,10 @@ static void draw_mini_wheel(int port, int n_joined) {
     int active_slots[32];
     int active_count = 0;
     int sel_pos = -1;
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < INVUI_SLOTS; i++) {
         uint32_t p_va = pl_va + OFF_PL_POWERUPS + (uint32_t)i * 0x10u;
         float tl = RDF32(p_va + 0x00u);
-        if (tl > 0.0f) {
+        if (tl != 0.0f) {
             if (i == sel) sel_pos = active_count;
             active_slots[active_count++] = i;
         }
@@ -1383,6 +1386,9 @@ static void draw_mini_wheel(int port, int n_joined) {
         int secs = (int)ceilf(sel_tl);
         if (secs >= 60) snprintf(time_buf, sizeof(time_buf), "%d:%02d", secs / 60, secs % 60);
         else            snprintf(time_buf, sizeof(time_buf), "%ds", secs);
+    } else if (sel_tl < 0.0f && RDF32(sel_va + 0x08u) >= 1.0f) {
+        /* counted items (hammer, fire breath, ...): negative time, uses left as a float at +8 */
+        snprintf(time_buf, sizeof(time_buf), "x%d", (int)RDF32(sel_va + 0x08u));
     } else {
         snprintf(time_buf, sizeof(time_buf), "INF");
     }
@@ -1449,10 +1455,10 @@ static void draw_active_tray(int port, int n_joined) {
     if (RD32(mi_va + 0x04u) != 0) return;            /* wheel open/opening/closing: it shows them */
 
     int slots[32], n = 0;
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < INVUI_SLOTS; i++) {
         uint32_t p_va = pl_va + OFF_PL_POWERUPS + (uint32_t)i * 0x10u;
         uint8_t st = RD8(pl_va + OFF_PL_POWERUP_STATES + (uint32_t)i);
-        if (RDF32(p_va) > 0.0f && st == 2) slots[n++] = i;   /* 2 = switched on (its clock runs) */
+        if (RDF32(p_va) != 0.0f && st == 2) slots[n++] = i;   /* 2 = switched on (its clock runs) */
     }
     if (n == 0) return;
 
@@ -1804,8 +1810,8 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
         uint32_t pl_va = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
         if (RD32(pl_va + OFF_PL_JOINED) == 0) continue;
 
-        /* Full inventory panel (Tower menu / post-level) */
-        draw_full_panel(port, n_joined);
+        /* Full inventory panel (Tower menu / post-level): the game's own again (GitHub issue #3), not drawn here */
+        (void)draw_full_panel;
 
         /* In-level mini inventory radial wheel */
         if (game_mode == 0x4010u && !paused) {
@@ -1857,8 +1863,8 @@ int invui_wheel_input(int port, int16_t rx, int16_t ry, int lb, int rb) {
     if (RD32(VA_PAUSED) || (state != 1 && state != 2)) return state != 0;   /* closing: still swallow */
 
     int slots[32], n = 0, sel = (int)RD32(mi_va), sel_pos = 0;
-    for (int i = 0; i < 32; i++) {
-        if (RDF32(pl_va + OFF_PL_POWERUPS + (uint32_t)i * 0x10u) > 0.0f) {
+    for (int i = 0; i < INVUI_SLOTS; i++) {
+        if (RDF32(pl_va + OFF_PL_POWERUPS + (uint32_t)i * 0x10u) != 0.0f) {
             if (i == sel) sel_pos = n;
             slots[n++] = i;
         }

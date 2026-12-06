@@ -1245,16 +1245,12 @@ SOURCE_PATCHES = [
     (0x6EB50, "L_0006F545:;\n", "L_0006F545:;\n    gt_walls_dbg(1, 0, 0, RD32(esp), eax);\n", 1),
 ]
 
-# HD inventory UI (runtime/src/invui.c, GT_INVUI=1): the game's own inventory drawing returns at once and the host
-# draws the HD wheel / panel instead; the game's state machines (menus, timing, sounds) still run. Off by default.
-#   59030 print_n_of_m(piece, count, max, x0, alpha): counts on the full panel; reports the port (x0 / 128) to invui.
-#   59140 disp_piece: creates a panel blit; returns 0 (no blit; remove_inventory_panel skips 0 handles).
-#   591F0 animate_panel_piece: moves/fades a panel blit.  61530 mini_inventory_draw_label(port): in-level label.
+# HD inventory UI (runtime/src/invui.c, GT_INVUI): the in-level item wheel is drawn by the host; the game's state
+# machines (menus, timing, sounds) still run.  61530 mini_inventory_draw_label(port): in-level label, skipped.
+# The full inventory panel (Tower menu, level-end progress screen: draw_inventory_panel 59420) is the game's own
+# again (GitHub issue #3); 0.2.5 had hooked print_n_of_m 59030, disp_piece 59140 and animate_panel_piece 591F0.
 _RET = "esp += 4; c->eax=eax; c->ecx=ecx; c->edx=edx; c->ebx=ebx; c->esp=esp; c->ebp=ebp; c->esi=esi; c->edi=edi; return;"
 SOURCE_PATCHES += [
-    (0x59030, "L_00059030:;\n", "if (invui_enabled()) { invui_panel_hook(RD32(esp + 0x10u), RD32(esp + 0x14u)); " + _RET + " }\nL_00059030:;\n", 1),
-    (0x59140, "L_00059140:;\n", "if (invui_enabled()) { eax = 0; " + _RET + " }\nL_00059140:;\n", 1),
-    (0x591F0, "L_000591F0:;\n", "if (invui_enabled()) { " + _RET + " }\nL_000591F0:;\n", 1),
     (0x61530, "L_00061530:;\n", "if (invui_enabled()) { " + _RET + " }\nL_00061530:;\n", 1),
 ]
 

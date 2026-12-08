@@ -547,6 +547,9 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   pack link (Google Drive, optional). Packages checked: no disc files, no lifted code, template APK has no libmain/game.
   Old history (8f8fc8c..2504216) still has assets/pdb_match.tsv (function names from the PDB); user told, left as is.
 
+- RELEASED v0.2.8 (2026-12-08, GitLab + forge + GitHub; setup, Windows zip, Linux package from the tag in WSL ~/gt/rel028):
+  HD shop, per-controller prompts, save logging. Zip --prepare from the extracted game/ passed (71 s; the ISO is no longer in
+  the repo root). WSL clone loses the exec bit: run `bash tools/package_linux.sh`. GitHub #4 replied with screenshots.
 - RELEASED v0.2.7 (2026-12-06, GitLab + forge + GitHub; setup, Windows zip, Linux package from the tag in WSL ~/gt/rel027):
   issues #2 #3 #4 + audio settings persist; issues commented and closed. Zip --prepare from the ISO passed (82 s).
   Cloud9 skip launcher checkbox commented out in installer/setup.cpp until tested in K1 (user: hold it).

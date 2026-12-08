@@ -743,3 +743,45 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   Not yet seen in game.
 - Second test route out\input_char-1_60b.txt = the old route plus B presses at 66..80 s to close any pause menu
   before the exit cheat at 85 s. Launcher: scratchpad hd\run_hd2.py (log out\ownhd2.log, dumps out\shots_ownhd2).
+
+## 2026-12-08 HD PACK vs the PCSX2 pack
+- Keys (tex0 + clut): theirs 19591, ours 21948, shared 14886, only ours 7062. Only theirs 4705, of which 166 exist in
+  our extracted source (skipped by --min 16 or not written); the other 4539 are keys the Xbox data does not produce.
+- Their pack is 4x too. Side by side on 12 shared textures of 128 px and up (source | theirs | ours): same level of
+  detail; ours has a little more edge contrast on ornaments, theirs is a little softer on dirt and stone. No class
+  where ours is clearly worse at this size. Small textures and character skins not compared yet.
+- Tools commit 091668f pushed (GitLab, forge, GitHub). recomp/lift.py (second floor step, 5D040) is NOT committed:
+  it waits for a level test.
+
+## 2026-12-08 HD PACK: FACES, REDRAW TOOL, SIZE
+- Player bank (PLAYERS, 5627 textures, mostly 32x32): body and armour textures upscale well. 16-colour posterized
+  art (example: warrior face 76deca908e9ff50c-8d8baee623b350a4-000019d4, 128x64) is drawn as a black-outline cartoon
+  by all four 4x models; pre-smoothing the source does not help (lines stay or all detail goes).
+- tools/hdtex/redraw.py (new): SDXL img2img + tile ControlNet (models in the Hugging Face cache, run with
+  HF_HUB_OFFLINE=1, about 3 s per texture). Default settings (strength 0.45, cn 0.9, correct 1) change nothing
+  visible. A real redraw needs: --blur 8 --correct 0.3 --cn 0.4 --strength 0.75 and a prompt that names the subject.
+  strength 0.9 / cn 0.5 invents a different face. So this is a curated pass with a prompt per texture (faces,
+  portraits), not a bulk pass. Options sheet for the user: out\hdreview\face_options.png. Style choice is open.
+- tools/hdtex/ATTRIBUTION.md (new, copied into out/hdpack): model authors and licences.
+- Pack size 2774 MB: 512x512 777 MB (1610 files), 1024x1024 607 MB (386), 256x256 459 MB (3820), 128x128 213 MB.
+  PNG is already compressed; the PCSX2 pack is 2.1 GB for fewer textures. No cheap lossless win found yet.
+
+## 2026-12-08 HD PACK: LEVEL TEST, PORTRAIT FACES
+- Level test (route out\input_char-1_60b.txt, 60 fps, hub then A1): A1 loads, 0 FATAL, 59.8 to 60.2 fps, 885 exact
+  texture hits. 37 misses = 27 lightmap atlases (left out on purpose) + ten 8x8 textures (below --min 16). HUD name
+  font is sharp (upscale_alpha.py output is seen in game). The player walks, attacks and breaks barrels normally in
+  A1 with the second floor-step patch (5D040) in the build. The camera-limit path itself (move trimmed at the
+  screen edge, needs 2 players or a camera bound) was not forced.
+- HUD portrait faces: 275 textures (PLAYERS banks, 128x64, 16 colours), one drawing per class with palette
+  variants. tools/hdtex/face_list.py writes them with a prompt per class; redraw.py takes name<TAB>prompt lines.
+  Style chosen: careful (--strength 0.75 --cn 0.4 --blur 8 --correct 0.3). One per class checked: most are clean and
+  close to the original; jester (mask chin becomes a blob) and falconess are weaker and want a second try with a
+  better prompt. All 275 written into out/hdpack over the 4x model versions.
+- Face pass finished: 275 written (722 s), all 512x256 with pack alpha. Seen at full size, jester, unicorn and hyena
+  are fine. Falconess: the free setting made a round blob, so that one texture (f3dc798e8c386db9-...) was redone
+  with --strength 0.62 --cn 0.5 --blur 6 and a "falcon helmet mask" prompt: soft but true to the original.
+  The faces have NOT been seen in game yet (HUD portrait panel).
+- UI textures of STATIC and SELECT (scroll, logo, coloured menu font) look fine from the 4x model: no redraw needed.
+- Uncommitted: recomp/lift.py (5D040), tools/hdtex/redraw.py, face_list.py, ATTRIBUTION.md, this file.
+- Faces seen in game (hub, HUD panel, sorceress): smooth portrait, no outline artifacts, 0 FATAL. Left to improve in
+  the HUD: the small "LV 99" font (128x128 atlas 4b73c7b7a1295fa4) is classed soft by upscale_alpha.py and stays blurry.

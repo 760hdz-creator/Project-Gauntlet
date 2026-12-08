@@ -1240,6 +1240,11 @@ SOURCE_PATCHES = [
     # per-frame edge pull-back cancelled the whole 60 fps step). GT_FLOORLOG=1: debug log (gt_floor_dbg).
     (0x6EB50, "    esp -= 4; WR32(esp, 0x6F5ECu);", "    gt_floor_step(0, esp); gt_floor_dbg(0, esp, 0); esp -= 4; WR32(esp, 0x6F5ECu);", 1),
     (0x6EB50, "L_0006F5EC:;\n", "L_0006F5EC:;\n    gt_floor_dbg(1, esp, eax); gt_floor_step(1, esp);\n", 1),
+    # The second PlayerCollideFloor call, in NewCamLimitPlayerDpos (5D040, return 5D27B; same arguments: player, &pos,
+    # &move, radius, height, 1), re-checks the floor after the camera bounds trimmed the move. Same 60 fps step fix
+    # (the arcade PC port patches both call sites of its floor step too).
+    (0x5D040, "    esp -= 4; WR32(esp, 0x5D27Bu);", "    gt_floor_step(0, esp); esp -= 4; WR32(esp, 0x5D27Bu);", 1),
+    (0x5D040, "L_0005D27B:;\n", "L_0005D27B:;\n    gt_floor_step(1, esp);\n", 1),
     # and PlayerCollideWalls (6BBA0; eax = &move, edi = &pos, stack: player, ...), return 6F545.
     (0x6EB50, "    esp -= 4; WR32(esp, 0x6F545u);", "    gt_walls_dbg(0, eax, edi, RD32(esp), 0); esp -= 4; WR32(esp, 0x6F545u);", 1),
     (0x6EB50, "L_0006F545:;\n", "L_0006F545:;\n    gt_walls_dbg(1, 0, 0, RD32(esp), eax);\n", 1),

@@ -36,3 +36,5 @@
 946C0 MBOX_NewBlitSized
 87770 TowerSumnerUpdate
 667E0 damage_player
+860D0 PlayerGiveCrystal
+54D40 PlayerTouchItem

@@ -1245,6 +1245,13 @@ SOURCE_PATCHES = [
     # (the arcade PC port patches both call sites of its floor step too).
     (0x5D040, "    esp -= 4; WR32(esp, 0x5D27Bu);", "    gt_floor_step(0, esp); esp -= 4; WR32(esp, 0x5D27Bu);", 1),
     (0x5D040, "L_0005D27B:;\n", "L_0005D27B:;\n    gt_floor_step(1, esp);\n", 1),
+    # The player's item test (6CA50, return 6F2FB; player, &pos, &newpos, ...) runs on pos + move before the walls
+    # clip the move. gt_item_step gives it the 30 fps reach at 60 fps (GitHub issue #5: Mausoleum crystal behind roots).
+    (0x6EB50, "    esp -= 4; WR32(esp, 0x6F2FBu);", "    gt_item_step(0, esp); esp -= 4; WR32(esp, 0x6F2FBu);", 1),
+    (0x6EB50, "L_0006F2FB:;\n", "L_0006F2FB:;\n    gt_item_step(1, esp);\n", 1),
+    # Second item test in the same update (return 6F824; same first three arguments, larger radius).
+    (0x6EB50, "    esp -= 4; WR32(esp, 0x6F824u);", "    gt_item_step(0, esp); esp -= 4; WR32(esp, 0x6F824u);", 1),
+    (0x6EB50, "L_0006F824:;\n", "L_0006F824:;\n    gt_item_step(1, esp);\n", 1),
     # and PlayerCollideWalls (6BBA0; eax = &move, edi = &pos, stack: player, ...), return 6F545.
     (0x6EB50, "    esp -= 4; WR32(esp, 0x6F545u);", "    gt_walls_dbg(0, eax, edi, RD32(esp), 0); esp -= 4; WR32(esp, 0x6F545u);", 1),
     (0x6EB50, "L_0006F545:;\n", "L_0006F545:;\n    gt_walls_dbg(1, 0, 0, RD32(esp), eax);\n", 1),
@@ -1270,8 +1277,21 @@ SOURCE_PATCHES += [
     (0x80A00, "L_00080A00:;\n", "if (invui_enabled()) { " + _RET + " }\nL_00080A00:;\n", 1),
 ]
 
+# Patches for code that the lifter emits in several functions (jump-table cases of one large function are lifted as
+# functions of their own, so the same call site exists in each): applied wherever the text occurs.
+SOURCE_PATCHES_ANY = [
+    # Player item pickup (GitHub issue #5). The walking states test items (6CA50, return 71F05; player, &pos,
+    # &probe, ...) at pos + move * 2 * [player+0x9B4]: the reach grows with the move of one frame, so at 60 fps it
+    # was 1.78 instead of 2.38 (measured on the Mausoleum crystal behind the roots, which the walls keep 2+ away).
+    # gt_item_step doubles the probe offset on 1-tick frames and restores it after the call.
+    ("    esp -= 4; WR32(esp, 0x71F05u);", "    gt_item_step(0, esp); esp -= 4; WR32(esp, 0x71F05u);"),
+    ("L_00071F05:;\n", "L_00071F05:;\n    gt_item_step(1, esp);\n"),
+]
+
 
 def source_patch(va, code):
+    for old, new in SOURCE_PATCHES_ANY:
+        code = code.replace(old, new)
     for pva, old, new, n in SOURCE_PATCHES:
         if pva == va:
             if code.count(old) != n:

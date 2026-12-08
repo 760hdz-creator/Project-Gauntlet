@@ -785,3 +785,114 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - Uncommitted: recomp/lift.py (5D040), tools/hdtex/redraw.py, face_list.py, ATTRIBUTION.md, this file.
 - Faces seen in game (hub, HUD panel, sorceress): smooth portrait, no outline artifacts, 0 FATAL. Left to improve in
   the HUD: the small "LV 99" font (128x128 atlas 4b73c7b7a1295fa4) is classed soft by upscale_alpha.py and stays blurry.
+- Commit fc290b5 pushed (GitLab, forge, GitHub): redraw.py, face_list.py, ATTRIBUTION.md, lift.py 5D040 patch.
+- upscale_alpha.py: thin lettering rule added (steep edges and most of the shape touches empty texels): the ramp is
+  tightened around 0.4 with half the gain. 9 more textures sharpened (small HUD font 4b73c7b7a1295fa4, rune fonts),
+  glows and dissolve masks stay soft. 53 rewritten into out/hdpack (22 hard). Not seen in game, not committed.
+- Survey of the other 16-colour textures of 64 px and up (45): effects, star fields and frames are fine. The SELECT
+  bank holds 10 more copies of the portrait faces (same drawings, own keys) that still carry the 4x model's outline
+  defect. They were NOT redrawn: the generative pass is paused (see next point).
+- PAUSED, needs the owner's decision: the pack is made of enlarged and redrawn versions of the game's own art, so it
+  is a derivative of copyrighted material. Kept local only. The tools are published; the pack itself is not, and a
+  public pack download should not be made without a decision on that risk. Safer release form: tools only, each
+  player builds the pack from their own copy of the game.
+- Owner decision 2026-12-08: the pack stays LOCAL (out/hdpack), no public pack download. Tools only are published.
+- The 10 SELECT-bank portrait copies were redrawn with the same class prompts (matched to the PLAYERS faces by
+  image correlation 1.0). The generative pass ends here: no further redraws of character art are planned; remaining
+  polish uses the plain enlargers (upscale.py, upscale_alpha.py) only.
+- Survey MONSTERS (762 distinct of 64 px and up) and ITEMS (671): 24 samples each, 4x model output is clean (skins,
+  bone piles, lava, lightning); soft effect blobs get slightly crisper edges, acceptable.
+- Open: see the new small fonts and the select-screen faces in game (needs a test run); commit upscale_alpha.py.
+
+## 2026-12-08 HUD: ORIGINAL SKIN INSTEAD OF A REDRAW (waits for the owner)
+- Request: make the HUD better looking with the AI drawing over everything. All 129 colour textures of the STATIC
+  bank were listed (scratch static_list.txt): title logo, controller picture with the console logo, item banners
+  with lettering, scroll, menu font, HUD frame parts, hearts, keys, potions, crystals, digits, button glyphs.
+- Decision by the assistant: no generative redraw of that bank. It is the game's own artwork (and third-party logos);
+  redrawing it is a re-rendering of that art with small changes. The plain 4x enlargement of these files stays.
+- Offered instead: an ORIGINAL HUD skin (new frames, icons, digits made from text prompts or drawn in code, not
+  derived from the game's textures), placed in the same texture slots of the local pack. Concept sheet from text
+  prompts only: out\hdreview\hud_concept.png (panel frame, heart gem, key, flask, coins, gauge bar). A real pass
+  needs: one object per image, transparent background, one style, sizes that fit the existing HUD slots.
+- Waiting for the owner: go with the original skin or keep the enlarged HUD.
+
+## 2026-12-08 HUD: ORIGINAL ICONS, BATCH 1 (local pack)
+- Owner: keep the Gauntlet look but update the HUD. Done as ORIGINAL art in that look, placed in the existing slots.
+- 18 icons replaced in out/hdpack (128x128, pack alpha): heart, gold coin, potions blue/red/yellow/green, keys
+  blue/red/yellow/green, crystals blue/orange/green/yellow/red/silver/grey/magenta. The 4x versions they replace
+  are in out/hdpack_bak_hud (copy back to undo). Before/after sheet: out\hdreview\hud_icons.png.
+- How: text-to-image (SDXL base, text prompts only, no game texture as input) with an automatic check per image
+  (exactly one object, not touching the border, right colour share and shape), background cut by a plane fitted to
+  the border, object scaled into the alpha box of the original icon, keys turned to the original's diagonal.
+  Crystals are drawn in code (faceted polygon), one shape in 8 colours. Yellow potion = green one recoloured,
+  red key = blue one recoloured. Source images and scripts: out\hdhud\src and out\hdhud\scripts (scratch quality,
+  paths hardcoded; clean up before they go into tools/hdtex).
+- Lessons: text-to-image gives sheets of many objects about half the time and drifts in style between prompts;
+  hue-shifting one base keeps a set consistent; thin, dark, detailed designs are unreadable at HUD size (about 40 px
+  on screen), fat bright shapes with a dark outline work.
+- NOT seen in game yet. Not done: HUD frame parts, bars, digits and labels (code-drawn lettering), button glyphs,
+  rune stones, sparkles, item banners.
+
+## 2026-12-08 HUD ICONS, BATCH 1 REVISED + RESUME POINT (context cleared after this)
+- Owner feedback on batch 1: red must match the others, potions must all match in shape and size, crystals must be
+  alike. Fixed: all four potions are ONE flask recoloured (blue, red, yellow from the green one); all four keys are
+  ONE key with the gem recoloured; crystals are a code-drawn cluster of three shards (one tall, two side shards),
+  one shape in 8 colours (out\hdhud\scripts\icons8.py, then icons5.py write). Written into out/hdpack; sheet
+  out\hdreview\hud_icons.png. NOT seen in game yet.
+- Owner asked for "this treatment" on all player models and enemies too. NOT done and not planned: those textures
+  are the game's character art painted onto the model's UV layout, so the only art that fits is a redraw of the
+  existing painting, and the assistant does not do generative redraws of the game's character art. They keep the
+  4x enlargement (PLAYERS 5627, MONSTERS 5011 textures, already in the pack). The 285 portrait faces redrawn earlier
+  in the day are still in the local pack; no further ones.
+- Rules for this workstream: pack stays local (out/hdpack, 2.8 GB), tools only are published; new HUD art is
+  original (text prompts only or drawn in code), never an img2img of a game texture.
+- OPEN, in order:
+  1. Game test (ask first; GT_MAXLEVEL=1 GT_GOD=1, monitor 2): new HUD icons, sharpened small fonts ("LV 99"),
+     select-screen faces. Launcher pattern: scratch run_hd2.py (GT_HDTEX=out\hdpack, route out\input_char-1_60b.txt).
+     The scratchpad may be gone after a clear: the launcher is 10 lines, see the run_hd.py block in the summary of
+     the 2026-12-08 entries above (env + Popen out\gauntlet.exe detached, stderr to a log, GT_SHOT=600).
+  2. Commit (when asked): tools/hdtex/upscale_alpha.py (thin lettering rule) + STATE.md.
+  3. HUD batch 2, original art: frame parts, bars, digits and labels drawn in code, button glyphs, rune stones,
+     sparkles. Item banners carry lettering: leave them enlarged.
+  4. Clean out\hdhud\scripts into one tools/hdtex/hud_icons.py (paths as arguments) before committing it.
+  5. Ten 8x8 textures skipped by --min 16; coin-text icons mangled by the 4x model (use plain Lanczos for those).
+  6. GitHub issue #5 (Mausoleum G4 crystal at 60 fps): fix written, real-wall test still to do; see the next entry.
+
+## 2026-12-08 (evening) GITHUB #5: MAUSOLEUM CRYSTAL AT 60 FPS (fix written, NOT verified in real play)
+- The crystal: levelG4 item 384 (02656E60), type 1 kind (desc+4) 14, at 8.77 -4.81 -96.53 (floor -6.18), radius 0.50,
+  height 2.00. It is the blue one beside a tombstone, under the roots. G4 has three kind-14 items (also 14.3 29.9 -118.2
+  and -79.2 29.9 -90.1). A hint sign (type 3 item, "Only a fool would face the Lich without the Good Book") sits
+  about 7 away at ~4.3 -91.1: its popup freezes the player until A is tapped for a few seconds.
+- Item kinds: type 1 = pickups, kind = desc+4 (14 crystal, 15 the common one, 48 in G4); type 3 = signs/hints;
+  type 4 = touch triggers; type 9 = exits. GT_ITEMLIST prints "%3d" indices: grep without assuming two spaces.
+- Pickup path: player update 6EB50 -> 6CA50 (player, &pos, &probe, radius, ...) -> 4F480 (item, pos, probe, &out,
+  radius): hit when the xz distance probe-item < item radius + radius -> 54D40 (sets player+0xA14 = item) -> 500C0
+  gives it (from 6B1F4). 6CA50 has three call sites: 6F2F6 (probe = pos + move, BEFORE the walls clip the move,
+  radius 1.50), 6F81F (radius x0.9 = 1.35, after the walls) and 71F00 (walking states, 24 lifted copies; probe = pos +
+  dir * 2 * [player+0x9B4]). Measured move per frame: 0.237 at 60 fps, 0.442 at 30 fps.
+  So the reach past a wall is 0.5 + 1.5 + move = 2.24 at 60 fps and 2.44 at 30 fps: a crystal the walls keep between
+  those two distances away can only be taken at 30 fps. This matches the report; it is NOT yet shown on the real spot.
+- Fix (in the build, default on, GT_ITEMFIX=0 off, =2 logs): gt_item_step (hle.c) doubles probe - pos on 1-tick frames
+  at all three call sites and restores the probe after the call (lift.py SOURCE_PATCHES for 6F2FB and 6F824, new
+  SOURCE_PATCHES_ANY for 71F05: text patches applied in every function that holds the call site). Oracle stub added.
+- NOT VERIFIED. My measuring aid GT_PINTEST=x,y,z,t (holds the player D in front of the item along the stick direction,
+  D shrinks 0.01 per tick) is not faithful: the teleport it uses does not move the position the 6F2F6 test reads (that
+  test kept a stale pos), so only the 6F81F test fired at 60 fps. Its numbers (collected at D 1.78 at 60 fps with the fix
+  on or off, 2.28-2.38 at 30 fps) show the frame-rate dependence but do not test the fix. Do not use it as proof.
+- NEXT (a real-wall test, one run each for GT_ITEMFIX=0, GT_ITEMFIX=1, GT_FPS=30): GT_TELEPORT=4.19,-6.18,-91.01,55
+  (open floor near the sign), tap A until the popup closes, then hold a stick direction toward the crystal and watch
+  for "[pick] 54D40 ... item 02656E60" (GT_ITEMFIX=2 logs it) or c4=FFFF. From that point the stick-up direction is
+  (0.64, -0.77), straight at the crystal; if the roots do not block that line, try the reporter's side (their
+  screenshot: player below-left of the crystal on screen, crystal against the right wall). If it cannot be reproduced,
+  ask the reporter to test a build. Reply on GitHub #5 only after that.
+- Test aids added: GT_UNLOCK=<pad hex> (e.g. 703: earlier waves of that world count as done from the join, so the hub
+  opens the pad; the old GT_UNLOCK=1 code is gone), GT_TPRING=<r> (GT_TELEPORT hops on two circles), GT_PINTEST (above),
+  "[crystal]" line on PlayerGiveCrystal 860D0 (new hook; it did NOT fire when the crystal was collected, so crystals are
+  given elsewhere), "[pick]" line on 54D40 (new hook, GT_ITEMFIX=2), "[item] touch" line.
+- Reaching G4 in 105 s: route out\input_g4u.txt (= input_char-1_60b.txt up to 80:b, then 85:exit:8:703) with
+  GT_UNLOCK=703 GT_CRYSTALS=0; G4 file anchor at ~t=104, level live at ~t=108. Launcher: 12-line Popen script (env
+  GT_INPUT=@route GT_GOD=1 GT_MAXLEVEL=1 GT_FPS=60 GT_NOAUDIO=1, detached, stdout+stderr to out\<name>.log); stop
+  runs by PID. Logs out\g4*.log, out\pin*.log.
+- Seen in passing in the G4 frame dumps: the new HUD coin and heart icons and the "LV 99" font draw correctly in game
+  with out\hdpack. The select-screen faces are still unseen.
+- Uncommitted on purpose: tools/hdtex/upscale_alpha.py (commit when asked). Nothing pushed.

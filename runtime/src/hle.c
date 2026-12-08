@@ -340,6 +340,25 @@ void x86_hook(X86Context *c, uint32_t va) {
         }
         return;
     }
+    if (va == 0x54D40u) {   /* player touches an item (GT_ITEMFIX=2: caller and item, when they change) */
+        static int on = -1; static uint32_t lr, li;
+        if (on < 0) { const char *e = getenv("GT_ITEMFIX"); on = e && atoi(e) == 2; }
+        uint32_t r = RD32(c->esp), it = RD32(c->esp + 8);
+        if (on && (r != lr || it != li)) {
+            lr = r; li = it;
+            extern float g_it_ps[3], g_it_np[3], g_it_rad;
+            float *ip = (float *)(g_mem + it + 0x54), *pp = (float *)(g_mem + 0xBB4F60u + 0x44);
+            LOG("[pick] 54D40 from %05X item %08X type %d sub %d c4=%04X at %.2f %.2f %.2f; test pos %.2f %.2f %.2f probe %.2f %.2f %.2f radius %.2f; player %.2f %.2f %.2f; ticks %u\n",
+                r, it, RD32(RD32(it)), RD32(RD32(it) + 4), RD16(it + 0xC4), ip[0], ip[1], ip[2], g_it_ps[0], g_it_ps[1], g_it_ps[2],
+                g_it_np[0], g_it_np[1], g_it_np[2], g_it_rad, pp[0], pp[1], pp[2], RD32(0xBEB238u));
+        }
+        return;
+    }
+    extern void gt_pin_report_x(void);
+    if (va == 0x860D0u) {   /* PlayerGiveCrystal: one line per crystal picked up (bug reports, GitHub issue #5) */
+        LOG("[crystal] picked up at t=%.1f s (%u ticks per frame)\n", sched_now_100ns() / 1e7, RD32(0xBEB238u));
+        gt_pin_report_x();
+    }
     static int hooklog = -1;
     if (hooklog < 0) { const char *e = getenv("GT_HOOKLOG"); hooklog = e && *e == '1'; }
     if (hooklog) LOG("[hook] %05X t=%.1f s ret=%08X\n", va, sched_now_100ns() / 1e7, RD32(c->esp));
@@ -664,6 +683,19 @@ static void gt_teleport_poll(void) {
     uint64_t now = sched_now_100ns();
     if (!t0) t0 = now;
     if (done || now - t0 < (uint64_t)(g_tp[3] * 1e7)) return;
+    /* GT_TPRING=<r> (test aid, floor mapping): instead of one teleport, hop every 3 s to 8 points on a circle of
+     * radius r around the target, then 8 more at 2r. The [pos] log shows which points are open floor. */
+    static float ring = -1, c0[3]; static int hop;
+    if (ring < 0) { const char *e = getenv("GT_TPRING"); ring = e ? (float)atof(e) : 0; memcpy(c0, g_tp, 12); }
+    if (ring > 0) {
+        if (hop >= 16) { done = 1; return; }
+        float r = ring * (float)(1 + hop / 8), an = (float)(hop % 8) * 0.78539816f;
+        g_tp[0] = c0[0] + r * cosf(an); g_tp[2] = c0[2] + r * sinf(an);
+        LOG("[ring] hop %d r %.1f angle %d\n", hop, r, (hop % 8) * 45);
+        hop++; t0 = now - (uint64_t)(g_tp[3] * 1e7) + 30000000u;
+        g_tp_armed = 1;
+        return;
+    }
     done = 1;
     g_tp_armed = 1;
 }
@@ -709,6 +741,89 @@ void gt_floor_step(int phase, uint32_t esp) {
     }
 }
 
+static float g_pin_d = 8.0f, g_pin_step;   /* GT_PINTEST state */
+float g_it_ps[3], g_it_np[3], g_it_rad;     /* last item test of player 0: pos, probe (before the 60 fps fix), radius */
+void gt_pin_report_x(void) { if (g_pin_step > 0) LOG("[pin] pickup at distance %.2f, step %.3f per frame\n", g_pin_d, g_pin_step); }
+/* 60 fps item pickup (GitHub issue #5). The player update (6EB50) tests items (6CA50, call at 6F2F6: player, &pos,
+ * &newpos, ...) at pos + move BEFORE the walls clip the move. A player pushing into a wall therefore reaches one
+ * frame's move past it: 1/30 s of movement on the Xbox, half that at 60 fps, so an item behind thin scenery (the
+ * crystal behind the tree roots in the Mausoleum, G4) was out of reach. On 1-tick frames the test gets the 30 Hz
+ * reach (pos + 2 * move); newpos is restored after the call. GT_ITEMFIX=0 off, GT_ITEMFIX=2 logs. */
+void gt_item_step(int phase, uint32_t esp) {
+    static int on = -1;
+    static uint32_t npp;
+    static float keep[3];
+    if (on < 0) { const char *e = getenv("GT_ITEMFIX"); on = e ? atoi(e) : 1; }
+    if (!phase) {
+        npp = 0;
+        if (RD32(esp) == 0xBB4F60u) { memcpy(g_it_ps, g_mem + RD32(esp + 4), 12); memcpy(g_it_np, g_mem + RD32(esp + 8), 12); memcpy(&g_it_rad, g_mem + esp + 12, 4); }
+        {   /* GT_PINTEST=x,y,z,t (from guest second t; test aid, issue #5): while player 0 pushes the stick, it is held on the line through
+             * the item at x,y,z, D in front of it along the move direction (as a wall would hold it), and D shrinks
+             * 0.01 per 60 Hz tick from 8. The [crystal] line then gives the pickup reach for this frame rate. */
+            static int pin = -1; static float pc[4];
+            if (pin < 0) { const char *e = getenv("GT_PINTEST"); pin = e && sscanf(e, "%f,%f,%f,%f", &pc[0], &pc[1], &pc[2], &pc[3]) == 4; }
+            if (pin && RD32(esp) == 0xBB4F60u && sched_now_100ns() / 1e7 > pc[3]) {
+                float *np = (float *)(g_mem + RD32(esp + 8)), *ps = (float *)(g_mem + RD32(esp + 4));
+                float dx = np[0] - ps[0], dz = np[2] - ps[2], len = sqrtf(dx * dx + dz * dz);
+                {   /* the item nearest to x,y,z and what the item test (4F480) reads from it */
+                    static int k; static uint32_t watch; static int gone;
+                    if (watch && !gone && RD16(watch + 0xC4) == 0xFFFF) {
+                        gone = 1;
+                        LOG("[pin] item collected at distance %.2f, move %.3f per frame, %u ticks per frame\n", g_pin_d, g_pin_step, RD32(0xBEB238u));
+                    }
+                    if (k++ % 30 == 0) {
+                        uint32_t q = RD32(0xBD48F8), best = 0; int n = (int)RD32(0xBD4ACC); float bd = 1e30f;
+                        for (int i = 0; i < n && n < 4096; i++, q += 0xF0) {
+                            if (!RD32(q)) continue;
+                            float *ip = (float *)(g_mem + q + 0x54), d = 0;
+                            for (int v = 0; v < 3; v++) d += (ip[v] - pc[v]) * (ip[v] - pc[v]);
+                            if (d < bd) { bd = d; best = q; }
+                        }
+                        if (best && !watch) watch = best;
+                        if (best) {
+                            uint32_t de = RD32(best); float *ip = (float *)(g_mem + best + 0x54);
+                            float rad, hh; memcpy(&rad, g_mem + de + 0xC, 4); memcpy(&hh, g_mem + de + 0x10, 4);
+                            LOG("[pin] D %.2f item %08X type %d sub %d c4=%04X c8=%d cd=%d shape %d radius %.2f height %.2f at %.2f %.2f %.2f, player %.2f %.2f %.2f\n",
+                                g_pin_d, best, RD32(de), RD32(de + 4), RD16(best + 0xC4), g_mem[best + 0xC8], g_mem[best + 0xCD],
+                                (int16_t)RD16(de + 8), rad, hh, ip[0], ip[1], ip[2], ps[0], ps[1], ps[2]);
+                        }
+                    }
+                }
+                if (len > 0.01f && g_pin_d > 0) {
+                    g_pin_step = len;
+                    g_pin_d -= 0.01f * (float)RD32(0xBEB238u);
+                    g_tp[0] = pc[0] - dx / len * g_pin_d; g_tp[1] = pc[1] - 1.38f; g_tp[2] = pc[2] - dz / len * g_pin_d;
+                    g_tp_armed = 2;
+                }
+            }
+        }
+        if (!on || RD32(0xBEB238u) != 1) return;
+        npp = RD32(esp + 8);
+        float *np = (float *)(g_mem + npp), *ps = (float *)(g_mem + RD32(esp + 4));
+        memcpy(keep, np, 12);
+        for (int i = 0; i < 3; i++) np[i] = ps[i] + 2.0f * (np[i] - ps[i]);
+        if (on == 2 && RD32(esp) == 0xBB4F60u) {
+            static int n;
+            if (n++ % 30 == 0) LOG("[item] pos %.2f %.2f %.2f probe %.2f %.2f %.2f (was %.2f %.2f %.2f)\n",
+                                   ps[0], ps[1], ps[2], np[0], np[1], np[2], keep[0], keep[1], keep[2]);
+        }
+    } else {
+        if (npp) memcpy(g_mem + npp, keep, 12);
+        npp = 0;
+        if (on == 2 && RD32(esp) == 0xBB4F60u) {   /* GT_ITEMFIX=2: the item the test returned, when it changes */
+            static uint32_t last;
+            uint32_t it = RD32(0xBB4F60u + 0xA0C);
+            if (it != last) {
+                last = it;
+                if (it) LOG("[item] touch %08X type %d sub %d c4=%04X c8=%d e0=%X e8=%X pending %08X\n",
+                            it, RD32(RD32(it)), RD32(RD32(it) + 4), RD16(it + 0xC4), g_mem[it + 0xC8], RD32(it + 0xE0),
+                            RD32(it + 0xE8), RD32(0xBB4F60u + 0xA14));
+                else LOG("[item] touch none\n");
+            }
+        }
+    }
+}
+
 /* GT_FLOORLOG=1 (60 fps research, GitHub issue #2): player 0's PlayerCollideFloor (6BDA0) call in the player
  * update (6EB50, return 6F5EC), logged when the floor check took back most of the move.
  * Args at esp: player, &pos, &move, radius (float), height (float), walls result. */
@@ -724,6 +839,7 @@ void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) {
     } else if (!mvp) return;
     float *mv = (float *)(g_mem + mvp), *ps = (float *)(g_mem + psp);
     if (!phase && g_tp_armed) {
+        int pinned = g_tp_armed == 2;
         g_tp_armed = 0;
         uint32_t p = 0xBB4F60u;
         float *a = (float *)(g_mem + p + 0x44), d[3];
@@ -732,7 +848,8 @@ void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) {
         for (int o = 0; o < 5; o++)
             for (int k = 0; k < 3; k++) ((float *)(g_mem + p + offs[o]))[k] += d[k];
         for (int k = 0; k < 3; k++) ps[k] += d[k];
-        LOG("[teleport] player 0 -> %.2f %.2f %.2f\n", g_tp[0], g_tp[1], g_tp[2]);
+        if (pinned) mv[0] = mv[1] = mv[2] = 0;   /* GT_PINTEST: held in place, as by a wall */
+        else LOG("[teleport] player 0 -> %.2f %.2f %.2f\n", g_tp[0], g_tp[1], g_tp[2]);
     }
     if (!on) return;
     if (!phase) { memcpy(m0, mv, 12); return; }
@@ -1001,6 +1118,12 @@ void x86_hle(X86Context *c, uint32_t va) {
                     uint32_t p = 0xBB4F60u + (uint32_t)i * 0x6140u;
                     uint32_t hb = RD32(p + 0x3658); float hp; memcpy(&hp, &hb, 4);
                     if (!(hp > 0.0f) || !RD32(p + 0xE8)) continue;   /* +0xE8: 0 while the slot has not joined */
+                    {   /* GT_UNLOCK=<pad, hex> (test aid, e.g. 703 = Mausoleum): the earlier waves of that world count as
+                         * done from the moment the player joins, so the hub shows the pad as open when it loads */
+                        static int unl = -1;
+                        if (unl < 0) { const char *e = getenv("GT_UNLOCK"); unl = e ? (int)strtol(e, NULL, 16) : 0; }
+                        if (unl > 0xFF) g_mem[p + 0x3474 + RD32(p + 0xC) * 0xE + ((unl >> 8) & 0xF)] |= (uint8_t)((1u << (unl & 7)) - 1u);
+                    }
                     if (gold && RD32(p + 0x3668) != 99999) WR32(p + 0x3668, 99999);
                     int lv = (int32_t)RD32(p + 0x6108);
                     if (maxlv && lv >= 1 && lv < 99) {

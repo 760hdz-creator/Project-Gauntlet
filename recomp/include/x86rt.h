@@ -42,6 +42,7 @@ uint32_t gt_frame_need(void); /* frame-end wait: ms from the last frame to the n
 void gt_fncount(uint32_t va);  /* debug lifts (GT_LIFT_FNCOUNT=1): count calls per function (runtime main.c) */
 void gt_quit_game(void);      /* "Quit Game?" confirmed (lift.py SOURCE_PATCHES): exits unless GT_QUIT=title */
 void gt_floor_step(int phase, uint32_t esp);   /* 60 fps: player floor check on the 30 fps step (runtime hle.c) */
+void gt_item_step(int phase, uint32_t esp);    /* 60 fps: player item test on the 30 fps reach (runtime hle.c) */
 void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret);   /* GT_FLOORLOG=1 (runtime hle.c) */
 void gt_walls_dbg(int phase, uint32_t mv, uint32_t pos, uint32_t player, uint32_t ret);   /* GT_FLOORLOG=1 */
 void gt_prefs_restore(void);  /* init_prefs (lift.py SOURCE_PATCHES): options the host saved (runtime hle.c) */

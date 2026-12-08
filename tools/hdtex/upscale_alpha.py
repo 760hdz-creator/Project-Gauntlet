@@ -39,12 +39,21 @@ def upscale(a, gain, blur=1.6, scale=4):
     big = big[pad * scale:-pad * scale, pad * scale:-pad * scale]
     shaped = a[a > 0]
     hard = shaped.size and (shaped >= 0.8 * TOP).mean() > 0.6   # mostly solid: lettering, not a glow
-    if hard:
-        # a small blur first rounds the pixel stairs of the source, then the ramp is tightened around its middle
-        big = gauss(big, blur)
-        big = (big / TOP - 0.5) * gain + 0.5
+    gy, gx = np.gradient(np.pad(a, 1, mode='constant'))
+    g = np.hypot(gx, gy)
+    z = np.pad(a, 1, mode='constant') == 0
+    rim = (z[:-2, 1:-1] | z[2:, 1:-1] | z[1:-1, :-2] | z[1:-1, 2:]) & (a > 0)   # texels that touch an empty texel
+    # thin lettering: steep edges and most of the shape is rim (a glow or a mask has a wide inside)
+    thin = not hard and shaped.size and np.percentile(g[g > 0], 90) > 0.3 * TOP and rim.sum() > 0.5 * shaped.size
+    if hard or thin:
+        # a small blur first rounds the pixel stairs of the source, then the ramp is tightened around its middle.
+        # Thin strokes never reach full alpha, so their ramp is tightened around a lower level and less hard.
+        mid, g2 = (0.5, gain) if hard else (0.4, gain * 0.5)
+        big = gauss(big, blur if hard else blur * 0.6)
+        big = (big / TOP - mid) * g2 + 0.5
         big = np.clip(big, 0, 1)
         big = big * big * (3 - 2 * big) * TOP                    # smooth the ends of the ramp
+        hard = True
     return np.clip(big, 0, TOP), bool(hard)
 
 

@@ -896,3 +896,36 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - Seen in passing in the G4 frame dumps: the new HUD coin and heart icons and the "LV 99" font draw correctly in game
   with out\hdpack. The select-screen faces are still unseen.
 - Uncommitted on purpose: tools/hdtex/upscale_alpha.py (commit when asked). Nothing pushed.
+
+## 2026-12-08 (night) HD PACK: GOAL = MATCH THE ARCADE PORT; HUD BATCH 2 STARTED
+- Owner: issue #5 is PARKED (owner will help diagnose later; spot and aids in the entry above). Priority is the texture
+  work. Target to match: github.com/meathax/gauntletdarkleg (no license: ideas only). Its texture side: every texture
+  upscaled + PBR materials, redrawn HD HUD (metal thorn frame with a skull, stone panel backgrounds per player colour,
+  health arc, blackletter names, GOLD / LEVEL / HEALTH labels), large portraits, HD character select art, redrawn realm
+  maps, upscaled cutscenes, 3D pickups. It ships art inside a 739 MB release and has third_party/realesrgan +
+  runtime/import/texture_cache.h. Ours stays: tools published, pack built locally.
+- STATIC bank map (index in out\hdhud\scripts\static_list.txt; sheet: rebuild with the 20-line script idea, 13 columns):
+  38 panel frame 128x64, 35 panel background 128x64, 59/60/64 frame strips 128x16, 51/56/65 bars, 95 magenta bar 8x32,
+  61/62/63 digit strips, 75 HEALTH, 90 GOLD, 102 LEVEL, 67-74 button glyphs 32x32, 117-128 runes 8x8, 84/105 rune
+  stones, 81/83/94/100 sparkles, 91 glow, 103/106/109 golden claws or feathers, 108 white disc, 110-116 flat colours,
+  27-47 item banners (lettering: leave enlarged), 0 title logo, 1 scroll, 2 name font atlas, 3 controller picture.
+- NEW tools/hdtex/hud_text.py (uncommitted until this entry's commit): draws the digit strips and the GOLD / LEVEL /
+  HEALTH labels from a font into the original cells (reads only layout and colour from the original), 8x. Digits:
+  cells of 8, 11 and 8 texels from x = 0. Fonts in the local gt-hd\fonts folder (all SIL OFL, from
+  google/fonts): Almendra-Bold (labels), NewRocker-Regular (digits: lining figures; Almendra has old-style figures,
+  Pirata One is too thin), Metamorphous, PirataOne. Command:
+  hud_text.py out/hdsrc out/hdpack --font <Almendra-Bold.ttf> --digit-font <NewRocker-Regular.ttf> --sheet
+  out/hdreview/hud_text.png --write. Six textures written; originals kept in out\hdpack_bak_hud.
+- SEEN IN GAME (hub, 60 fps, GT_HDTEX=out/hdpack, 0 FATAL): new coin, heart, gothic gold/health digits and the sharp
+  "LV 99" all draw correctly. In this HUD only af163401 (tall digits), b182499b (LEVEL) and 4b73c7b7 were looked up;
+  the other digit strips and labels belong to other screens (not seen yet).
+  GOTCHA: pass GT_HDTEX=out/hdpack with a FORWARD slash from Git Bash (a backslash is eaten and the run silently uses no
+  pack: "[hdtex] no PNG files in outhdpack").
+- Defects seen: faint rectangles around some name letters (I, N of the yellow name font, atlas index 2): alpha fringe at
+  glyph cell edges of the enlarged atlas. Digits could fill their cells a little more.
+- NEXT, in order: (1) panel frame 38 + strips + background 35 as original art in the Gauntlet look (text prompt or
+  code, masked by the original's alpha layout so the tinted panel still shows through the same holes); (2) name font
+  atlas 2 redone with hud_text.py-style cell drawing (fixes the rectangles); (3) sparkles, glow, rune stones, button
+  glyphs in code; (4) merge out\hdhud\scripts icons into one tools/hdtex/hud_icons.py; (5) select-screen faces and
+  the other digit strips seen in game; (6) bigger steps toward the arcade port: upscaled movies (WMV -> player-side
+  upscale + loader), realm map screens, a player-side "Build HD pack" button in the launcher.

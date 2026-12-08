@@ -25,13 +25,14 @@ A static recompilation by 8gram Labs: the original x86 game code is translated t
 64-bit Windows (Direct3D 11), Linux (Vulkan through DXVK) and Android phones (arm64, Vulkan), with HD texture packs,
 widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item wheel, an HD shop and a launcher.
 
-![The HD shop: Shop tab (prompts follow your controller, here a DualSense)](docs/images/shop_buy.jpg)
-
-![The HD shop: Owned tab, sell anything you carry, chest finds included](docs/images/shop_owned.jpg)
-
-![The new HD item wheel](docs/images/item_wheel.jpg)
-
-![Items in use above the HUD box](docs/images/item_tray.jpg)
+<p>
+<a href="docs/images/shop_buy_annotated.jpg"><img src="docs/images/shop_buy_annotated.jpg" width="49%" alt="The HD shop: Shop tab"></a>
+<a href="docs/images/shop_owned_annotated.jpg"><img src="docs/images/shop_owned_annotated.jpg" width="49%" alt="The HD shop: Owned tab"></a>
+</p>
+<p>
+<a href="docs/images/item_wheel_annotated.jpg"><img src="docs/images/item_wheel_annotated.jpg" width="49%" alt="The HD item wheel"></a>
+<a href="docs/images/item_tray_annotated.jpg"><img src="docs/images/item_tray_annotated.jpg" width="49%" alt="Items in use above the HUD box"></a>
+</p>
 
 ![Launcher](docs/images/launcher.jpg)
 
@@ -63,6 +64,7 @@ widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item
 - [Install](#install)
 - [Controls](#controls)
 - [Item wheel (new)](#item-wheel-new)
+- [Shop (new)](#shop-new)
 - [Status](#status)
 - [How it works](#how-it-works)
 - [Building from source (developers)](#building-from-source-developers)
@@ -96,6 +98,8 @@ widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item
   now, multiplayer is local (same screen).
 - **HD item wheel.** A per-player radial inventory with the game's item icons, timers, pages and an
   items-in-use bar. Pick items with the right stick, change page with L1/R1. See [Item wheel](#item-wheel-new).
+- **HD shop.** A per-player shop with Shop and Owned tabs, an icon grid and button prompts for your own
+  controller. Sell anything you carry, chest finds included, or everything at once. See [Shop](#shop-new).
 - **Remappable controls.** Rebind keyboard keys and gamepad buttons in the launcher.
 - **Launcher.** Play, check for updates, change display and control settings, pick an HD pack, uninstall.
 - **Auto-update.** A new release is downloaded and the game is rebuilt from your installed data, without the disc
@@ -256,6 +260,32 @@ launcher (or set `GT_INVUI=0` under `[settings]` in `settings.ini`). On Android 
 stick, so there the d-pad left/right still step through items. Your own icons can
 replace the game's: put PNG files in an `invui` folder in the game folder, named after the item (for example
 `fire_shield.png`) or after the game's icon (for example `SHP_FIRE_SHIELD.png`).
+
+## Shop (new)
+
+An HD shop replaces the game's scroll menu in the Tower. Each player gets their own shop in their own column, so
+up to 4 players can shop at the same time.
+
+- **Shop** tab: everything for sale, with the price and how many you own. Items you cannot afford, or have the
+  most of already, show the Buy button greyed out.
+- **Owned** tab: everything you carry, with an **xN** count and its sell price. You can sell anything, chest finds
+  included: items the original game would not buy back sell for 3/4 of their shop price.
+- **Sell All** sells everything on the Owned tab at once; the button shows the total first.
+- Buying and selling run the game's own shop code, so gold, limits, sounds and saves work as before.
+- The button prompts match each player's controller: Xbox, PlayStation, Nintendo or keyboard, remapped buttons
+  included.
+
+| Action | Xbox | PlayStation | Keyboard |
+|---|---|---|---|
+| Move between items | D-pad or left stick | D-pad or left stick | Arrows |
+| Switch tab | LB / RB or LT / RT | L1 / R1 or L2 / R2 | Q / E |
+| Buy (Shop tab) | A | Cross | Z |
+| Sell (Owned tab) | X | Square | C |
+| Sell All (Owned tab) | Y | Triangle | V |
+| Leave the shop | B | Circle | X |
+
+On a Nintendo controller the buttons are in the same places as on an Xbox pad, with Nintendo's own labels.
+The **Classic inventory** setting in the launcher (`GT_INVUI=0`) also brings back the original shop.
 
 ## Status
 

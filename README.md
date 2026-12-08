@@ -23,7 +23,11 @@ This project is free, and it stays free. I work on it in my free time. If you'd 
 
 A static recompilation by 8gram Labs: the original x86 game code is translated to C and compiled natively for
 64-bit Windows (Direct3D 11), Linux (Vulkan through DXVK) and Android phones (arm64, Vulkan), with HD texture packs,
-widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item wheel and a launcher.
+widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item wheel, an HD shop and a launcher.
+
+![The HD shop: Shop tab (prompts follow your controller, here a DualSense)](docs/images/shop_buy.jpg)
+
+![The HD shop: Owned tab, sell anything you carry, chest finds included](docs/images/shop_owned.jpg)
 
 ![The new HD item wheel](docs/images/item_wheel.jpg)
 

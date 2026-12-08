@@ -624,6 +624,43 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   - Route notes: needs GT_CRYSTALS=1; input_char-1.txt is for 30 fps, input_char-1_60.txt for 60 (the wrong one ends in the Tower's
     pause menu: the A/B speed run above was that scene). Set GT_INPUT from Python: MSYS mangles the path.
   - Open: Linux needs the system's compiler (Nexus downloads one; Gauntlet would need its split build). No `dumps` (trimmed XISO).
+- 2026-12-07 HD SHOP (uncommitted; invui.c "HD Shop", hle.c fill_state, lift.py SOURCE_PATCHES, x86rt.h).
+  - Per player column (game frame x 32 + 145*port, panel y 50..318), tabs LB [ALL] [OWNED] RB (LT/RT too), 3x4 icon
+    grid with xN badges, detail card, action bar (ALL: A Buy, B Exit; OWNED: X Sell, Y Sell All (Ng), B Exit). Icons
+    always lit (user). Game banner/frames/stat bars kept. GT_INVUI=0 = original scroll shop (verified).
+  - Shop data: table ptr 0xBADB50 (SHOP.WAD, stride 0x50: +0 icon, +0x20 text, +0x44 type, +0x48 price), count
+    0xBADAE0, map 0x127988 + type*8 = {powerup type, flags}; sell = price*3/4; per-row flags 0xBACEE0 + (p*0xC0+row)*4
+    (2 can buy, 4 owned: time > 0 + exact match), skip 0xBACAE0, limit 0x1373F8 (last row + 1); player +0xBC8 do_shop
+    state (7 = shopping), +0xBCC cursor; edges 0xBEADC8 + p*0x3C (buy 0x2000000, sell 0x1000000).
+  - do_shopping 7F610 entry -> invui_shop_tick: clears shop edges, scroll flag 0, calls recalc_last_available_idx
+    7F530 every frame (the game only refreshes the limit on cursor wrap, so a sale did not unlock buys), then sets the
+    cursor + one edge (only rows with skip 0 and < limit: else the game's skip loop spins). write_shop_menu 7EEF0
+    (eax 0), draw_shop_screen 80500, show_gold 80A00 return early. Items the game cannot sell (counted Hammer etc.,
+    Growth, chest-only flags) are host sales (user chose): slot cleared, nearest row price*3/4 or 75, then AudioPickup,
+    PlayerProcessPowerups, calc params, make_skiplist. Stacks sell whole (user chose, as the game).
+  - Icons: icon_from_ps2 searches INVENTORY then SELECT/OBJECTS.PS2 (cherry, drumstik, stat boosts), case-insensitive.
+  - GT_SHOPLOG=1 logs actions. Anchored test route (robust): `30:start,31:a,33:start,34:a,36:start,37:a,@f:towamb,
+    3:a,...,24:a (every 3 s),28:start,30:down,31.5:down,33:a,@f:shop_a,<shop inputs>` with GT_MAXLEVEL=1 GT_POWERUPS=3.
+  - Tested 1 player: buy, sell (game + host), Sell All (29 items), buy after selling, empty OWNED, exit. NOT tested:
+    2-4 players, a real pad (script lb/rb only), Linux/Android builds. invui kIconBit amulets likely wrong (type 5
+    values 1..4, not bits), not changed.
+- 2026-12-08 PER-PLAYER BUTTON PROMPTS (uncommitted): shop prompts + tab pills follow each port's own pad.
+  pad_sdl.c note_style() caches SDL_GetGamepadType + SDL_GetGamepadButtonLabel (SOUTH EAST WEST NORTH) per slot
+  when a pad opens (draw code never calls SDL); pad_sdl_style(port, face). hle.c input_glyph(port, guest, text)
+  resolves guest A B X Y Black White LT RT through GT_PADMAP / GT_KEYS -> Xbox letters, PS shapes (invui
+  build_ps_symbols: 64x64 SDF outlines), Nintendo grey letters by label (Switch: south = B), pills (LB/L1/L, LT/L2/ZL)
+  or keycaps. Port 0 shows keys while the keyboard was used last or no pad is there (desktop). No SDL3.dll = Xbox.
+  GT_PADSTYLE=ps,switch,xbox,kb forces styles per port (testing). Verified forced ps/switch/kb on P1 screenshots;
+  NOT tested with real PS/Switch pads, 2-4 players, Linux/Android builds.
+- 2026-12-07 SAVE LOGGING (uncommitted). Player report: manual save lost after 1 h (RecompLauncher install). Their log was the
+  NEXT launch (log overwritten each run): Load listed "Empty", UDATA\4d57000e had no save folder at all. Cause unknown.
+  - fs.c: at start `[save] folder <cwd>\out\hdd\p1\UDATA\4d57000e`, `[save] found <id>: Game.xsv N bytes, written <time>`,
+    `[save] N saved games at start`; on close of a written UDATA file `[save] wrote <path>: N bytes`; failed writes log
+    `[fs] write ... failed`; deletes under UDATA log `[save] deleted`. Windows keeps the last log as out\gauntlet-previous.log
+    (Linux scripts too; Android already did).
+  - Tested: Tower START > Manage Character > (cursor starts on Done: down = Save) > A > A > down (Empty) > A logs
+    `wrote ...\000000000031\SaveMeta.xbx: 28 bytes` + `Game.xsv: 10888 bytes`. Route:
+    `<input_forsaken fields 1-24>,66:start,68:down,69:a,72:down,74:a,78:a,80:down,82:a`. The old 135:exit save route is stale.
 
 ## Next
 0. (done 2026-11-20: 0.2.0 released.) Old: User is playtesting. When they say it is good: move tag v0.2.0 to HEAD (force-push the tag to both remotes; ask

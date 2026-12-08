@@ -609,6 +609,58 @@ static InvuiState g_ui;
 /* =========================================================================
  * WIC PNG Loader (matches hdtex.c pattern, pure C COBJMACROS)
  * ========================================================================= */
+static ID3D11ShaderResourceView *srv_from_rgba(ID3D11Device *dev, const void *px, UINT w, UINT h);
+static ID3D11ShaderResourceView *g_ps_srv[4];   /* PlayStation cross, circle, square, triangle (white, alpha) */
+
+static float seg_dist(float px, float py, float ax, float ay, float bx, float by) {
+    float dx = bx - ax, dy = by - ay, t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    float ex = px - ax - t * dx, ey = py - ay - t * dy;
+    return sqrtf(ex * ex + ey * ey);
+}
+
+/* 64x64 outlines, anti-aliased (coverage from the distance to the stroke). */
+static void build_ps_symbols(ID3D11Device *dev) {
+    enum { N = 64 };
+    static uint8_t px[N * N * 4];
+    const float c = N * 0.5f, w = N * 0.075f;   /* stroke half width */
+    for (int k = 0; k < 4; k++) {
+        for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++) {
+                float fx = (float)x + 0.5f, fy = (float)y + 0.5f, d;
+                switch (k) {
+                case 0: {   /* cross */
+                    float r = N * 0.33f;
+                    d = fminf(seg_dist(fx, fy, c - r, c - r, c + r, c + r), seg_dist(fx, fy, c - r, c + r, c + r, c - r));
+                    break;
+                }
+                case 1:     /* circle */
+                    d = fabsf(sqrtf((fx - c) * (fx - c) + (fy - c) * (fy - c)) - N * 0.33f);
+                    break;
+                case 2: {   /* square */
+                    float r = N * 0.30f, ax = fabsf(fx - c) - r, ay = fabsf(fy - c) - r;
+                    float out = sqrtf(fmaxf(ax, 0) * fmaxf(ax, 0) + fmaxf(ay, 0) * fmaxf(ay, 0));
+                    d = fabsf(out + fminf(fmaxf(ax, ay), 0));
+                    break;
+                }
+                default: {  /* triangle, point up */
+                    float r = N * 0.36f, x0 = c, y0 = c - r, x1 = c - r * 0.866f, y1 = c + r * 0.5f + 2.0f,
+                          x2 = c + r * 0.866f;
+                    d = fminf(fminf(seg_dist(fx, fy, x0, y0, x1, y1), seg_dist(fx, fy, x1, y1, x2, y1)),
+                              seg_dist(fx, fy, x2, y1, x0, y0));
+                    break;
+                }
+                }
+                float cov = w + 0.5f - d;
+                cov = cov < 0 ? 0 : cov > 1 ? 1 : cov;
+                uint8_t *q = &px[(y * N + x) * 4];
+                q[0] = q[1] = q[2] = 255;
+                q[3] = (uint8_t)(cov * 255.0f + 0.5f);
+            }
+        g_ps_srv[k] = srv_from_rgba(dev, px, N, N);
+    }
+}
+
 static ID3D11ShaderResourceView *srv_from_rgba(ID3D11Device *dev, const void *px, UINT w, UINT h) {
     D3D11_TEXTURE2D_DESC td;
     memset(&td, 0, sizeof(td));
@@ -782,35 +834,29 @@ static uint8_t *invui_read_file(const char *path, long *n) {
 
 static uint32_t csm1(uint32_t i) { return (i & ~0x18u) | ((i & 8u) << 1) | ((i & 16u) >> 1); }
 
-static ID3D11ShaderResourceView *game_icon_srv(const char *shp) {   /* shp: "FIRE_SHIELD" etc. */
-    static int tried;
-    if (!tried) {
-        tried = 1;
-        g_inv_ob = invui_read_file("game/INVENTORY/objects.ps2", &g_inv_obn);
-        g_inv_tx = invui_read_file("game/INVENTORY/textures.ps2", &g_inv_txn);
-        LOG("[invui] game item icons: %s\n", (g_inv_ob && g_inv_tx) ? "loaded" : "not found (badges)");
-    }
-    if (!g_inv_ob || !g_inv_tx) return NULL;
-    char want[40];
-    snprintf(want, sizeof(want), "SHP_%s", shp);
+/* The shop's own icons (cherry, meat, stat boosts) are not in INVENTORY: they are in SELECT/OBJECTS.PS2 (same format). */
+static uint8_t *g_sel_ob, *g_sel_tx;
+static long g_sel_obn, g_sel_txn;
+
+static ID3D11ShaderResourceView *icon_from_ps2(const uint8_t *ob, long obn, const uint8_t *tx, long txn, const char *want) {
     size_t wl = strlen(want);
-    for (long o = 0xE0; o + 0x24 <= g_inv_obn; o++) {
-        if (memcmp(g_inv_ob + o, want, wl + 1) != 0) continue;
-        uint32_t idx = g_inv_ob[o + 0x1E] | (g_inv_ob[o + 0x1F] << 8);
+    for (long o = 0xE0; o + 0x24 <= obn; o++) {
+        if (_strnicmp((const char *)ob + o, want, wl) != 0 || ob[o + wl] != 0) continue;   /* names differ in case */
+        uint32_t idx = ob[o + 0x1E] | (ob[o + 0x1F] << 8);
         long d = 0xE0 + (long)idx * 0x40;
-        if (d + 0x10 > g_inv_obn) return NULL;
-        uint8_t fmt = g_inv_ob[d];
-        uint32_t off = g_inv_ob[d + 0xC] | (g_inv_ob[d + 0xD] << 8) | (g_inv_ob[d + 0xE] << 16) | ((uint32_t)g_inv_ob[d + 0xF] << 24);
+        if (d + 0x10 > obn) return NULL;
+        uint8_t fmt = ob[d];
+        uint32_t off = ob[d + 0xC] | (ob[d + 0xD] << 8) | (ob[d + 0xE] << 16) | ((uint32_t)ob[d + 0xF] << 24);
         uint32_t rgba[1024];
-        if (fmt == 0x42 && (long)off + 2048 <= g_inv_txn) {
-            const uint8_t *pal = g_inv_tx + off, *px = pal + 1024;
+        if (fmt == 0x42 && (long)off + 2048 <= txn) {
+            const uint8_t *pal = tx + off, *px = pal + 1024;
             for (int i = 0; i < 1024; i++) {
                 const uint8_t *c = pal + csm1(px[i]) * 4;
                 uint32_t a = c[3] >= 0x80 ? 255u : c[3] * 2u;
                 rgba[i] = c[0] | (c[1] << 8) | (c[2] << 16) | (a << 24);
             }
-        } else if (fmt == 0x30 && (long)off + 1536 <= g_inv_txn) {
-            const uint8_t *pal = g_inv_tx + off, *px = pal + 512;
+        } else if (fmt == 0x30 && (long)off + 1536 <= txn) {
+            const uint8_t *pal = tx + off, *px = pal + 512;
             for (int i = 0; i < 1024; i++) {
                 uint32_t j = csm1(px[i]), v = pal[j * 2] | (pal[j * 2 + 1] << 8);
                 rgba[i] = ((v & 31) * 255 / 31) | (((v >> 5) & 31) * 255 / 31 << 8) |
@@ -822,6 +868,29 @@ static ID3D11ShaderResourceView *game_icon_srv(const char *shp) {   /* shp: "FIR
         return srv_from_rgba(g_ui.dev, rgba, 32, 32);
     }
     return NULL;
+}
+
+static ID3D11ShaderResourceView *game_icon_srv(const char *shp) {   /* shp: "FIRE_SHIELD" etc. (any case) */
+    static int tried, tried_sel;
+    if (!tried) {
+        tried = 1;
+        g_inv_ob = invui_read_file("game/INVENTORY/objects.ps2", &g_inv_obn);
+        g_inv_tx = invui_read_file("game/INVENTORY/textures.ps2", &g_inv_txn);
+        LOG("[invui] game item icons: %s\n", (g_inv_ob && g_inv_tx) ? "loaded" : "not found (badges)");
+    }
+    char want[40];
+    snprintf(want, sizeof(want), "SHP_%s", shp);
+    ID3D11ShaderResourceView *srv = NULL;
+    if (g_inv_ob && g_inv_tx) srv = icon_from_ps2(g_inv_ob, g_inv_obn, g_inv_tx, g_inv_txn, want);
+    if (srv) return srv;
+    if (!tried_sel) {
+        tried_sel = 1;
+        g_sel_ob = invui_read_file("game/SELECT/OBJECTS.PS2", &g_sel_obn);
+        g_sel_tx = invui_read_file("game/SELECT/TEXTURES.PS2", &g_sel_txn);
+        if (!g_sel_ob || !g_sel_tx) LOG("[invui] game/SELECT icons not found (shop food/stat icons use badges)\n");
+    }
+    if (g_sel_ob && g_sel_tx) srv = icon_from_ps2(g_sel_ob, g_sel_obn, g_sel_tx, g_sel_txn, want);
+    return srv;
 }
 
 static ID3D11ShaderResourceView *get_icon_srv(const char *name) {
@@ -838,7 +907,7 @@ static ID3D11ShaderResourceView *get_icon_srv(const char *name) {
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s/%s.png", invui_asset_dir(), name);
     e->srv = load_png_srv(g_ui.dev, path);
-    if (!e->srv && !strncmp(name, "SHP_", 4)) e->srv = game_icon_srv(name + 4);   /* HD PNG wins; else the game's icon */
+    if (!e->srv && !_strnicmp(name, "SHP_", 4)) e->srv = game_icon_srv(name + 4);   /* HD PNG wins; else the game's icon */
     return e->srv;
 }
 
@@ -990,6 +1059,7 @@ static int invui_init_d3d(ID3D11Device *dev, InvuiCompileFn compile_fn) {
         g_ui.font_srv = create_builtin_font_srv(dev);
         g_ui.font_is_hd = 0;
     }
+    build_ps_symbols(dev);
 
     LOG("[invui] initialized (%s font)\n", g_ui.font_is_hd ? "HD PNG" : "built-in 8x8");
     return 1;
@@ -1766,12 +1836,695 @@ static void invui_flush(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *bb_rtv
 }
 
 /* =========================================================================
+ * 3. HD Shop (Tower "Shop" and the shop after a level exit), one column per player.
+ *
+ * The game's shop (SHOP.OBJ) keeps running: do_shopping (7F610) is still called every frame for each player in
+ * do_shop state 7, and every buy, sell and exit goes through its own code (gold, caps, sounds, PlayerProcessPowerups,
+ * shop flags). lift.py SOURCE_PATCHES: do_shopping calls invui_shop_tick() first, which sets the game's cursor row
+ * and injects one buy/sell button edge for that frame; write_shop_menu (7EEF0), draw_shop_screen (80500) and
+ * show_gold (80A00) return early, so the game's scroll list, item icons and gold pile are not drawn. The game's
+ * column frames, "Shop" banner (SHOP_TOP_<color>) and bottom stat bars stay.
+ * Items the game itself cannot sell (counted items such as Hammer, Growth, chest-only powerups) are sold by the
+ * host: the slot is cleared and the player gets the matching shop row's price x 3/4 (75 gold when there is none),
+ * then the game's AudioPickup, PlayerProcessPowerups and shop recalculation run.
+ * ========================================================================= */
+#define VA_SHOP_TABLE      0xBADB50u   /* pointer to the SHOP.WAD 'ITEM' entries */
+#define VA_SHOP_COUNT      0xBADAE0u   /* entries (34); row 0 = EXIT */
+#define SHOP_ENTRY         0x50u       /* +0 icon name, +0x20 text, +0x44 type, +0x48 price, +0x4C amount */
+#define VA_SHOP_MAP        0x127988u   /* [shop type] = {powerup type, flags}; 0 = not a powerup */
+#define VA_SHOP_MODE       0x137408u   /* 0 = level end, 1 = Tower shop, 2 = Tower inventory */
+#define VA_SHOP_LIMIT      0x1373F8u   /* [port]: last selectable row + 1 */
+#define VA_SHOP_SCROLLING  0x137340u   /* [port]: write_shop_menu animating; non-zero blocks buy and sell */
+#define VA_SHOP_SKIP       0xBACAE0u   /* [port * 0x40 + row]: 1 = row hidden (cannot buy, not owned) */
+#define VA_SHOP_FLAGS      0xBACEE0u   /* [port * 0xC0 + row]: 2 = can buy, 4 = owned (sellable) */
+#define VA_PAD_EDGES       0xBEADC8u   /* PLAYERCONTROL edges, stride 0x3C */
+#define OFF_PL_SHOP_STATE  0x0BC8u     /* do_shop state; 7 = shopping */
+#define OFF_PL_SHOP_CURSOR 0x0BCCu     /* shop row */
+#define SHOP_EDGE_BUY      0x02000000u /* do_shopping tests 0x2040000 */
+#define SHOP_EDGE_SELL     0x01000000u
+#define SHOP_EDGE_MASK     (0x02040000u | 0x01000000u | 0x08080000u | 0x40000030u | 0x800000C0u | 0x30000000u)
+#define FN_AUDIO_CLICK2    0x83980u    /* (port, dir) */
+#define FN_AUDIO_BUZZER    0x84AB0u    /* () */
+#define FN_AUDIO_PICKUP    0x84D20u    /* (port) */
+#define FN_PROCESS_PU      0x634D0u    /* PlayerProcessPowerups(player) */
+#define FN_SHOP_PARAMS     0x7EC60u    /* calculate_player_shopping_parameters(port) */
+#define FN_SHOP_SKIPLIST   0x7F450u    /* make_skiplist(port) */
+#define FN_SHOP_LASTIDX    0x7F530u    /* recalc_last_available_idx(port): [VA_SHOP_LIMIT] from gold and owned items */
+
+#define SHOP_COLS     3
+#define SHOP_ROWS     4
+#define SHOP_PAGE     (SHOP_COLS * SHOP_ROWS)
+#define SHOP_MAX      72
+#define SHOP_HOST_FALLBACK_PRICE 75
+
+/* The game's own player colors (shop_setup: SHOP_TOP_YEL / BLU / RED / GRE by port) */
+static const float kShopColor[4][3] = {
+    { 0.98f, 0.80f, 0.22f }, { 0.30f, 0.58f, 0.98f }, { 0.94f, 0.28f, 0.24f }, { 0.30f, 0.86f, 0.42f }
+};
+
+typedef struct {
+    int  row;        /* shop row (>= 1), or -1 for a host-sold slot */
+    int  slot;       /* powerup slot for host sales, else -1 */
+    int  owned;      /* count shown on the badge */
+    int  buy;        /* price, or -1 = cannot be bought here */
+    int  sell;       /* sell price, or -1 */
+    int  can_buy, can_sell;
+    int  units;      /* sales needed to clear it: keys and potions sell one at a time */
+    char name[40];
+    char icon[40];
+} ShopItem;
+
+enum { SHOP_ACT_NONE, SHOP_ACT_BUY, SHOP_ACT_SELL, SHOP_ACT_SELLALL, SHOP_ACT_EXIT };
+
+typedef struct {
+    int      tab;            /* 0 = ALL (buy), 1 = OWNED (sell) */
+    int      sel[2];         /* selected index per tab */
+    int      act;            /* pending action, run by the next invui_shop_tick */
+    int      act_row, act_slot;
+    int      sellall;        /* Sell All in progress: one sale per frame */
+    int      sellall_left;   /* safety bound */
+    int      sellall_last, sellall_stuck;   /* stop when a sale does not lower the total */
+    int      click, buzz;    /* sounds to play from the game thread */
+    uint16_t prev_buttons;
+    uint8_t  prev_analog[8];
+    int      prev_stick;     /* 0 none, 1 up, 2 down, 3 left, 4 right */
+    uint64_t repeat_at;
+    int      repeat_dir;
+    int      was_active;
+    float    flash;          /* action highlight (seconds left) */
+} ShopUi;
+
+static ShopUi g_shop[4];
+
+static int shop_log(void) {   /* GT_SHOPLOG=1: log every HD shop action */
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("GT_SHOPLOG"); on = e && *e == '1'; }
+    return on;
+}
+
+static uint32_t shop_entry(int row) { return RD32(VA_SHOP_TABLE) + (uint32_t)row * SHOP_ENTRY; }
+static int shop_count(void) {
+    int n = (int)RD32(VA_SHOP_COUNT);
+    if (!RD32(VA_SHOP_TABLE) || n < 1) return 0;
+    return n > 64 ? 64 : n;
+}
+static uint32_t shop_flags(int port, int row) { return RD32(VA_SHOP_FLAGS + ((uint32_t)port * 0xC0u + (uint32_t)row) * 4u); }
+static int shop_row_ok(int port, int row) {   /* the game's cursor may only be set to these rows (else its skip loop spins) */
+    return row >= 0 && row < (int)RD32(VA_SHOP_LIMIT + (uint32_t)port * 4u) && row < shop_count() &&
+           RD32(VA_SHOP_SKIP + ((uint32_t)port * 0x40u + (uint32_t)row) * 4u) == 0;
+}
+
+/* This player is on the shop screen proper (do_shop state 7), not the gold piles / level-up / inventory pages. */
+static int shop_active(int port) {
+    if (!invui_enabled() || port < 0 || port > 3) return 0;
+    if (RD32(VA_GAME_MODE) != 0x4012u || RD32(VA_SHOP_MODE) == 2u || shop_count() == 0) return 0;
+    uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+    return RD32(pl + OFF_PL_JOINED) == 1u && RD32(pl + OFF_PL_SHOP_STATE) == 7u;
+}
+
+static void shop_row_text(int row, char *out, size_t cap) {
+    char raw[33];
+    read_guest_cstr(shop_entry(row) + 0x20u, raw, sizeof raw);   /* '\n' became ' ' */
+    size_t j = 0;
+    for (size_t i = 0; raw[i] && j + 1 < cap; i++) {
+        if (raw[i] == ' ' && (j == 0 || out[j - 1] == ' ' || out[j - 1] == '-' || raw[i + 1] == '-')) continue;
+        out[j++] = raw[i];   /* "Hand\n-of-\nDeath" -> "Hand-of-Death" */
+    }
+    while (j && out[j - 1] == ' ') j--;
+    out[j] = 0;
+}
+
+/* The powerup {type, flags} a shop row adds; 0 = not a powerup. Growth (type 19) adds 9/0x100 but the game's map
+ * has no entry for it (so the game never sells it). */
+static void shop_row_powerup(int row, uint32_t *pt, uint32_t *pf) {
+    uint32_t type = RD32(shop_entry(row) + 0x44u);
+    *pt = type < 64 ? RD32(VA_SHOP_MAP + type * 8u) : 0;
+    *pf = type < 64 ? RD32(VA_SHOP_MAP + type * 8u + 4u) : 0;
+    if (type == 19u && *pt == 0) { *pt = 9; *pf = 0x100; }
+}
+
+static int pu_slot(uint32_t pl, uint32_t pt, uint32_t pf) {
+    if (!pt) return -1;
+    for (int s = 0; s < INVUI_SLOTS; s++) {
+        uint32_t p = pl + OFF_PL_POWERUPS + (uint32_t)s * 0x10u;
+        if (RDF32(p) != 0.0f && RD32(p + 4u) == pt && RD32(p + 0xCu) == pf) return s;
+    }
+    return -1;
+}
+
+static int pu_count(uint32_t pl, int s) {   /* counted items keep time < 0 and their uses at +8 */
+    uint32_t p = pl + OFF_PL_POWERUPS + (uint32_t)s * 0x10u;
+    float t = RDF32(p), uses = RDF32(p + 8u);
+    if (t < 0.0f && uses >= 1.0f && uses < 1000.0f) return (int)uses;
+    return 1;
+}
+
+static int shop_row_owned(int port, int row) {
+    uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+    uint32_t type = RD32(shop_entry(row) + 0x44u);
+    if (type == 1u) return (int)RD32(pl + OFF_PL_KEYS);
+    if (type == 3u) return (int)RD32(pl + OFF_PL_NUMPOTIONS);
+    uint32_t pt, pf;
+    shop_row_powerup(row, &pt, &pf);
+    int s = pu_slot(pl, pt, pf);
+    return s < 0 ? 0 : pu_count(pl, s);
+}
+
+/* Host sale price for a slot the game cannot sell: the shop row that adds the same powerup, else one of the same
+ * powerup type sharing a flag bit, at the game's sell rate (price x 3/4). */
+static int host_price(uint32_t type, uint32_t flags, int *row_out) {
+    int n = shop_count(), best = -1;
+    for (int r = 1; r < n; r++) {
+        uint32_t pt, pf;
+        shop_row_powerup(r, &pt, &pf);
+        if (pt == type && pf == flags) { best = r; break; }
+        if (best < 0 && pt == type && (pf & flags)) best = r;
+    }
+    if (row_out) *row_out = best;
+    if (best < 0) return SHOP_HOST_FALLBACK_PRICE;
+    return (int)RD32(shop_entry(best) + 0x48u) * 3 / 4;
+}
+
+static int shop_build(int port, int tab, ShopItem *it) {
+    uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+    int n = shop_count(), k = 0;
+    int covered[32] = {0};
+    for (int r = 1; r < n && k < SHOP_MAX; r++) {
+        uint32_t fl = shop_flags(port, r), e = shop_entry(r);
+        int listed_sell = (fl & 4u) && shop_row_ok(port, r);
+        if (listed_sell) {
+            uint32_t pt, pf;
+            shop_row_powerup(r, &pt, &pf);
+            int s = pu_slot(pl, pt, pf);
+            if (s >= 0) covered[s] = 1;
+        }
+        if (tab == 1 && !listed_sell) continue;
+        ShopItem *x = &it[k++];
+        memset(x, 0, sizeof *x);
+        x->row = r; x->slot = -1;
+        x->owned = shop_row_owned(port, r);
+        x->buy = (int)RD32(e + 0x48u);
+        x->sell = listed_sell ? x->buy * 3 / 4 : -1;
+        x->can_buy = tab == 0 && (fl & 2u) && shop_row_ok(port, r);
+        x->can_sell = tab == 1;
+        x->units = 1;
+        { uint32_t ty = RD32(e + 0x44u); if ((ty == 1u || ty == 3u) && x->owned > 1) x->units = x->owned; }
+        shop_row_text(r, x->name, sizeof x->name);
+        read_guest_cstr(e, x->icon, sizeof x->icon);
+    }
+    if (tab == 1) {   /* items the game cannot sell: counted (Hammer, Super Shot), Growth, chest-only powerups */
+        for (int s = 0; s < INVUI_SLOTS && k < SHOP_MAX; s++) {
+            uint32_t p = pl + OFF_PL_POWERUPS + (uint32_t)s * 0x10u;
+            if (covered[s] || RDF32(p) == 0.0f) continue;
+            uint32_t type = RD32(p + 4u), flags = RD32(p + 0xCu);
+            if (type == 0u) continue;
+            int row = -1;
+            ShopItem *x = &it[k++];
+            memset(x, 0, sizeof *x);
+            x->row = -1; x->slot = s;
+            x->owned = pu_count(pl, s);
+            x->buy = -1;
+            x->sell = host_price(type, flags, &row);
+            x->can_sell = 1;
+            x->units = 1;
+            if (row > 0) {
+                shop_row_text(row, x->name, sizeof x->name);
+                read_guest_cstr(shop_entry(row), x->icon, sizeof x->icon);
+            } else {
+                lookup_powerup_name((int)type, (int)flags, x->name, sizeof x->name);
+                const char *shp = powerup_shp((int)type, flags);
+                snprintf(x->icon, sizeof x->icon, "SHP_%s", shp ? shp : "SCROLL");
+            }
+        }
+    }
+    return k;
+}
+
+/* ---- input (hle.c fill_state, XInputGetState): the player's pad drives this UI, the game sees none of it ---- */
+static void shop_move(ShopUi *u, int n, int dir) {
+    int *sel = &u->sel[u->tab];
+    int s = *sel, ns = s;
+    if (n <= 0) { *sel = 0; return; }
+    switch (dir) {
+    case 1: ns = s - SHOP_COLS; if (ns < 0) ns = s; break;                       /* up */
+    case 2: ns = s + SHOP_COLS; if (ns >= n) ns = (s / SHOP_COLS + 1) * SHOP_COLS < n ? n - 1 : s; break;
+    case 3: ns = s > 0 ? s - 1 : s; break;                                       /* left (wraps to the row above) */
+    case 4: ns = s + 1 < n ? s + 1 : s; break;
+    }
+    if (ns != s) { *sel = ns; u->click = dir == 1 || dir == 3 ? 2 : 1; }
+}
+
+int invui_shop_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx, int16_t ly) {
+    if (port < 0 || port > 3) return 0;
+    ShopUi *u = &g_shop[port];
+    if (!shop_active(port)) {
+        if (u->was_active) { u->act = SHOP_ACT_NONE; u->sellall = 0; }
+        u->was_active = 0;
+        return 0;
+    }
+    if (!u->was_active) {   /* entering the shop: start on ALL, first item; ignore buttons still held */
+        memset(u, 0, sizeof *u);
+        u->was_active = 1;
+        u->prev_buttons = buttons;
+        memcpy(u->prev_analog, analog, 8);
+        return 1;
+    }
+    int pressed[8];
+    for (int i = 0; i < 8; i++) pressed[i] = analog[i] > 30 && u->prev_analog[i] <= 30;
+    memcpy(u->prev_analog, analog, 8);
+    uint16_t edge = (uint16_t)(buttons & ~u->prev_buttons);
+    u->prev_buttons = buttons;
+    if (u->sellall) return 1;   /* Sell All runs to the end */
+
+    ShopItem items[SHOP_MAX];
+    /* tabs: LB/RB (Xbox Black/White) or LT/RT */
+    if (pressed[4] || pressed[5] || pressed[6] || pressed[7]) {
+        u->tab ^= 1;
+        if (shop_log()) LOG("[shop] P%d tab %s\n", port + 1, u->tab ? "OWNED" : "SHOP");
+        int n = shop_build(port, u->tab, items);
+        if (u->sel[u->tab] >= n) u->sel[u->tab] = n > 0 ? n - 1 : 0;
+        u->click = 1;
+        return 1;
+    }
+    int n = shop_build(port, u->tab, items);
+    if (u->sel[u->tab] >= n) u->sel[u->tab] = n > 0 ? n - 1 : 0;
+
+    /* d-pad and left stick, with auto-repeat */
+    int dir = (buttons & 1) ? 1 : (buttons & 2) ? 2 : (buttons & 4) ? 3 : (buttons & 8) ? 4 : 0;
+    if (!dir) {
+        if (ly > 16000) dir = 1; else if (ly < -16000) dir = 2;
+        else if (lx < -16000) dir = 3; else if (lx > 16000) dir = 4;
+    }
+    uint64_t now = sched_now_100ns();
+    if (dir && dir != u->repeat_dir) { shop_move(u, n, dir); u->repeat_at = now + 3500000; }
+    else if (dir && now >= u->repeat_at) { shop_move(u, n, dir); u->repeat_at = now + 1200000; }
+    u->repeat_dir = dir;
+    (void)edge; (void)lx;
+
+    ShopItem *x = n > 0 ? &items[u->sel[u->tab]] : NULL;
+    if (pressed[1]) { u->act = SHOP_ACT_EXIT; u->act_row = 0; u->act_slot = -1; return 1; }                                  /* B */
+    if (u->tab == 0 && pressed[0]) {                                                       /* A: buy */
+        if (x && x->can_buy) { u->act = SHOP_ACT_BUY; u->act_row = x->row; }
+        else u->buzz = 1;
+    } else if (u->tab == 1 && pressed[2]) {                                                /* X: sell */
+        if (x && x->can_sell) { u->act = SHOP_ACT_SELL; u->act_row = x->row; u->act_slot = x->slot; }
+        else u->buzz = 1;
+    } else if (u->tab == 1 && pressed[3]) {                                                /* Y: sell all */
+        if (n > 0) { u->sellall = 1; u->sellall_left = 400; u->sellall_last = -1; u->sellall_stuck = 0; }
+        else u->buzz = 1;
+    }
+    return 1;
+}
+
+/* ---- game thread: do_shopping (7F610) entry, lift.py SOURCE_PATCHES ---- */
+static void shop_call(X86Context *c, uint32_t esp, uint32_t fn, int nargs, uint32_t a0, uint32_t a1) {
+    X86Context sub = *c;
+    uint32_t args[2] = { a0, a1 };
+    sub.esp = esp - 0x200u;
+    guest_call(&sub, fn, nargs, args);
+}
+
+static void host_sell(X86Context *c, uint32_t esp, int port, int slot) {
+    uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+    uint32_t p = pl + OFF_PL_POWERUPS + (uint32_t)slot * 0x10u;
+    if (slot < 0 || slot >= INVUI_SLOTS || RDF32(p) == 0.0f) return;
+    int price = host_price(RD32(p + 4u), RD32(p + 0xCu), NULL);
+    LOG("[shop] P%d host sale: slot %d type %u flags %08X for %d\n", port + 1, slot, RD32(p + 4u), RD32(p + 0xCu), price);
+    WR32(p, 0); WR32(p + 4u, 0); WR32(p + 8u, 0); WR32(p + 0xCu, 0);   /* as the game's sell: the whole slot */
+    WR32(pl + OFF_PL_GOLD, RD32(pl + OFF_PL_GOLD) + (uint32_t)price);
+    shop_call(c, esp, FN_AUDIO_PICKUP, 1, (uint32_t)port, 0);
+    shop_call(c, esp, FN_PROCESS_PU, 1, pl, 0);
+    shop_call(c, esp, FN_SHOP_PARAMS, 1, (uint32_t)port, 0);
+    shop_call(c, esp, FN_SHOP_SKIPLIST, 1, (uint32_t)port, 0);
+}
+
+/* Set the game's cursor and press one button for this frame; do_shopping does the rest. */
+static void shop_inject(int port, int row, uint32_t edge) {
+    uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+    uint32_t e = VA_PAD_EDGES + (uint32_t)port * 0x3Cu;
+    WR32(pl + OFF_PL_SHOP_CURSOR, (uint32_t)row);
+    WR32(e, RD32(e) | edge);
+}
+
+void invui_shop_tick(X86Context *c, uint32_t port_u, uint32_t esp) {
+    int port = (int)port_u;
+    if (port < 0 || port > 3 || !shop_active(port)) return;
+    ShopUi *u = &g_shop[port];
+    uint32_t e = VA_PAD_EDGES + (uint32_t)port * 0x3Cu;
+    WR32(e, RD32(e) & ~SHOP_EDGE_MASK);                 /* the game's own cursor moves, buys and sells are off */
+    WR32(VA_SHOP_SCROLLING + (uint32_t)port * 4u, 0);   /* write_shop_menu does not run: never "scrolling" */
+    shop_call(c, esp, FN_SHOP_LASTIDX, 1, (uint32_t)port, 0);   /* the game only refreshes it on cursor wrap: a sale
+                                                              * that makes an item affordable must unlock it */
+
+    if (u->click) { shop_call(c, esp, FN_AUDIO_CLICK2, 2, (uint32_t)port, (uint32_t)(u->click - 1)); u->click = 0; }
+    if (u->buzz) { shop_call(c, esp, FN_AUDIO_BUZZER, 0, 0, 0); u->buzz = 0; }
+
+    if (u->sellall) {
+        ShopItem items[SHOP_MAX];
+        int n = shop_build(port, 1, items);
+        int total = 0;
+        for (int i = 0; i < n; i++) total += items[i].sell * items[i].units + 1;
+        if (total == u->sellall_last) u->sellall_stuck++; else u->sellall_stuck = 0;
+        u->sellall_last = total;
+        if (n == 0 || u->sellall_left-- <= 0 || u->sellall_stuck >= 3) {
+            if (n > 0) LOG("[shop] P%d sell all stopped with %d items left\n", port + 1, n);
+            u->sellall = 0; u->sel[1] = 0;
+            return;
+        }
+        if (shop_log()) LOG("[shop] P%d sell all: %s (row %d slot %d), gold %d\n", port + 1, items[0].name, items[0].row,
+                            items[0].slot, (int)RD32(VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE + OFF_PL_GOLD));
+        if (items[0].row > 0) shop_inject(port, items[0].row, SHOP_EDGE_SELL);
+        else host_sell(c, esp, port, items[0].slot);
+        u->flash = 0.25f;
+        return;
+    }
+    int act = u->act;
+    u->act = SHOP_ACT_NONE;
+    if (act != SHOP_ACT_NONE && shop_log()) {
+        uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+        static const char *const names[] = { "none", "buy", "sell", "sell all", "exit" };
+        LOG("[shop] P%d %s row %d slot %d: gold %d keys %d potions %d\n", port + 1, names[act], u->act_row, u->act_slot,
+            (int)RD32(pl + OFF_PL_GOLD), (int)RD32(pl + OFF_PL_KEYS), (int)RD32(pl + OFF_PL_NUMPOTIONS));
+    }
+    switch (act) {
+    case SHOP_ACT_BUY:
+        if (shop_row_ok(port, u->act_row)) { shop_inject(port, u->act_row, SHOP_EDGE_BUY); u->flash = 0.25f; }
+        else LOG("[shop] P%d buy: row %d not selectable\n", port + 1, u->act_row);
+        break;
+    case SHOP_ACT_SELL:
+        if (u->act_row > 0) {
+            if (shop_row_ok(port, u->act_row)) { shop_inject(port, u->act_row, SHOP_EDGE_SELL); u->flash = 0.25f; }
+            else LOG("[shop] P%d sell: row %d not selectable\n", port + 1, u->act_row);
+        } else {
+            host_sell(c, esp, port, u->act_slot);
+            u->flash = 0.25f;
+        }
+        break;
+    case SHOP_ACT_EXIT:
+        shop_inject(port, 0, SHOP_EDGE_BUY);   /* "buying" row 0 (EXIT) is the game's exit */
+        break;
+    }
+}
+
+/* ---- drawing ---- */
+/* Text on one line inside max_w: shrink down to 70 %, then cut with "..". */
+static void draw_text_fit(const char *s, float x, float y, float size, float max_w, int align,
+                          float r, float g, float b, float a) {
+    float w = measure_text_w(s, size);
+    if (w <= max_w) { draw_text(s, x, y, size, align, r, g, b, a); return; }
+    float fit = size * max_w / w;
+    if (fit >= size * 0.70f) { draw_text(s, x, y + (size - fit) * 0.5f, fit, align, r, g, b, a); return; }
+    float sz = size * 0.70f;
+    char buf[64];
+    int maxc = (int)(max_w / (sz * 0.78f)) - 2;
+    if (maxc < 1) maxc = 1;
+    if (maxc > 60) maxc = 60;
+    snprintf(buf, sizeof buf, "%.*s..", maxc, s);
+    draw_text(buf, x, y + (size - sz) * 0.5f, sz, align, r, g, b, a);
+}
+
+/* Button prompts in the player's own controller style (hle.c input_glyph: pad type, GT_PADMAP, keyboard).
+ * size = the text size next to it; a glyph is size * 1.24 tall. */
+static float glyph_w(int kind, const char *text, float size) {
+    float h = size * 1.24f;
+    if (kind == GLYPH_NONE) return 0.0f;
+    if (kind == GLYPH_PILL || kind == GLYPH_KEY) return fmaxf(measure_text_w(text, size * 0.72f) + size * 0.62f, h);
+    return h;
+}
+
+static void draw_glyph(int kind, const char *text, float x, float cy, float size, float a) {
+    float h = size * 1.24f, rad = h * 0.5f, cx = x + rad, ts = size * 0.775f;
+    static const float xb[4][3] = { {0.30f, 0.78f, 0.30f}, {0.88f, 0.24f, 0.20f}, {0.26f, 0.50f, 0.95f},
+                                    {0.95f, 0.80f, 0.20f} };
+    static const float psc[4][3] = { {0.50f, 0.68f, 1.00f}, {1.00f, 0.40f, 0.42f}, {0.98f, 0.56f, 0.86f},
+                                     {0.30f, 0.86f, 0.70f} };
+    switch (kind) {
+    case GLYPH_XBOX_A: case GLYPH_XBOX_B: case GLYPH_XBOX_X: case GLYPH_XBOX_Y: {
+        const float *k = xb[kind - GLYPH_XBOX_A];
+        char l[2] = { "ABXY"[kind - GLYPH_XBOX_A], 0 };
+        draw_disc(cx, cy, rad, 0.0f, k[0] * 0.55f, k[1] * 0.55f, k[2] * 0.55f, a);
+        draw_disc(cx, cy, rad, 0.9f, k[0], k[1], k[2], a);
+        draw_text_raw(l, cx - ts * 0.39f, cy - ts * 0.5f, ts, 0, 0.98f, 0.98f, 0.96f, a);
+        break;
+    }
+    case GLYPH_PS_CROSS: case GLYPH_PS_CIRCLE: case GLYPH_PS_SQUARE: case GLYPH_PS_TRIANGLE: {
+        const float *k = psc[kind - GLYPH_PS_CROSS];
+        draw_disc(cx, cy, rad, 0.0f, 0.10f, 0.10f, 0.12f, a);
+        draw_disc(cx, cy, rad, 0.7f, 0.62f, 0.64f, 0.68f, a);
+        float sz = h * 0.80f;
+        draw_tex(g_ps_srv[kind - GLYPH_PS_CROSS], cx - sz * 0.5f, cy - sz * 0.5f, sz, sz, k[0], k[1], k[2], a);
+        break;
+    }
+    case GLYPH_LETTER:   /* Nintendo: plain grey buttons */
+        draw_disc(cx, cy, rad, 0.0f, 0.20f, 0.20f, 0.22f, a);
+        draw_disc(cx, cy, rad, 0.8f, 0.80f, 0.80f, 0.82f, a);
+        draw_text_raw(text, cx - ts * 0.39f, cy - ts * 0.5f, ts, 0, 0.98f, 0.98f, 0.96f, a);
+        break;
+    case GLYPH_PILL: case GLYPH_KEY: {
+        float w = glyph_w(kind, text, size), t = size * 0.72f;
+        int key = kind == GLYPH_KEY;
+        if (key) {   /* keycap */
+            draw_round_rect(x, cy - rad, w, h, h * 0.22f, 0.86f, 0.86f, 0.83f, a);
+            draw_round_rect(x, cy + rad - h * 0.16f, w, h * 0.16f, h * 0.08f, 0.58f, 0.58f, 0.56f, a);
+        } else {
+            draw_round_rect(x, cy - rad, w, h, rad, 0.16f, 0.17f, 0.20f, 0.95f * a);
+            draw_round_border(x, cy - rad, w, h, rad, 0.7f, 0.70f, 0.72f, 0.76f, 0.85f * a);
+        }
+        draw_text_raw(text, x + w * 0.5f, cy - t * (key ? 0.58f : 0.5f), t, 1,
+                      key ? 0.10f : 0.95f, key ? 0.10f : 0.95f, key ? 0.12f : 0.92f, a);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* One prompt "(button) label" from x for guest button `guest`; returns the x after it. */
+static float draw_prompt(int port, int guest, const char *label, float x, float y, float size, int enabled, float a) {
+    char t[8];
+    int kind = input_glyph(port, guest, t);
+    float k = enabled ? 1.0f : 0.38f;
+    float gw = glyph_w(kind, t, size);
+    draw_glyph(kind, t, x, y + size * 0.5f, size, a * k);
+    float tx = x + gw + (gw > 0 ? 2.0f : 0.0f);
+    draw_text(label, tx, y, size, 0, 0.92f * k + 0.05f, 0.90f * k + 0.05f, 0.86f * k + 0.05f, a);
+    return tx + measure_text_w(label, size) + 5.0f;
+}
+
+static float prompts_width(int port, const int *guest, const char **labels, int n, float size) {
+    float w = 0;
+    for (int i = 0; i < n; i++) {
+        char t[8];
+        float gw = glyph_w(input_glyph(port, guest[i], t), t, size);
+        w += gw + (gw > 0 ? 2.0f : 0.0f) + measure_text_w(labels[i], size) + 5.0f;
+    }
+    return w - 5.0f;
+}
+
+/* The tab-switch buttons for the pills either side of the tabs: the shoulders (Black/White), or for the keyboard
+ * the LT/RT keys (Q/E), which also switch and sit left/right. */
+static int tab_glyph(int port, int right, char t[8]) {
+    int kind = input_glyph(port, right ? 4 : 5, t);
+    if (kind == GLYPH_KEY || kind == GLYPH_NONE) kind = input_glyph(port, right ? 7 : 6, t);
+    return kind;
+}
+
+/* 4:3 game coordinates of each player's shop column (the game's frame): x 32 + 145 * port, y 16..380. */
+static void draw_shop_column(int port, float dt) {
+    ShopUi *u = &g_shop[port];
+    if (!u->was_active) return;
+    uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+    const float *pc = kShopColor[port];
+    ShopItem items[SHOP_MAX];
+    int n = shop_build(port, u->tab, items);
+    int sel = u->sel[u->tab];
+    if (sel >= n) sel = n > 0 ? n - 1 : 0;
+    if (u->flash > 0.0f) u->flash -= dt;
+
+    const float col_x = 32.0f + 145.0f * (float)port, col_w = 145.0f;
+    const float px = col_x + 9.0f, pw = col_w - 18.0f;    /* inside the frame's side ornaments */
+    const float py = 50.0f, ph = 268.0f;                  /* below the "Shop" banner, above the bottom ornament */
+    float a = 1.0f;
+
+    /* panel */
+    draw_round_rect(px, py, pw, ph, 6.0f, 0.045f + pc[0] * 0.07f, 0.05f + pc[1] * 0.07f, 0.07f + pc[2] * 0.07f, 0.93f);
+    draw_round_border(px, py, pw, ph, 6.0f, 1.2f, pc[0] * 0.65f + 0.2f, pc[1] * 0.65f + 0.2f, pc[2] * 0.65f + 0.2f, 0.9f);
+    draw_round_border(px + 2.5f, py + 2.5f, pw - 5.0f, ph - 5.0f, 4.5f, 0.6f, 0.62f, 0.66f, 0.70f, 0.35f);
+
+    /* tabs */
+    const char *tabs[2] = { "[ SHOP ]", "[ OWNED ]" };
+    /* LB [ ALL ] [ OWNED ] RB: shoulder prompts (LT/RT also switch) */
+    float ty = py + 8.0f, th = 17.0f, tgap = 3.0f;
+    const float gs = 11.0f / 1.24f;                       /* glyphs 11 tall */
+    char gt[2][8];
+    int gk[2] = { tab_glyph(port, 0, gt[0]), tab_glyph(port, 1, gt[1]) };
+    float sw = fmaxf(fmaxf(glyph_w(gk[0], gt[0], gs), glyph_w(gk[1], gt[1], gs)), 11.0f);
+    float tw = (pw - 6.0f - 2.0f * (sw + 2.0f) - tgap) * 0.5f;
+    for (int sd = 0; sd < 2; sd++) {
+        float gw = glyph_w(gk[sd], gt[sd], gs);
+        float sx0 = sd ? px + pw - 3.0f - sw : px + 3.0f;
+        draw_glyph(gk[sd], gt[sd], sx0 + (sw - gw) * 0.5f, ty + th * 0.5f, gs, a);
+    }
+    for (int t = 0; t < 2; t++) {
+        float tx = px + 3.0f + sw + 2.0f + (float)t * (tw + tgap);
+        int on = u->tab == t;
+        if (on) {
+            draw_round_rect(tx, ty, tw, th, 3.0f, pc[0] * 0.45f, pc[1] * 0.45f, pc[2] * 0.45f, 0.95f);
+            draw_round_border(tx, ty, tw, th, 3.0f, 1.0f, pc[0], pc[1], pc[2], 1.0f);
+        } else {
+            draw_round_rect(tx, ty, tw, th, 3.0f, 0.10f, 0.11f, 0.14f, 0.85f);
+            draw_round_border(tx, ty, tw, th, 3.0f, 0.7f, 0.40f, 0.42f, 0.46f, 0.6f);
+        }
+        float ts = 7.0f;
+        draw_text_fit(tabs[t], tx + tw * 0.5f, ty + (th - ts) * 0.5f, ts, tw - 4.0f, 1,
+                      on ? 1.0f : 0.55f, on ? 0.97f : 0.56f, on ? 0.90f : 0.60f, a);
+    }
+
+    /* 3 x 4 grid */
+    const float cell = 36.0f, gap = 4.0f;
+    float gx = px + (pw - (cell * SHOP_COLS + gap * (SHOP_COLS - 1))) * 0.5f;
+    float gy = ty + th + 10.0f;
+    int pages = n > 0 ? (n + SHOP_PAGE - 1) / SHOP_PAGE : 1, page = sel / SHOP_PAGE;
+    if (n == 0) {
+        const char *msg = u->tab == 1 ? "No owned items" : "Nothing for sale";
+        draw_text_fit(msg, px + pw * 0.5f, gy + (cell * SHOP_ROWS + gap * 3) * 0.5f - 4.0f, 6.6f, pw - 10.0f, 1,
+                      0.70f, 0.72f, 0.78f, a);
+    }
+    for (int i = 0; n > 0 && i < SHOP_PAGE; i++) {   /* empty tab: only the message */
+        int idx = page * SHOP_PAGE + i;
+        float cx = gx + (float)(i % SHOP_COLS) * (cell + gap), cy = gy + (float)(i / SHOP_COLS) * (cell + gap);
+        draw_round_rect(cx, cy, cell, cell, 3.0f, 0.10f, 0.10f, 0.12f, 0.92f);
+        draw_round_border(cx, cy, cell, cell, 3.0f, 0.8f, 0.36f, 0.37f, 0.40f, 0.85f);
+        if (idx >= n) continue;
+        ShopItem *x = &items[idx];
+        float ic = cell - 8.0f;
+        float tint[3] = { pc[0], pc[1], pc[2] };
+        ID3D11ShaderResourceView *srv = get_icon_srv(x->icon);
+        if (!srv) {
+            static char missing[24][40]; static int n_missing;
+            int known = 0;
+            for (int m = 0; m < n_missing; m++) if (!strcmp(missing[m], x->icon)) known = 1;
+            if (!known && n_missing < 24) { snprintf(missing[n_missing++], 40, "%s", x->icon); LOG("[shop] no icon %s (badge)\n", x->icon); }
+        }
+        draw_icon_or_badge(x->icon, x->name, cx + 4.0f, cy + 4.0f, ic, tint, a, 1);   /* always lit (user request); Buy/price show what is affordable */
+        if (x->owned > 0) {   /* quantity badge, top right */
+            char q[12];
+            snprintf(q, sizeof q, "x%d", x->owned > 999 ? 999 : x->owned);
+            float qs = 5.2f, qw = measure_text_w(q, qs) + 3.0f;
+            draw_round_rect(cx + cell - qw - 1.0f, cy + 1.0f, qw, qs + 2.6f, 1.8f, 0.05f, 0.05f, 0.06f, 0.88f);
+            draw_round_border(cx + cell - qw - 1.0f, cy + 1.0f, qw, qs + 2.6f, 1.8f, 0.5f, 0.80f, 0.68f, 0.38f, 0.9f);
+            draw_text_raw(q, cx + cell - qw + 0.5f, cy + 2.3f, qs, 0, 0.98f, 0.92f, 0.70f, a);
+        }
+        if (idx == sel) {
+            float glow = u->flash > 0.0f ? 1.0f : 0.75f + 0.25f * sinf((float)(sched_now_100ns() % 20000000) * 3.1416e-7f);
+            draw_round_border(cx - 1.5f, cy - 1.5f, cell + 3.0f, cell + 3.0f, 4.0f, 1.6f, pc[0], pc[1], pc[2], glow);
+            draw_round_border(cx - 3.0f, cy - 3.0f, cell + 6.0f, cell + 6.0f, 5.0f, 1.0f, 1.0f, 0.92f, 0.62f, glow * 0.45f);
+        }
+    }
+    float gy_end = gy + cell * SHOP_ROWS + gap * (SHOP_ROWS - 1);
+    if (pages > 1) {
+        char pg[16];
+        snprintf(pg, sizeof pg, "%d/%d", page + 1, pages);
+        draw_text(pg, px + pw * 0.5f, gy_end + 2.0f, 5.2f, 1, 0.72f, 0.74f, 0.80f, a);
+        if (page > 0) draw_text("<", px + pw * 0.5f - 18.0f, gy_end + 2.0f, 5.2f, 1, pc[0], pc[1], pc[2], a);
+        if (page + 1 < pages) draw_text(">", px + pw * 0.5f + 18.0f, gy_end + 2.0f, 5.2f, 1, pc[0], pc[1], pc[2], a);
+    }
+
+    /* detail card */
+    float dy = gy_end + 13.0f, dh = 36.0f, dx = px + 5.0f, dw = pw - 10.0f;
+    draw_round_rect(dx, dy, dw, dh, 3.5f, 0.06f, 0.06f, 0.08f, 0.95f);
+    draw_round_border(dx, dy, dw, dh, 3.5f, 0.7f, 0.46f, 0.47f, 0.50f, 0.8f);
+    int gold = (int)RD32(pl + OFF_PL_GOLD);
+    if (n > 0) {
+        ShopItem *x = &items[sel];
+        float th2 = 26.0f;
+        draw_round_rect(dx + 3.0f, dy + 4.0f, th2, th2, 2.0f, 0.12f, 0.12f, 0.14f, 1.0f);
+        float tint[3] = { pc[0], pc[1], pc[2] };
+        draw_icon_or_badge(x->icon, x->name, dx + 4.0f, dy + 5.0f, th2 - 2.0f, tint, a, 1);
+        float tx = dx + th2 + 7.0f, tw = dw - th2 - 10.0f;
+        char l1[64], l2[48];
+        snprintf(l1, sizeof l1, "%s - Owned: %d", x->name, x->owned);
+        int ok;
+        if (u->tab == 0) {
+            if (x->buy >= 0) snprintf(l2, sizeof l2, "Buy: %dg", x->buy); else snprintf(l2, sizeof l2, "Buy: -");
+            ok = x->can_buy;
+        } else {
+            if (x->sell >= 0) snprintf(l2, sizeof l2, "Sell: %dg", x->sell); else snprintf(l2, sizeof l2, "Sell: -");
+            ok = x->can_sell;
+        }
+        draw_text_fit(l1, tx, dy + 6.0f, 6.6f, tw, 0, 0.98f, 0.86f, 0.46f, a);
+        draw_text_fit(l2, tx, dy + 20.0f, 6.6f, tw, 0, ok ? 0.90f : 0.55f, ok ? 0.92f : 0.55f, ok ? 0.88f : 0.58f, a);
+    } else {
+        char g[32];
+        snprintf(g, sizeof g, "Gold: %dg", gold);
+        draw_text_fit(g, dx + dw * 0.5f, dy + 11.0f, 6.0f, dw - 6.0f, 1, 0.98f, 0.86f, 0.46f, a);
+    }
+
+    /* action bar */
+    float ay = dy + dh + 10.0f, as = 6.4f;
+    char all[32];
+    int total = 0;
+    if (u->tab == 1) for (int i = 0; i < n; i++) if (items[i].sell > 0) total += items[i].sell * items[i].units;
+    snprintf(all, sizeof all, "Sell All (%dg)", total);
+    const char *labels[3];
+    int guest[3];                                       /* 0..3 = A B X Y */
+    int en[3], np = 0;
+    if (u->tab == 0) {
+        guest[np] = 0; labels[np] = "Buy"; en[np++] = n > 0 && items[sel].can_buy;
+    } else {
+        guest[np] = 2; labels[np] = "Sell"; en[np++] = n > 0 && items[sel].can_sell;
+        guest[np] = 3; labels[np] = all; en[np++] = total > 0;
+    }
+    guest[np] = 1; labels[np] = "Exit"; en[np++] = 1;
+    float bw = prompts_width(port, guest, labels, np, as), avail = pw - 8.0f;
+    while (bw > avail && as > 3.6f) { as *= 0.95f; bw = prompts_width(port, guest, labels, np, as); }
+    float bx = px + (pw - bw) * 0.5f;
+    for (int i = 0; i < np; i++) bx = draw_prompt(port, guest[i], labels[i], bx, ay, as, en[i], a);
+    (void)u->sellall;
+}
+
+/* The game's 2D (640x480, safe area 32..611 x 16..463) as presented: centered, 16 px cropped top and bottom
+ * (GT_OVERSCAN, default on); widescreen keeps 4:3 proportions, 4:3 mode stretches 580 x 448 to the 4:3 box. */
+static void draw_shop(float wide_k, float dt) {
+    int any = 0;
+    for (int p = 0; p < 4; p++) if (shop_active(p) && g_shop[p].was_active) any = 1;
+    if (!any) return;
+    static int overscan = -1;
+    if (overscan < 0) { const char *e = getenv("GT_OVERSCAN"); overscan = !(e && *e == '0'); }
+    float w = g_ui.bb_w, h = g_ui.bb_h;
+    float sx, sy, ox, oy;
+    if (wide_k > 1.0f) {
+        float dh = overscan ? h * 480.f / 448.f : h;
+        sx = sy = dh / 480.f;
+        ox = w * 0.5f - 320.f * sx;
+        oy = overscan ? -16.f * sy : 0.f;
+    } else {
+        float vw = w, vh = w * 3.f / 4.f;
+        if (vh > h) { vh = h; vw = h * 4.f / 3.f; }
+        sx = overscan ? vw / 580.f : vw / 640.f;
+        sy = overscan ? vh / 448.f : vh / 480.f;
+        ox = (w - vw) * 0.5f - (overscan ? 32.f * sx : 0.f);
+        oy = (h - vh) * 0.5f - (overscan ? 16.f * sy : 0.f);
+    }
+    float save_ox = g_ui.ox, save_oy = g_ui.oy, save_s = g_ui.scale;
+    for (int p = 0; p < 4; p++) {
+        if (!shop_active(p)) continue;
+        /* uniform scale sy; each column centered where the game's column is (4:3 mode is slightly non-uniform) */
+        float cxg = 32.0f + 145.0f * (float)p + 72.5f;
+        g_ui.scale = sy;
+        g_ui.ox = ox + cxg * sx - cxg * sy;
+        g_ui.oy = oy;
+        draw_shop_column(p, dt);
+    }
+    g_ui.ox = save_ox; g_ui.oy = save_oy; g_ui.scale = save_s;
+}
+
+/* =========================================================================
  * Public Entry Point (called from flip_impl() in gpu_d3d11.c before Present)
  * ========================================================================= */
 void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
                 ID3D11RenderTargetView *bb_rtv, uint32_t bb_w, uint32_t bb_h,
                 float wide_k, int overscan, InvuiCompileFn compile_fn) {
-    (void)wide_k;
     (void)overscan;
 
     if (!invui_enabled() || !dev || !ctx || !bb_rtv || bb_w == 0 || bb_h == 0) {
@@ -1819,6 +2572,14 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
             draw_active_tray(port, n_joined);
         }
     }
+
+    /* HD shop columns (do_shop state 7) */
+    static uint64_t last_t;
+    uint64_t now_t = sched_now_100ns();
+    float dt = last_t && now_t > last_t ? (float)(now_t - last_t) / 1e7f : 0.016f;
+    if (dt > 0.1f) dt = 0.1f;
+    last_t = now_t;
+    draw_shop(wide_k, dt);
 
     invui_flush(ctx, bb_rtv, bb_w, bb_h);
     g_frame_id++;

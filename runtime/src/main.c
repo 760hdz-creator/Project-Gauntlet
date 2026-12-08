@@ -320,8 +320,11 @@ int main(int argc, char **argv) {
     g_missed = fopen("out/missed_targets.txt", "a");
 #else
     if (!GetConsoleWindow() && (GetStdHandle(STD_ERROR_HANDLE) == NULL ||
-                                GetStdHandle(STD_ERROR_HANDLE) == INVALID_HANDLE_VALUE))
-        freopen("out\\gauntlet.log", "w", stderr);   /* installed build (windows subsystem): log to a file */
+                                GetStdHandle(STD_ERROR_HANDLE) == INVALID_HANDLE_VALUE)) {
+        /* installed build (windows subsystem): log to a file; the last run's log stays as gauntlet-previous.log */
+        MoveFileExA("out\\gauntlet.log", "out\\gauntlet-previous.log", MOVEFILE_REPLACE_EXISTING);
+        freopen("out\\gauntlet.log", "w", stderr);
+    }
     updater_start();
     ULONG guarantee = 0x10000;
     SetThreadStackGuarantee(&guarantee);
@@ -331,6 +334,7 @@ int main(int argc, char **argv) {
                     DUPLICATE_SAME_ACCESS);
     if (getenv("GT_WATCHDOG")) CreateThread(NULL, 0, watchdog, (void *)(uintptr_t)atoi(getenv("GT_WATCHDOG")), 0, NULL);
 #endif
+    fs_log_saves();
     mem_init();
     kernel_init();
     uint32_t entry = xbe_load(xbe);

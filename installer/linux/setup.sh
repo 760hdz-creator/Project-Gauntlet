@@ -171,6 +171,7 @@ cat > "$dir/gauntlet.sh" <<'EOF'
 cd -- "$(dirname -- "$0")" || exit 1
 mkdir -p out
 export DXVK_LOG_PATH=out DXVK_STATE_CACHE_PATH=out GT_INSTALLED=1
+[ ! -f out/gauntlet.log ] || mv -f out/gauntlet.log out/gauntlet-previous.log
 exec ./gauntlet "$@" 2>out/gauntlet.log
 EOF
 chmod +x "$dir/gauntlet.sh" "$dir/kit/setup.sh"

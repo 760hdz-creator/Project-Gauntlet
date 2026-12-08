@@ -4,6 +4,10 @@
  * Symbolic links (\??\D: etc.) come from IoCreateSymbolicLink plus defaults. */
 #include <windows.h>
 #include <stdlib.h>
+#include <time.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "rt.h"
 
 #define STATUS_SUCCESS 0x00000000u
@@ -23,7 +27,57 @@ typedef struct {
     char host_path[MAX_PATH];
     HANDLE find;
     int find_done;
+    int save;              /* a file under UDATA (saved games): its writes and close go to the log as [save] */
+    uint64_t written;      /* bytes written through this handle */
+    int write_errors;
 } FsFile;
+
+#define SAVE_DIR "out\\hdd\\p1\\UDATA\\4d57000e"
+
+static int is_save_path(const char *host) {
+    return !_strnicmp(host, "out\\hdd\\p1\\UDATA\\", 17);
+}
+
+/* FILETIME -> local "YYYY-MM-DD HH:MM:SS". */
+static const char *ft_text(FILETIME t, char *buf, size_t cap) {
+    uint64_t v = ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;
+    time_t u = v > 116444736000000000ull ? (time_t)((v - 116444736000000000ull) / 10000000ull) : 0;
+    struct tm *tm = localtime(&u);
+    if (!tm || !strftime(buf, cap, "%Y-%m-%d %H:%M:%S", tm)) snprintf(buf, cap, "?");
+    return buf;
+}
+
+/* At start: the folder the game runs in and the saves it finds, so a report shows where a save went. */
+void fs_log_saves(void) {
+    char cwd[MAX_PATH] = "?";
+#ifdef _WIN32
+    GetCurrentDirectoryA(sizeof cwd, cwd);
+#else
+    if (!getcwd(cwd, sizeof cwd)) strcpy(cwd, "?");
+#endif
+    LOG("[save] folder %s\\" SAVE_DIR "\n", cwd);
+    WIN32_FIND_DATAA fd, gd;
+    HANDLE d = FindFirstFileA(SAVE_DIR "\\*", &fd);
+    int n = 0;
+    if (d != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+            char pat[MAX_PATH], when[32];
+            snprintf(pat, sizeof pat, SAVE_DIR "\\%s\\Game.xsv", fd.cFileName);
+            HANDLE g = FindFirstFileA(pat, &gd);
+            if (g != INVALID_HANDLE_VALUE) {
+                LOG("[save] found %s: Game.xsv %u bytes, written %s\n", fd.cFileName, (unsigned)gd.nFileSizeLow,
+                    ft_text(gd.ftLastWriteTime, when, sizeof when));
+                FindClose(g);
+            } else {
+                LOG("[save] found %s: no Game.xsv\n", fd.cFileName);
+            }
+            n++;
+        } while (FindNextFileA(d, &fd));
+        FindClose(d);
+    }
+    LOG("[save] %d saved game%s at start\n", n, n == 1 ? "" : "s");
+}
 
 /* ---- symbolic links ---- */
 #define MAX_LINKS 32
@@ -174,6 +228,7 @@ static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint3
     f->find = INVALID_HANDLE_VALUE;
     strcpy(f->guest_path, gpath);
     strcpy(f->host_path, host);
+    f->save = !is_dir && is_save_path(host);
     WR32(handle_out, handle_new(H_FILE, 0, f));
     iosb(io, STATUS_SUCCESS, exists ? 1 : 2); /* FILE_OPENED / FILE_CREATED */
     LOG("[fs] open %s -> %s%s\n", gpath, host, is_dir ? " (dir)" : "");
@@ -185,6 +240,9 @@ void fs_close(Handle *h) {
     FsFile *f = h->host;
     if (!f) return;
     if (f->find != INVALID_HANDLE_VALUE) FindClose(f->find);
+    if (f->save && (f->written || f->write_errors))
+        LOG("[save] wrote %s: %llu bytes%s\n", f->host_path, (unsigned long long)f->written,
+            f->write_errors ? ", WRITE ERRORS (see above)" : "");
     CloseHandle(f->h);
     free(f);
     h->host = NULL;
@@ -241,7 +299,13 @@ K(NtWriteFile) {
         if (off.QuadPart >= 0) SetFilePointerEx(f->h, off, NULL, FILE_BEGIN);
     }
     DWORD put = 0;
-    WriteFile(f->h, g_mem + ARG(5), ARG(6), &put, NULL);
+    BOOL ok = WriteFile(f->h, g_mem + ARG(5), ARG(6), &put, NULL);
+    f->written += put;
+    if (!ok || put != ARG(6)) {
+        f->write_errors++;
+        LOG("[fs] write %s failed: %lu of %u bytes, error %lu\n", f->host_path, (unsigned long)put, ARG(6),
+            (unsigned long)GetLastError());
+    }
     iosb(ARG(4), STATUS_SUCCESS, put);
     signal_event(ARG(1));
     return STATUS_SUCCESS;
@@ -315,8 +379,10 @@ K(NtSetInformationFile) {
     case 13: /* FileDispositionInformation */
         if (RD8(in)) {
             CloseHandle(f->h);
-            if (f->is_dir) RemoveDirectoryA(f->host_path);
-            else DeleteFileA(f->host_path);
+            BOOL gone = f->is_dir ? RemoveDirectoryA(f->host_path) : DeleteFileA(f->host_path);
+            if (is_save_path(f->host_path))
+                LOG("[save] deleted %s%s\n", f->host_path, gone ? "" : " (failed)");
+            f->save = 0;
             f->h = CreateFileA("NUL", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
         }
         break;

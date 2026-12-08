@@ -26,6 +26,7 @@ play() {
     mkdir -p out
     export DXVK_LOG_PATH=out DXVK_STATE_CACHE_PATH=out GT_INSTALLED=1 GT_NOUPDATE=1
     [ "${RECOMPLAUNCHER_MODE:-}" != bigpicture ] || export GT_FULLSCREEN=1
+    [ ! -f out/gauntlet.log ] || mv -f out/gauntlet.log out/gauntlet-previous.log
     exec ./gauntlet 2>out/gauntlet.log
 }
 

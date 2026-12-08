@@ -77,6 +77,8 @@ typedef struct SDL_VirtualJoystickDesc {
     X(Uint16, GetGamepadProduct, (SDL_Gamepad *))                                           \
     X(SDL_JoystickType, GetJoystickTypeForID, (SDL_JoystickID))                             \
     X(const char *, GetGamepadName, (SDL_Gamepad *))                                        \
+    X(int, GetGamepadType, (SDL_Gamepad *))                                                 \
+    X(int, GetGamepadButtonLabel, (SDL_Gamepad *, SDL_GamepadButton))                       \
     X(bool, GetGamepadButton, (SDL_Gamepad *, SDL_GamepadButton))                           \
     X(Sint16, GetGamepadAxis, (SDL_Gamepad *, SDL_GamepadAxis))                             \
     X(bool, RumbleGamepad, (SDL_Gamepad *, Uint16, Uint16, Uint32))                         \
@@ -109,6 +111,9 @@ static struct { Uint16 lo, hi; uint64_t at; } rumble[MAX_PADS];
 static SDL_JoystickID generic_done[64];
 static int n_generic_done;
 static int state = -1;   /* -1 not tried, 0 unavailable, 1 ready */
+/* button prompts (pad_sdl_style): read when a pad opens, so draw code never calls SDL */
+static int pad_kind[MAX_PADS];                 /* PAD_STYLE_* */
+static uint8_t pad_label[MAX_PADS][4];         /* SDL_GamepadButtonLabel of SOUTH EAST WEST NORTH */
 
 static uint64_t now_ms(void) { return S.GetTicks(); }
 static uint64_t next_scan;
@@ -138,6 +143,19 @@ static void map_generic(SDL_JoystickID id) {
     S.AddGamepadMapping(m);
 }
 
+/* SDL_GamepadType (SDL3 SDL_gamepad.h): 0 unknown, 1 standard, 2 Xbox 360, 3 Xbox One, 4 PS3, 5 PS4, 6 PS5,
+ * 7 Switch Pro, 8..10 Joy-Con left/right/pair, 11 GameCube, 12 Steam */
+static void note_style(int k, SDL_Gamepad *g) {
+    int t = S.GetGamepadType(g);
+    pad_kind[k] = t >= 4 && t <= 6 ? PAD_STYLE_PS : t >= 7 && t <= 11 ? PAD_STYLE_NINTENDO : PAD_STYLE_XBOX;
+    static const SDL_GamepadButton face[4] = { SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
+                                               SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH };
+    for (int i = 0; i < 4; i++) pad_label[k][i] = (uint8_t)S.GetGamepadButtonLabel(g, face[i]);
+    static const char *names[] = { "none", "Xbox", "PlayStation", "Nintendo" };
+    LOG("[input] pad %d style %s (type %d, face labels %d %d %d %d)\n", k + 1, names[pad_kind[k]], t,
+        pad_label[k][0], pad_label[k][1], pad_label[k][2], pad_label[k][3]);
+}
+
 static void scan(void) {
     uint64_t t = now_ms();
     if (t < next_scan) return;
@@ -146,6 +164,7 @@ static void scan(void) {
         if (pads[k] && !S.GamepadConnected(pads[k])) {
             S.CloseGamepad(pads[k]);
             pads[k] = NULL;
+            pad_kind[k] = PAD_STYLE_NONE;
             LOG("[input] pad %d removed\n", k + 1);
         }
     int count = 0;
@@ -165,6 +184,7 @@ static void scan(void) {
                     if ((pads[k] = S.OpenGamepad(ids[i]))) {
                         const char *nm = S.GetGamepadName(pads[k]);
                         S.SetGamepadPlayerIndex(pads[k], k);
+                        note_style(k, pads[k]);
                         packets[k] = 0;
                         memset(&rumble[k], 0, sizeof rumble[k]);
                         LOG("[input] pad %d: %s (%04X:%04X)\n", k + 1, nm ? nm : "?", S.GetGamepadVendor(pads[k]),
@@ -418,6 +438,29 @@ static int init_real(void) {
     const char *t = getenv("GT_PADTEST");
     if (t && *t == '1') pad_selftest();
     return 1;
+}
+
+/* The prompt style of the pad on a port (PAD_STYLE_*; NONE = no SDL pad there) and its face button labels
+ * (SDL_GamepadButtonLabel of SOUTH EAST WEST NORTH, 0 = unknown). GT_PADSTYLE=xbox,ps,switch,kb forces it per port. */
+int pad_sdl_style(uint32_t port, uint8_t face[4]) {
+    memset(face, 0, 4);
+    if (port >= MAX_PADS) return PAD_STYLE_NONE;
+    static int forced[MAX_PADS], parsed;
+    if (!parsed) {
+        parsed = 1;
+        const char *e = getenv("GT_PADSTYLE");
+        for (int k = 0; e && *e && k < MAX_PADS; k++) {
+            forced[k] = !strncmp(e, "ps", 2) ? PAD_STYLE_PS : !strncmp(e, "switch", 6) ? PAD_STYLE_NINTENDO
+                      : !strncmp(e, "xbox", 4) ? PAD_STYLE_XBOX : !strncmp(e, "kb", 2) ? PAD_STYLE_KEYBOARD : 0;
+            e = strchr(e, ',');
+            if (e) e++;
+        }
+    }
+    if (!forced[port]) { memcpy(face, pad_label[port], 4); return pad_kind[port]; }
+    /* forced: the standard labels of that style (Nintendo: A is east, B south) */
+    static const uint8_t lab[4][4] = { {0, 0, 0, 0}, {1, 2, 3, 4}, {5, 6, 7, 8}, {2, 1, 4, 3} };
+    if (forced[port] < 4) memcpy(face, lab[forced[port]], 4);
+    return forced[port];
 }
 
 #ifndef __ANDROID__

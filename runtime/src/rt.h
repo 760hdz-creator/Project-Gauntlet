@@ -30,6 +30,13 @@ typedef struct {
 } HostPad;
 typedef struct { uint32_t dwPacketNumber; HostPad Gamepad; } HostState;
 int pad_sdl_init(void);   /* 1: SDL3 gamepads in use (Windows: SDL3.dll next to the exe) */
+enum { PAD_STYLE_NONE, PAD_STYLE_XBOX, PAD_STYLE_PS, PAD_STYLE_NINTENDO, PAD_STYLE_KEYBOARD };
+int pad_sdl_style(uint32_t port, uint8_t face[4]);   /* button prompt style of the pad on a port (pad_sdl.c) */
+/* Button prompts (hle.c): how the host shows the guest button `guest` (0..7 = A B X Y Black White LT RT) for a port,
+ * after GT_PADMAP / GT_KEYS. Returns a GLYPH_*; text = the letters to draw (key name, "LB", "L1", ...). */
+enum { GLYPH_XBOX_A, GLYPH_XBOX_B, GLYPH_XBOX_X, GLYPH_XBOX_Y, GLYPH_PS_CROSS, GLYPH_PS_CIRCLE, GLYPH_PS_SQUARE,
+       GLYPH_PS_TRIANGLE, GLYPH_LETTER, GLYPH_PILL, GLYPH_KEY, GLYPH_NONE };
+int input_glyph(int port, int guest, char text[8]);
 uint32_t pad_sdl_get_state(uint32_t port, HostState *s);
 uint32_t pad_sdl_set_state(uint32_t port, uint16_t *vib);   /* left (low frequency), right (high frequency) motor */
 
@@ -86,6 +93,7 @@ void nv2a_vblank(void);                              /* called at 60 Hz by kerne
 /* file system (fs.c) */
 void fs_register(KHandler *handlers);
 void fs_close(Handle *h);
+void fs_log_saves(void);
 
 #ifndef _WIN32
 /* Linux (linux/win32.c): argv kept for the HalReturnToFirmware relaunch (execv of /proc/self/exe) */

@@ -440,12 +440,34 @@ static int pad_src(const HostState *h, int s) {
     return 0;
 }
 
+/* button prompts (input_glyph): is a host pad on the port, and was the keyboard (port 0) used after it */
+static int pad_seen[4], kb_last;
+
+static void key_name(int vk, char out[8]) {
+    static const struct { int vk; const char *s; } k[] = {
+        {0x08, "Bksp"}, {0x09, "Tab"}, {0x0D, "Enter"}, {0x10, "Shift"}, {0x11, "Ctrl"}, {0x12, "Alt"}, {0x1B, "Esc"},
+        {0x20, "Space"}, {0x25, "Left"}, {0x26, "Up"}, {0x27, "Right"}, {0x28, "Down"}, {0xA0, "Shift"},
+        {0xA1, "Shift"}, {0xA2, "Ctrl"}, {0xA3, "Ctrl"}, {0xA4, "Alt"}, {0xA5, "Alt"},
+    };
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) { out[0] = (char)vk; out[1] = 0; return; }
+    if (vk >= 0x60 && vk <= 0x69) { snprintf(out, 8, "Num%d", vk - 0x60); return; }
+    if (vk >= 0x70 && vk <= 0x7B) { snprintf(out, 8, "F%d", vk - 0x6F); return; }
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (k[i].vk == vk) { snprintf(out, 8, "%s", k[i].s); return; }
+    snprintf(out, 8, "#%02X", vk & 0xFF);
+}
+
 /* XINPUT_STATE: dwPacketNumber, wButtons, bAnalogButtons[8] (A B X Y BLACK WHITE LT RT), sThumbLX LY RX RY */
 static void fill_state(uint32_t dst, int port) {
     HostState h;
     memset(&h, 0, sizeof h);
     host_xinput_init();
-    if (host_xinput_get_state) host_xinput_get_state((DWORD)port, &h);
+    int pad_ok = host_xinput_get_state && host_xinput_get_state((DWORD)port, &h) == 0;
+    if (port >= 0 && port < 4) {
+        pad_seen[port] = pad_ok;
+        if (port == 0 && pad_ok && (h.Gamepad.wButtons || h.Gamepad.bLeftTrigger > 30 || h.Gamepad.bRightTrigger > 30
+                                    || abs(h.Gamepad.sThumbLX) > 12000 || abs(h.Gamepad.sThumbLY) > 12000))
+            kb_last = 0;
+    }
     maps_init();
     if (n_script < 0) script_init();
     if (n_script > 0) {   /* scripted host-side input (right stick, LB/RB) before the wheel and the button maps see it */
@@ -486,6 +508,7 @@ static void fill_state(uint32_t dst, int port) {
     /* keyboard (kb_map; default arrows = dpad, Enter = START, Backspace = BACK, Z/X/C/V = A/B/X/Y, F/G = Black/White,
      * Q/E = LT/RT, WASD = left stick) */
     if (port == 0 && our_focus()) {
+        for (int i = 0; i < 18; i++) if (kb_map[i] && key(kb_map[i])) kb_last = 1;
         for (int i = 0; i < 6; i++) if (key(kb_map[i])) buttons |= 1u << i;
         for (int i = 0; i < 8; i++) if (key(kb_map[6 + i])) analog[i] = 255;
         if (key(kb_map[14])) h.Gamepad.sThumbLY = 32767;
@@ -508,6 +531,13 @@ static void fill_state(uint32_t dst, int port) {
             }
         }
     }
+    /* GT_INVUI: on the shop screen this player's pad drives the HD shop (invui.c); the game's shop menu sees no
+     * d-pad, stick, A/B/X/Y or shoulder input (invui_shop_tick presses its buttons for it). */
+    if (invui_enabled() && invui_shop_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {
+        buttons &= (uint16_t)~0x000Fu;
+        memset(analog, 0, sizeof analog);
+        h.Gamepad.sThumbLX = h.Gamepad.sThumbLY = 0;
+    }
     WR32(dst, ++packet);
     WR16(dst + 4, buttons);
     memcpy(g_mem + dst + 6, analog, 8);
@@ -515,6 +545,49 @@ static void fill_state(uint32_t dst, int port) {
     WR16(dst + 16, (uint16_t)h.Gamepad.sThumbLY);
     WR16(dst + 18, (uint16_t)h.Gamepad.sThumbRX);
     WR16(dst + 20, (uint16_t)h.Gamepad.sThumbRY);
+}
+
+/* Button prompts: how this port's player sees guest button `guest` (0..7 = A B X Y Black White LT RT), through
+ * GT_PADMAP / GT_KEYS. Port 0 shows keys while the keyboard was used last (or no pad is there, desktop only). */
+int input_glyph(int port, int guest, char text[8]) {
+    text[0] = 0;
+    if (port < 0 || port > 3 || guest < 0 || guest > 7) return GLYPH_NONE;
+    maps_init();
+    uint8_t face[4];
+    int style = pad_sdl_style((uint32_t)port, face);
+    static int forced = -1;
+    if (forced < 0) { const char *e = getenv("GT_PADSTYLE"); forced = e && *e; }
+#ifndef __ANDROID__
+    if (style == PAD_STYLE_KEYBOARD || (!forced && port == 0 && (kb_last || !pad_seen[0]))) {
+        int vk = kb_map[6 + guest];
+        if (!vk) return GLYPH_NONE;
+        key_name(vk, text);
+        return GLYPH_KEY;
+    }
+#endif
+    if (style == PAD_STYLE_NONE || style == PAD_STYLE_KEYBOARD) style = PAD_STYLE_XBOX;   /* XInput, touch */
+    int ps = style == PAD_STYLE_PS, nin = style == PAD_STYLE_NINTENDO;
+    int src = pad_map[6 + guest];
+    static const char *pills[3][10] = {   /* d-pad U D L R, START, BACK, LS, RS, LB, RB */
+        { "Up", "Down", "Left", "Right", "Menu", "View", "LS", "RS", "LB", "RB" },
+        { "Up", "Down", "Left", "Right", "Opt", "Share", "L3", "R3", "L1", "R1" },
+        { "Up", "Down", "Left", "Right", "+", "-", "LS", "RS", "L", "R" },
+    };
+    int row = ps ? 1 : nin ? 2 : 0;
+    if (src >= 12 && src <= 15) {   /* face buttons: SOUTH EAST WEST NORTH */
+        int lab = face[src - 12];
+        if (ps) return GLYPH_PS_CROSS + (lab >= 5 && lab <= 8 ? lab - 5 : src - 12);
+        if (lab < 1 || lab > 4) lab = (src - 12) + 1;   /* unknown: Xbox positions */
+        if (lab >= 5) lab = (src - 12) + 1;
+        if (nin) { text[0] = "ABXY"[lab - 1]; text[1] = 0; return GLYPH_LETTER; }
+        return GLYPH_XBOX_A + (lab - 1);
+    }
+    if (src >= 0 && src <= 9) { snprintf(text, 8, "%s", pills[row][src]); return GLYPH_PILL; }
+    if (src == 16 || src == 17) {
+        snprintf(text, 8, "%s", src == 16 ? (ps ? "L2" : nin ? "ZL" : "LT") : (ps ? "R2" : nin ? "ZR" : "RT"));
+        return GLYPH_PILL;
+    }
+    return GLYPH_NONE;
 }
 
 /* exit test cheat: F8 held (window focused) or a scripted "exit" event active.

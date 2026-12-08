@@ -1254,6 +1254,17 @@ SOURCE_PATCHES += [
     (0x61530, "L_00061530:;\n", "if (invui_enabled()) { " + _RET + " }\nL_00061530:;\n", 1),
 ]
 
+# HD shop (invui.c "HD Shop"): do_shopping 7F610 (edi = port) first lets the host set the cursor row and press one
+# buy/sell button for this frame (the game's own buy/sell/exit code runs); write_shop_menu 7EEF0 (scroll list; its
+# return value is the "scrolling" flag that blocks buy/sell, so 0), draw_shop_screen 80500 (scroll backgrounds and
+# item icons) and show_gold 80A00 (gold pile) are not drawn. The "Shop" banner, column frames and stat bars stay.
+SOURCE_PATCHES += [
+    (0x7F610, "L_0007F610:;\n", "invui_shop_tick(c, edi, esp);\nL_0007F610:;\n", 1),
+    (0x7EEF0, "L_0007EEF0:;\n", "if (invui_enabled()) { eax = 0; " + _RET + " }\nL_0007EEF0:;\n", 1),
+    (0x80500, "L_00080500:;\n", "if (invui_enabled()) { " + _RET + " }\nL_00080500:;\n", 1),
+    (0x80A00, "L_00080A00:;\n", "if (invui_enabled()) { " + _RET + " }\nL_00080A00:;\n", 1),
+]
+
 
 def source_patch(va, code):
     for pva, old, new, n in SOURCE_PATCHES:

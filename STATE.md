@@ -929,3 +929,5 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   glyphs in code; (4) merge out\hdhud\scripts icons into one tools/hdtex/hud_icons.py; (5) select-screen faces and
   the other digit strips seen in game; (6) bigger steps toward the arcade port: upscaled movies (WMV -> player-side
   upscale + loader), realm map screens, a player-side "Build HD pack" button in the launcher.
+- Owner clarification (2026-12-08): similar in feature level to the arcade port, but OUR OWN designs, not a copy. New HUD
+  art must not imitate their specific frame, skull, panel layout or lettering; take the Xbox HUD's own layout as the base.

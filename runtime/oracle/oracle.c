@@ -18,6 +18,7 @@ void gt_walls_dbg(int phase, uint32_t mv, uint32_t pos, uint32_t player, uint32_
 float g_cull_x = 1, g_cull_far = 1;
 int invui_enabled(void) { return 0; }
 void invui_panel_hook(uint32_t x0, uint32_t alpha) { (void)x0; (void)alpha; }
+void invui_shop_tick(X86Context *c, uint32_t port, uint32_t esp) { (void)c; (void)port; (void)esp; }
 
 typedef struct { uint32_t va; GuestFunc fn; } FuncEntry;
 extern const FuncEntry g_functable[];

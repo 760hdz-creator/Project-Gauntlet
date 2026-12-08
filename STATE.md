@@ -547,6 +547,48 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   pack link (Google Drive, optional). Packages checked: no disc files, no lifted code, template APK has no libmain/game.
   Old history (8f8fc8c..2504216) still has assets/pdb_match.tsv (function names from the PDB); user told, left as is.
 
+- 2026-12-08 OWN HD TEXTURE PACK (user: "let's create our own, polish as much as we can"). Uncommitted.
+  - tools/hdtex/extract.py game out/hdsrc [--verify out/texraw]: every palettized texture straight from the game files
+    (no playthrough needed), named with the loader's key <tex0>-<clut>-<bits>.png. MBOX bank = OBJECTS.PS2 (u32 0x48
+    texture count, u32 0x58 descriptor table, 0x40-byte descriptors: +0 format, +0xC offset in TEXTURES.PS2, +0x16/+0x18
+    w/h; read by pbLoadTex A8100) + TEXTURES.PS2 (CLUT, then linear indices). Formats 0x42 8-bit/32-bit CLUT, 0x30
+    8-bit/16-bit, 0x22 4-bit/32-bit, 0x10 4-bit/16-bit (low nibble first); 256-entry CLUTs CSM1; 16-bit CLUT value v ->
+    v * 255 / 31 (exact, from dumps). 35627 descriptors -> 22262 unique textures (208 MB PNG). Verify: 540 of 591
+    runtime dumps (hub + A1) get their exact key; the other 51 are fonts, lightmap atlases and a 20-frame dissolve
+    mask (not in these banks; lightmaps must not be upscaled). Skipped formats 0x00 / 0x02 / 0x82 / 0x92 (not P8; 0x92 and
+    0x82 look like DXT, LEVELS only): the loader replaces P8 only.
+  - tools/hdtex/upscale.py out/hdsrc out/hdpack --model <file>: 4x, wrap padding only on axes that tile, colour filled
+    under transparent texels, result corrected to average back to the source texels, alpha upscaled as grey, output
+    alpha in pack scale (0x80 opaque; --preview = 0..255). Resumable.
+  - Python env: %USERPROFILE%\Projects\gt-hd\.venv (3.11; a .pth reuses torch from Projects\3d-gen\.venv; plus xxhash,
+    spandrel). Models in Projects\gt-hd\models. Bake-off on 12 textures: 4xTextureDAT2_otf (Philip Hofmann, CC BY 4.0:
+    the pack needs an ATTRIBUTION file) best; RealESRGAN_x4plus plasticky, 4xBHI_dat2_real over-sharp with patterns,
+    GTAV_rgt-s_dither soft with patch seams. Small lettering (coin text) is mangled by every model: needs a redraw pass.
+  - Full pass started 12:50 PM: out/hdpack (--min 16), ~0.4 s per texture, ~2.5 h, log out/hdpack_run.log. Re-run the
+    same command to resume.
+  - NEXT: in-game check with GT_HDTEX=out/hdpack (ask the user first), compare to the PCSX2 pack; then per-class polish:
+    character skins and faces (SDXL ControlNet-Tile pass + hand fixes), HUD / portraits / fonts (redraw), item icons,
+    pack size (PNG optimisation or a compressed format), ATTRIBUTION, release as a separate optional download.
+- 2026-12-08 ARCADE PORT REFERENCE (github.com/meathax/gauntletdarkleg, arcade MIPS N64Recomp-based port, NO license:
+  ideas only, never copy code). Its 60 fps = same method as ours (min fields per frame 2 -> 1 in levels only; game is
+  delta-timed). Its only two 60 fps gameplay fixes: FlashEffectStep fields >> 1 (= our ProcessSkinFX 7A9E0 fix) and
+  PlayerFloorStep given the 30 Hz step at BOTH call sites (= our gt_floor_step). We had only one site: added the second,
+  NewCamLimitPlayerDpos 5D040 call at 5D276 (return 5D27B), lift.py SOURCE_PATCHES. Built (also oracle stub
+  invui_shop_tick, missing since 0.2.8). NOT run-tested yet. Its "Uncapped" mode = render interpolation between two
+  captured 60 Hz logic frames (runtime/scene/scene_interp.*, FrameClock): possible future feature, not started.
+- 2026-12-08 PAUSED (user: "pause for tonight"): GitHub #5 (LoudSwordfish), 60 fps only: the blue crystal behind
+  the tree roots in the Mausoleum (levelG4, Province realm; reporter called it "first realm level 4") cannot be
+  picked up; fine at 30 fps. Screenshots: crystal against a wall behind roots, player pressed into it. Lead: like #2
+  (PlayerCollideFloor pull-back fixed by gt_floor_step), probably PlayerCollideWalls 6BBA0 or the pickup test
+  stepping per frame: at 60 fps the wall push-back keeps the player out of pickup range. Debug: GT_FLOORLOG=2
+  logs walls; GT_ITEMLIST=1 + GT_POSLOG=1 for the crystal position; GT_TELEPORT to it.
+  - Reaching G4: pad 0x703 is locked on the test save. Added (uncommitted) GT_UNLOCK=1 in hle.c 51100 exit cheat:
+    marks earlier waves done + clears c4 0x8000 on the targeted pad. Still did not load G4 (touch exit c24=1,
+    ab4 counts to 60, player stays at 3.19 -0.27 -31.78, dist 100.7 from the pads): check the route
+    (`...@f:towamb,3:a..24:a,27:exit:8:703`) actually reaches a free-walking hub, try pad 700 first (that sanity
+    run was interrupted; one earlier run logged "[gpu] window closed" at t=30.8). Fallback: chain 700 -> 701 ->
+    702 -> 703 as in out/input_lich.txt (STATE 2026-11-16).
+  - Not answered on GitHub yet.
 - RELEASED v0.2.8 (2026-12-08, GitLab + forge + GitHub; setup, Windows zip, Linux package from the tag in WSL ~/gt/rel028):
   HD shop, per-controller prompts, save logging. Zip --prepare from the extracted game/ passed (71 s; the ISO is no longer in
   the repo root). WSL clone loses the exec bit: run `bash tools/package_linux.sh`. GitHub #4 replied with screenshots.
@@ -676,3 +718,28 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 2. Test GARM movie (level id 0x2B) and the legend item movies. Unresolved, low priority: walking onto pad III did not
    fire (dist 4.9-5.8); the targeted cheat bypasses it. Level timing drifts: use anchors.
 3. Oracle on non-leaf functions: 1563 pass; the remaining fails are unicorn NaN/fyl2x artifacts.
+
+## 2026-12-08 OWN HD PACK: FIRST FULL PASS + GAME TEST
+- Full TextureDAT2 pass done: 21906 textures written, 356 skipped (--min 16), 4023 s, out/hdpack = 2.8 GB.
+- Game test (GT_HDTEX=out\hdpack, 60 fps, hub tower): 21906 replacements indexed in 16 ms, 490 exact hits, 31 misses,
+  0 FATAL, 58.4 to 58.9 fps. Dumps in out\shots_ownhd look correct: walls, statues, floor, scroll, HUD frame are sharp,
+  no wrong colours or alpha errors.
+- The 31 misses are all "pal 32" (16-bit CLUT) textures: 256x256 (18), 128x128 (7), 128x256, 128x64, 128x16, 8x8.
+  These are the fonts and lightmap atlases that extract.py does not produce yet.
+- The timed input route (out\input_char-1_60.txt) lost sync and ended in the pause menu (Audio), so the run stayed in
+  the hub. Level A1 was NOT reached: the second floor-step fix (5D040) and level textures are still untested in a level.
+- NEXT: test in a level (route with later timings or manual play); fonts/lightmap keys; then the polish stages above.
+
+## 2026-12-08 HD PACK: FONTS AND ALPHA TEXTURES (format 0x92)
+- The 31 misses of the first game test were format 0x92: 4-bit alpha without a CLUT, low nibble first, data at the
+  descriptor offset. The game draws it as P8 with a fixed 32-entry palette: white, alpha 0 for index 0, then
+  i * 16 - 1 (0x0F .. 0xEF), then 16 empty entries. Loader key = PSMT8 tex hash + CLUT hash over those 32 entries.
+- tools/hdtex/extract.py now extracts 0x92: 22787 unique textures (525 of them 0x92), verify 591 of 591 dumps.
+  0x92 by bank: LEVELS 472 (lightmap atlases), STATIC 36 (fonts in STATIC\textures.ps2, dissolve mask frames),
+  SELECT 17 (character name labels).
+- tools/hdtex/upscale_alpha.py (new): 4x Lanczos of the alpha, no AI model. Hard-edged textures (lettering) get a
+  small blur (1.6 px) and the edge ramp tightened (gain 3.5), soft ones are only resized. Takes STATIC and SELECT
+  banks; lightmap atlases are left out (charts are packed edge to edge). 53 written into out/hdpack (13 hard).
+  Not yet seen in game.
+- Second test route out\input_char-1_60b.txt = the old route plus B presses at 66..80 s to close any pause menu
+  before the exit cheat at 85 s. Launcher: scratchpad hd\run_hd2.py (log out\ownhd2.log, dumps out\shots_ownhd2).

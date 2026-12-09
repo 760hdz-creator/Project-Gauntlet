@@ -2756,6 +2756,7 @@ static struct {
     int tried, ready, log;
     char entry[4][8];        /* name-entry lines the game drew this frame (mode 400B, y 340), in drawing order */
     int entry_n; uint32_t entry_frame; int entry_slot;
+    char cap[3][64]; int cap_y[3], cap_n; uint32_t cap_frame;   /* caption lines the game drew this frame (see below) */
     int menu, on_menus;      /* this frame is a 2D screen (select, name entry, stats); GT_HUDMENUS=0 hides the bar there */
     ID3D11ShaderResourceView *bar, *arc, *iron, *font;
     float adv[96];
@@ -2883,6 +2884,20 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
             g_hud.entry_slot = slot < 0 ? 99 : slot;
         }
         return 0;
+    }
+    {   /* Captions ("Yellow Sorceress is now a level 99 Legend!", Sumner's lines): the game types them in its bottom
+         * letterbox bar, one call per line (x centred by the game, y 300..345) plus a shadow copy 2 units lower right.
+         * That is where the HD bar is, so the lines are taken here and draw_hud writes them above the bar. */
+        int tx = (int)x, ty = (int)y;
+        if (tx >= 0 && tx < 400 && ty >= 300 && ty <= 345) {
+            if (g_hud.cap_frame != g_frame_id) { g_hud.cap_frame = g_frame_id; g_hud.cap_n = 0; }
+            char full[64];
+            read_guest_cstr(str, full, sizeof full);
+            int dup = 0;
+            for (int i = 0; i < g_hud.cap_n; i++) dup |= !strcmp(g_hud.cap[i], full) && abs(g_hud.cap_y[i] - ty) <= 3;
+            if (!dup && g_hud.cap_n < 3) { snprintf(g_hud.cap[g_hud.cap_n], 64, "%s", full); g_hud.cap_y[g_hud.cap_n++] = ty; }
+            return 1;
+        }
     }
     for (int port = 0; port < 4; port++) {
         uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
@@ -3029,6 +3044,16 @@ static void draw_hud(void) {
         hud_slice(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], dim, dim, dim, 1.0f);
     }
     if (any_dim || any_tint) hud_slice(g_hud.iron, 0.0f, HUD_REF_W, 1.f, 1.f, 1.f, 1.f);   /* the frame stays bright over them */
+    if (g_hud.cap_frame + 1 >= g_frame_id && g_hud.cap_n) {   /* captions, above the bar, in the game's line order */
+        int ord[3] = {0, 1, 2};
+        for (int i = 0; i < g_hud.cap_n; i++)
+            for (int j = i + 1; j < g_hud.cap_n; j++)
+                if (g_hud.cap_y[ord[j]] < g_hud.cap_y[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+        float sz = 30.0f * HUD_K, lh = sz * 1.05f, cx = HUD_X0 + HUD_REF_W * HUD_U2X * 0.5f;
+        float y = HUD_Y0 - 14.0f * HUD_K - lh * (float)g_hud.cap_n;
+        for (int i = 0; i < g_hud.cap_n; i++, y += lh)
+            hud_text(g_hud.cap[ord[i]], cx, y, sz, 1, 1.0f, 0.97f, 0.90f, 1.0f);
+    }
     int entry_i = 0, entry_ok = g_hud.entry_frame + 1 >= g_frame_id;
     for (int port = 0; port < 4; port++) {
         if (!active[port]) continue;

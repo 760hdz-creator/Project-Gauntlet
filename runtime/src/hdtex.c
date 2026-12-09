@@ -15,7 +15,8 @@
  *
  * PNG alpha is GS scale too (0x80 = opaque); it is doubled on load. Files load on a worker thread (WIC) with a
  * CPU box-filtered mip chain; until a file is ready the original texture is drawn.
- * GT_HDTEX=<dir> picks the pack folder (default "textures" next to the exe), GT_HDTEX=0 turns it off,
+ * GT_HDTEX=<dir>[;<dir>...] picks the pack folder(s) (default "textures" next to the exe; with several, the first file
+ * found for a texture wins), GT_HDTEX=0 turns it off,
  * GT_HDLOG=1 logs every lookup, GT_HDDEBUG=1 tints replaced textures magenta.
  * Several files for one TEX0 (palette variants) and no CLUT match: the loader decodes each, box-filters it to the
  * original size and takes the closest one (mean channel difference <= 40), once per TEX0+CLUT.
@@ -298,7 +299,15 @@ int hdtex_enabled(void) {
     if (env && !strcmp(env, "0")) return 0;
     snprintf(g_dir, sizeof g_dir, "%s", env && *env ? env : "textures");
     DWORD t0 = GetTickCount();
-    scan(g_dir);
+    {   /* several folders, separated by ';': scanned in order, the first file for a key wins (a redraw layer first,
+         * then the full pack under it) */
+        char tmp[MAX_PATH];
+        snprintf(tmp, sizeof tmp, "%s", g_dir);
+        for (char *d = tmp, *e; d; d = e) {
+            if ((e = strchr(d, ';')) != NULL) *e++ = 0;
+            if (*d) scan(d);
+        }
+    }
     if (!n_ents) { if (env) LOG("[hdtex] no PNG files in %s\n", g_dir); return 0; }
     n_pack = n_ents;
     cap_ents = n_ents + SPARE_ENTS;
@@ -463,6 +472,10 @@ static void budget_trim(ID3D11Device *dev, int keep) {
 
 int hdtex_over_budget(void) { return g_enabled == 1 && g_budget && g_vram > g_budget; }
 void hdtex_trim(ID3D11Device *dev) { if (g_enabled == 1) budget_trim(dev, -1); }
+
+const char *hdtex_path(int id) {   /* the replacement file of an entry (logs) */
+    return id >= 0 && id < n_ents && pool ? pool + ents[id].path : "";
+}
 
 ID3D11ShaderResourceView *hdtex_get(ID3D11Device *dev, int id) {
     if (id < 0 || id >= n_ents || g_enabled != 1) return NULL;

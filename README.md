@@ -15,29 +15,19 @@
 [![Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=black)](#linux)
 [![Android](https://img.shields.io/badge/Android-supported-3DDC84?logo=android&logoColor=white)](#android)
 [![Latest release](https://img.shields.io/gitea/v/release/8gramlabs/Project-Gauntlet?gitea_url=https%3A%2F%2Fgit.8gramlabs.com&color=8A2BE2&label=latest)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
-[![60 fps](https://img.shields.io/badge/60_fps-default-success)](#features)
-[![Multiplayer](https://img.shields.io/badge/multiplayer-local_4_players-blue)](#features)
-[![Netplay](https://img.shields.io/badge/online_netplay-coming_soon-lightgrey)](#features)
+[![60 fps](https://img.shields.io/badge/60_fps-default-success)](#whats-new)
+[![Multiplayer](https://img.shields.io/badge/multiplayer-local_4_players-blue)](#whats-new)
+[![Netplay](https://img.shields.io/badge/online_netplay-coming_soon-lightgrey)](#whats-new)
 
 This project is free, and it stays free. I work on it in my free time. If you'd like to support that, you can leave a tip on Ko-fi. Donations are completely optional and don't unlock anything.
 
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/8gram_labs)
 
-A static recompilation by 8gram Labs: the original x86 game code is translated to C and compiled natively for
-64-bit Windows (Direct3D 11), Linux (Vulkan through DXVK) and Android phones (arm64, Vulkan), with HD texture packs,
-widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item wheel, an HD shop, an optional
-gore mode and a launcher.
+**Play Gauntlet: Dark Legacy on your PC or phone, in HD, at 60 fps, with up to 4 players.**
 
-<p>
-<a href="docs/images/item_wheel.jpg"><img src="docs/images/item_wheel.jpg" width="49%" alt="The HD item wheel in a fight"></a>
-<a href="docs/images/shop_stats.jpg"><img src="docs/images/shop_stats.jpg" width="49%" alt="The HD shop: Stats tab"></a>
-</p>
-<p>
-<a href="docs/images/gore.jpg"><img src="docs/images/gore.jpg" width="49%" alt="Gore option: blood stains on the floor"></a>
-<a href="docs/images/widescreen.jpg"><img src="docs/images/widescreen.jpg" width="49%" alt="Widescreen with HD textures"></a>
-</p>
+You need your own Xbox copy of the game (a disc image). The installer turns it into a normal PC game. No emulator.
 
-![Launcher](docs/images/launcher.jpg)
+![The game with the new HUD](docs/images/widescreen.jpg)
 
 </div>
 
@@ -57,74 +47,69 @@ gore mode and a launcher.
 > - Only download from the official [Forge](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases),
 >   [GitLab](https://gitlab.com/octagram-labs-group/Project-Gauntlet/-/releases) or [GitHub](https://github.com/760hdz-creator/Project-Gauntlet/releases) release pages,
 >   or from recomp launcher sites like [RecompLauncher](https://recomplauncher.com) or [Quiver](https://github.com/tgeorgiadis/quiver). All of the source
->   code is right here, so you're always welcome to check what it does or [build it yourself](#building-from-source-developers).
+>   code is right here, so you're always welcome to check what it does or [build it yourself](#for-developers).
 
 ## Contents
 
-- [Features](#features)
-- [HD textures: before and after](#hd-textures-before-and-after)
-- [Widescreen](#widescreen)
+- [What's new](#whats-new)
+- [Before and after](#before-and-after)
 - [Install](#install)
 - [Controls](#controls)
-- [Item wheel (new)](#item-wheel-new)
-- [Shop (new)](#shop-new)
-- [Status](#status)
-- [How it works](#how-it-works)
-- [Building from source (developers)](#building-from-source-developers)
+- [Item wheel](#item-wheel)
+- [Shop](#shop)
+- [Settings](#settings)
+- [What works](#what-works)
+- [For developers](#for-developers)
 - [Legal](#legal)
 
-## Features
+## What's new
 
-- **Native builds, no emulator.** Every function of `Default.xbe` is lifted to C and compiled for the machine it
-  runs on: 64-bit Windows, Linux (x86-64) and Android (arm64).
-- **Linux.** A native build with the same renderer on Vulkan (DXVK), SDL3 for window, sound and controllers, and a
-  `setup.sh` installer with menu entry, updates and uninstall.
-- **Android.** Your PC turns your installed game into an APK for your phone or tablet. It has on-screen touch
-  controls and supports Bluetooth and USB controllers. See [Android](#android).
-- **High resolution.** The game renders at a multiple of 640x480, sized to your monitor by default (up to 6x,
-  3840x2880).
-- **Widescreen (hor+).** It fills 16:9, 21:9 and wider screens with more of the level. The HUD stays centered and
-  the menus are pillarboxed.
-- **HD texture packs (optional).** It loads PCSX2-format replacement packs made for the PS2 version, such as the
-  community *Gauntlet Dark Legacy HD 2.0* pack ([download](https://drive.google.com/file/d/1QN0gNCpc3p0pgFx2zmSlYOAePSD4DEMY/view?usp=drive_link)). The PS2 texture hashes are
-  rebuilt from the Xbox data, so the pack works unchanged.
-- **60 fps.** The Xbox game caps itself at 30 fps but times its game logic from a 60 Hz clock. The port paces
-  frames on that clock, so it runs at a locked 60 fps by default without speeding the game up (30 fps is a launcher
-  option).
-- **Anti-aliasing and filtering.** Up to 8x MSAA, FXAA and 16x anisotropic filtering.
-- **Post-processing.** Optional sharpening (good with HD textures) and a CRT scanline look.
-- **Softer hit flash.** Characters hit in combat get a translucent white tint instead of a solid white
-  silhouette (Soft by default; Full shows the original look, Off removes it).
-- **Borderless fullscreen.** Toggle with F11 or Alt+Enter.
-- **Local multiplayer for up to 4 players** on almost any controller: Xbox, PlayStation 3/4/5, Switch Pro and
-  Joy-Con, Steam Controller, 8BitDo and other USB or Bluetooth pads (SDL3). **Online netplay is coming soon**; for
-  now, multiplayer is local (same screen).
-- **HD item wheel.** A per-player radial inventory with the game's item icons, timers, pages and an
-  items-in-use bar. Pick items with the right stick, change page with L1/R1. See [Item wheel](#item-wheel-new).
-- **HD shop.** A per-player shop with Shop, Stats and Owned tabs, an icon grid and button prompts for your own
-  controller. Sell anything you carry, chest finds included, or everything at once. See [Shop](#shop-new).
-- **Gore (optional).** More blood when enemies die, and blood stains that stay on the floor where they fell.
-  Tick **Gore** in the launcher (`GT_GORE=3` under `[settings]` in `settings.ini`). Off by default.
-- **No cinematic bars.** The black letterbox bars the game draws over some moments (Sumner speaking in the Tower,
-  the crystals at the start) are removed, so they no longer float over the picture on a wide screen.
-  `GT_LETTERBOX=1` brings them back.
-- **New HUD (in progress).** A redrawn HUD bar with a stone panel in your character's colour, a turbo arc and a
-  big name, as in the screenshots. It is not in a release yet.
-- **Remappable controls.** Rebind keyboard keys and gamepad buttons in the launcher.
-- **Launcher.** Play, check for updates, change display and control settings, pick an HD pack, uninstall.
-- **Auto-update.** A new release is downloaded and the game is rebuilt from your installed data, without the disc
-  (Windows and Linux).
+Everything here is optional or can be switched off in the launcher.
 
-## HD textures: before and after
+- **Runs on Windows, Linux and Android.** A real PC game, not an emulator.
+- **HD and widescreen.** Sharp picture at your monitor's resolution, and widescreen shows more of the level.
+- **Smooth 60 fps.** The game speed stays the same.
+- **Up to 4 players** on one screen, with almost any controller.
+- **Item wheel.** Pick your items with the right stick. [More](#item-wheel)
+- **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
+- **Gore (optional).** More blood, and it stays on the floor.
+- **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
+- **HD texture packs.** Optional; see [HD textures](#hd-textures-optional).
+- **New HUD (coming).** A new bar in your character's colour. It's in the pictures, but not in a release yet.
+- **HD movies (coming).** All 37 movies, 4 times sharper. Not in a release yet.
+- **Updates itself.** The launcher downloads new versions for you.
 
-Left: the original textures. Right: the HD pack. The yellow box on each full view is shown at 1:1 below it.
+## Before and after
 
-![Courtyard](docs/images/hd_courtyard.jpg)
-![Docks](docs/images/hd_docks.jpg)
+Left: the original. Right: Project Gauntlet. Yellow boxes show what changed.
+
+**New HUD**
+
+![Original HUD vs new HUD](docs/images/cmp_hud.jpg)
+
+**No more black bars**
+
+![Black bars removed](docs/images/cmp_letterbox.jpg)
+
+**HD movies** (top: the whole picture, bottom: the yellow box zoomed in)
+
+![Original movie vs HD movie](docs/images/cmp_movie_garm.jpg)
 
 <details>
-<summary><b>More comparisons</b> (forest, carnival, spire, town, combat, realm map)</summary>
+<summary><b>More movie comparisons</b></summary>
 
+![Original movie vs HD movie](docs/images/cmp_movie_victory.jpg)
+
+</details>
+
+**HD textures** (left: original, right: HD pack; the yellow box is zoomed in below each picture)
+
+![Courtyard](docs/images/hd_courtyard.jpg)
+
+<details>
+<summary><b>More texture comparisons</b> (docks, forest, carnival, spire, town, combat, realm map)</summary>
+
+![Docks](docs/images/hd_docks.jpg)
 ![Forest](docs/images/hd_forest.jpg)
 ![Carnival](docs/images/hd_carnival.jpg)
 ![Spire](docs/images/hd_spire.jpg)
@@ -134,94 +119,90 @@ Left: the original textures. Right: the HD pack. The yellow box on each full vie
 
 </details>
 
-## Widescreen
+**New features**
 
-![Widescreen 16:9 with HD textures, gore on](docs/images/widescreen.jpg)
+![Item wheel](docs/images/feat_wheel.jpg)
+![Shop with the Stats tab](docs/images/feat_shop.jpg)
+![Gore option](docs/images/feat_gore.jpg)
 
 ## Install
 
 ### Windows
 
 1. Download `ProjectGauntlet-Setup-<version>.exe` from the
-   [releases](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases) page.
-2. Run the setup. Choose your disc image (`.iso` / `.xiso`), an install folder and, optionally, an HD texture pack
-   folder.
-3. Click **Install**. On first install the setup downloads the compiler (llvm-mingw, about 190 MB) into the install
-   folder. No administrator rights are needed. It then extracts, translates and compiles the game. Expect a few minutes
-   the first time and about 1 minute for updates.
-4. Start the game with the **Project Gauntlet** shortcut. It opens the launcher.
-
-`launcher.exe` in the install folder opens the launcher too. You can move the install folder later, for example to
-another drive: start `launcher.exe` from the new place once and it moves the shortcuts and the uninstall entry with
-it (0.2.3 and newer). If the setup cannot write to the folder you chose, its error says which step failed and why;
-the details are also in `%TEMP%\ProjectGauntlet-setup.log`. Please attach that file to a bug report.
+   [releases page](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases).
+2. Run it. Pick your disc image (`.iso` or `.xiso`) and a folder to install to.
+3. Click **Install** and wait a few minutes. The first time, it also downloads a compiler (about 190 MB).
+   You don't need admin rights.
+4. Start **Project Gauntlet** from the shortcut. The launcher opens: click **Play**.
 
 ![Installer](docs/images/installer.jpg)
 
-Without an installer: `ProjectGauntlet-<version>-Windows-x64.zip` from the same page.
+<details>
+<summary><b>More Windows details</b></summary>
+
+- No installer wanted? Use `ProjectGauntlet-<version>-Windows-x64.zip` from the same page.
+- `launcher.exe` in the install folder opens the launcher too.
+- You can move the install folder later. Start `launcher.exe` from the new place once; it moves the shortcuts and the
+  uninstall entry with it.
+- If the setup fails, the reason is in `%TEMP%\ProjectGauntlet-setup.log`. Please attach that file to a bug report.
+
+</details>
 
 ### Linux
 
 1. Download `ProjectGauntlet-Linux-x64-<version>.tar.gz` from the
-   [releases](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases) page and unpack it.
-2. You need glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39, Linux Mint 22, Arch, SteamOS 3.6 or newer),
-   Python 3.9 or newer, clang or gcc, and a Vulkan driver:
+   [releases page](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases) and unpack it.
+2. Install what it needs:
    - Ubuntu/Debian: `sudo apt install python3 clang libvulkan1 mesa-vulkan-drivers`
    - Fedora: `sudo dnf install python3 clang vulkan-loader mesa-vulkan-drivers`
    - Arch: `sudo pacman -S python clang vulkan-icd-loader` (plus your GPU's Vulkan driver)
-3. Run `./setup.sh --iso "<your disc image>"` (add `--hd <pack folder>` for the HD textures). Double-clicking
-   `setup.sh` asks for the image with a dialog. The build takes a few minutes.
-4. Start **Project Gauntlet** from your applications menu. Settings live in `settings.ini` in the install folder
-   (default `~/.local/share/project-gauntlet`). See `README-Linux.txt` in the package for the details.
+3. Run `./setup.sh --iso "<your disc image>"`, or double-click `setup.sh`.
+4. Start **Project Gauntlet** from your apps menu.
 
-### HD texture pack (optional)
+<details>
+<summary><b>More Linux details</b></summary>
 
-The game looks and plays fine without it. To use HD textures, download the community *Gauntlet Dark Legacy HD 2.0*
-pack ([Google Drive](https://drive.google.com/file/d/1QN0gNCpc3p0pgFx2zmSlYOAePSD4DEMY/view?usp=drive_link)) or any other PCSX2 replacement pack for the PS2 version (serial
-`SLUS-20047`). Unpack it, then pick its folder, for example `...\SLUS-20047\replacements`, in the setup or the
-launcher (Linux: `--hd <folder>` or `GT_HDTEX` in `settings.ini`). The pack is used where it is and is not copied.
-Uninstalling never touches it.
+You need glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39, Linux Mint 22, Arch, SteamOS 3.6 or newer),
+Python 3.9 or newer, clang or gcc, and a Vulkan driver. Add `--hd <pack folder>` for HD textures. Settings are in
+`settings.ini` in the install folder (default `~/.local/share/project-gauntlet`). See `README-Linux.txt` in the
+package.
+
+</details>
 
 ### Android
 
-![Android: the Tower with the on-screen controls (Galaxy S26 Ultra)](docs/images/android.jpg)
+![Android: the Tower with the on-screen controls](docs/images/android.jpg)
 
-The game also runs on Android phones and tablets (arm64, Android 13 or newer, Vulkan). The APK is built on your PC
-from your installed game, so it holds only your own copy:
+1. Install the game on your PC first (above).
+2. In the launcher, click **Android...** The first time takes 10 to 20 minutes.
+3. Copy `ProjectGauntlet-<version>-Android.apk` from the install folder to your phone and open it.
+4. The first start takes about a minute.
 
-1. Install the game on your PC first (Windows setup above, or `setup.sh` on Linux).
-2. In the launcher, click **Android...** (Linux: `./setup.sh --android`). The first build downloads Google's Android
-   NDK (about 700 MB) and takes 10 to 20 minutes. Later builds take a few minutes.
-3. Copy `ProjectGauntlet-<version>-Android.apk` (about 1 GB) from the install folder to the phone and open it there.
-   Android asks you to allow installs from that app once.
-4. The first start unpacks the game files, which takes about a minute.
+Needs Android 13 or newer (arm64, Vulkan). There's on-screen touch control, and controllers work too.
 
-#### How the Android build works
+<details>
+<summary><b>Why there's no APK to download, and how it's made</b></summary>
 
-There is no APK to download, on purpose: an APK of the game would contain the game. Your PC makes it instead,
-from the copy you installed:
+An APK of the game would contain the game, so your PC makes it from the copy you installed:
 
-1. **Your PC already has the game.** The Windows or Linux install translated your disc's game code to C and
-   compiled it for your PC.
-2. **Android... compiles that same code for phones.** The launcher downloads Google's Android NDK (the official
-   compiler for Android) once into the install folder, and compiles the translated game code for arm64 phones.
-3. **It fills in an empty app.** Each release ships an Android app "shell" (`android/template.apk`) with the
-   runtime pieces only: SDL3, the Vulkan graphics layer (DXVK and vkd3d) and the Java start-up code. It contains no
-   game code and no game files. Your PC adds the compiled game and your game files to it.
-4. **It signs the app with your own key.** Android only installs signed apps, so your PC makes a signing key the
-   first time (`android\signing-key.json`) and signs every build with it.
-5. **You install it.** The finished `ProjectGauntlet-<version>-Android.apk` stays in your install folder. Copy it to
-   your phone and open it. On the first start the app unpacks the game files into its own storage.
+1. Your PC already turned your disc's game code into a PC game.
+2. **Android...** builds that same code for phones with Google's Android tools (downloaded once, about 700 MB).
+3. It puts your game into an empty app (`android/template.apk`) that ships with each release and holds no game.
+4. It signs the app with a key made on your PC (`android\signing-key.json`). Keep that file: an update only installs
+   over the old app when it is signed with the same key.
 
-Nothing leaves your PC except the APK you copy to your own phone. Rebuild the APK after updating the PC install to
-get the new version on your phone.
+Nothing leaves your PC except the APK you copy to your own phone. Busy scenes can dip below 60 fps on phones;
+`GT_SCALE=2` in `settings.ini` in the app's folder (`Android/data/com.eightgramlabs.gauntlet/files`) helps.
 
-On-screen controls show until a controller is connected: a stick that appears where your left thumb lands,
-A/B/X/Y, White/Black, the triggers in the top corners and BACK/START at the top. The game runs at 60 fps on recent
-phones (tested on a Galaxy S26 Ultra); very busy scenes can dip, and `GT_SCALE=2` in `settings.ini` in the app's
-folder (`Android/data/com.eightgramlabs.gauntlet/files`) lowers the load. Each PC signs its APKs with its own key, stored in
-`android\signing-key.json` in the install folder. Keep that file: a new build only installs over the old one when it
-is signed with the same key.
+</details>
+
+### HD textures (optional)
+
+The game looks fine without them. For HD textures, download the community *Gauntlet Dark Legacy HD 2.0* pack
+([Google Drive](https://drive.google.com/file/d/1QN0gNCpc3p0pgFx2zmSlYOAePSD4DEMY/view?usp=drive_link)), unpack it,
+and pick its folder (for example `...\SLUS-20047\replacements`) in the setup or the launcher. Our own HD pack,
+with the HD movies, is coming.
 
 ## Controls
 
@@ -235,104 +216,101 @@ is signed with the same key.
 | START / BACK | Enter / Backspace |
 | | F11 or Alt+Enter: fullscreen |
 
-Controllers work too: Xbox, PlayStation, Switch Pro, 8BitDo and most other pads (buttons go by position, so the bottom face button is A). A pad that is not recognised gets a generic layout; its SDL mapping line can go in `controllers.txt` in the game folder. Set the number of players and remap keys and buttons in the launcher (**Controls**).
+Xbox, PlayStation, Switch Pro, 8BitDo and most other controllers work. Change the number of players and remap
+buttons in the launcher under **Controls**.
 
 ![Launcher controls page](docs/images/launcher_controls.jpg)
 
-## Item wheel (new)
+## Item wheel
 
-An HD item wheel replaces the game's small text inventory. Each player gets their own wheel, sized to fit above
-their own HUD box, so it works with 4 players on one screen. It shows the game's own item icons, read from your
-game files (nothing is shipped).
-
-**How to use it in a level or in the Tower:**
+Each player gets their own wheel with the game's item icons.
 
 | Action | Controller | Keyboard |
 |---|---|---|
 | Open the wheel | D-pad up | Up arrow |
-| Select an item | Right stick: point at the item | Left / Right arrows |
+| Pick an item | Right stick | Left / Right arrows |
 | Next / previous page | R1 / L1 (RB / LB) | |
-| Turn the selected item on or off | D-pad up | Up arrow |
+| Turn the item on or off | D-pad up | Up arrow |
 | Close the wheel | D-pad down | Down arrow |
 
-- The center shows the item's name, **ON** or **OFF**, and its time left. A ring around each icon shows the time
-  left too.
-- The wheel holds 8 items per page. With more items, the dots between **L1** and **R1** show which page you are
-  on. The hints above the wheel show these controls in the game.
-- While the wheel is open, the d-pad left/right and the right stick do not reach the game.
+- The middle shows the item's name, **ON** or **OFF**, and the time left.
+- Items that are **ON** show as small icons above your HUD with their seconds left. Below 10 seconds they blink.
 - An item only uses up its time while it is **ON**.
+- Want the old text menu back? Tick **Classic inventory** in the launcher.
 
-When the wheel is closed, every item that is **ON** shows as a small icon above your HUD box with its seconds left.
-Under 10 seconds the number turns red and the icon blinks.
+<details>
+<summary><b>Your own icons</b></summary>
 
-The wheel is on by default. To go back to the game's original text inventory, tick **Classic inventory** in the
-launcher (or set `GT_INVUI=0` under `[settings]` in `settings.ini`). On Android the on-screen controls have no right
-stick, so there the d-pad left/right still step through items. Your own icons can
-replace the game's: put PNG files in an `invui` folder in the game folder, named after the item (for example
-`fire_shield.png`) or after the game's icon (for example `SHP_FIRE_SHIELD.png`).
+Put PNG files in an `invui` folder in the game folder, named after the item (for example `fire_shield.png`) or after
+the game's icon (for example `SHP_FIRE_SHIELD.png`). On Android the touch controls have no right stick, so there the
+d-pad left/right steps through items.
 
-## Shop (new)
+</details>
 
-An HD shop replaces the game's scroll menu in the Tower. Each player gets their own shop in their own column, so
-up to 4 players can shop at the same time.
+## Shop
 
-- **Shop** tab: everything for sale, with the price and how many you own. Items you cannot afford, or have the
-  most of already, show the Buy button greyed out.
-- **Stats** tab: buy +10 Strength, Speed, Armor or Magic for 1000 gold each (the game sells these too, on its
-  last shop page).
-- **Owned** tab: everything you carry, with an **xN** count and its sell price. You can sell anything, chest finds
-  included: items the original game would not buy back sell for 3/4 of their shop price.
-- **Sell All** sells everything on the Owned tab at once; the button shows the total first.
-- Buying and selling run the game's own shop code, so gold, limits, sounds and saves work as before.
-- The button prompts match each player's controller: Xbox, PlayStation, Nintendo or keyboard, remapped buttons
-  included.
+Each player gets their own shop, so up to 4 players can shop at once.
+
+- **Shop** tab: everything for sale, with the price and how many you have.
+- **Stats** tab: +10 Strength, Speed, Armor or Magic for 1000 gold each.
+- **Owned** tab: everything you carry, and what it sells for. You can sell anything, even chest finds.
+- **Sell All** sells everything at once.
+- The buttons shown match your controller (Xbox, PlayStation, Nintendo or keyboard).
 
 | Action | Xbox | PlayStation | Keyboard |
 |---|---|---|---|
-| Move between items | D-pad or left stick | D-pad or left stick | Arrows |
+| Move | D-pad or left stick | D-pad or left stick | Arrows |
 | Switch tab | LB / RB or LT / RT | L1 / R1 or L2 / R2 | Q / E |
-| Buy (Shop tab) | A | Cross | Z |
-| Sell (Owned tab) | X | Square | C |
-| Sell All (Owned tab) | Y | Triangle | V |
-| Leave the shop | B | Circle | X |
+| Buy | A | Cross | Z |
+| Sell | X | Square | C |
+| Sell All | Y | Triangle | V |
+| Leave | B | Circle | X |
 
-On a Nintendo controller the buttons are in the same places as on an Xbox pad, with Nintendo's own labels.
-The **Classic inventory** setting in the launcher (`GT_INVUI=0`) also brings back the original shop.
+**Classic inventory** in the launcher also brings back the original shop.
 
-## Status
+## Settings
 
-**The game is playable from start to finish.** Every realm, boss and secret level has been played through on the
-recompiled build. Most of these runs used scripted input with test cheats (invincibility, low boss health) to get
-through quickly.
+Open the launcher to change these. Everything is saved in `settings.ini` in the game folder.
 
-| Area | State |
+| Setting | What it does |
 |---|---|
-| Boot, intro movies, title, character select | Working (all 8 starting heroes) |
-| Tower hub, saves, loading, level progression | Working |
-| All eight realms and their bosses | Working (including the Lich, the Yeti and the Plague Fiend) |
-| Locked worlds and the final boss | Working: Skorne, Garm and the ending movie |
-| Secret levels S1 to S9 | All load and return to their parent level |
-| Local multiplayer (up to 4 pads) | Working |
-| Online netplay | Coming soon |
-| Linux | Working: install, update, uninstall, play (Ubuntu 24.04, Debian 13) |
-| Android | Working: built from your PC install, touch controls, controllers, 60 fps on a Galaxy S26 Ultra |
+| Resolution / scale | How sharp the picture is |
+| Widescreen | Fills 16:9 and wider screens |
+| 60 fps | On by default; untick for the original 30 fps |
+| Anti-aliasing (MSAA, FXAA) | Smoother edges |
+| Sharpen, CRT look | Picture filters |
+| Hit flash | How bright characters flash when hit (Soft, Full, Off) |
+| Gore | More blood, stains on the floor |
+| Classic inventory | The game's original inventory and shop |
+| HD textures | Pick a texture pack folder |
+| Controls | Players, keys and buttons |
+
+![Launcher](docs/images/launcher.jpg)
+
+## What works
+
+**The whole game can be played from start to finish:** all 8 heroes, every realm and boss, the secret levels, the
+final boss and the ending.
+
+| | |
+|---|---|
+| Windows, Linux, Android | Working |
+| 4 players on one screen | Working |
+| Online play | Coming |
 | Sound, music, movies | Working |
-| HD textures, widescreen, MSAA, post-processing | Working |
-| 60 fps (default) | Locked 60.0 fps on PC and phone; enemy attack timing, effects and walk speed match 30 fps |
-| Installer, launcher, updates, uninstall | Fresh install, update and uninstall tested on Windows and Linux |
+| HD textures, widescreen, 60 fps | Working |
+| Install, update, uninstall | Working |
 
-Known gaps:
-- About 8% of the textures seen in a level stay original: the pack has no file for them (Xbox-only art such as
-  the A/B button icons, and some effect animations).
-- At 60 fps loading screens finish sooner (the loader works per frame). Report anything that runs at the wrong
-  speed; the launcher's 60 fps box (settings.ini `GT_FPS=30`) switches back to the original 30.
-- High refresh rates (120/144 Hz) are not supported: much of the game logic counts whole 60 Hz ticks.
-- Android: very busy scenes can drop below 60 fps on phones (many small draw calls); only tested on a Snapdragon
-  (Adreno) phone so far.
-- Real PlayStation and Xbox controllers have only been tested through simulated pads so far.
-- Not yet tested on a clean PC (Windows Sandbox).
+Known issues:
+- Some textures stay original because the community pack has no file for them (for example the button icons).
+- Loading screens are a bit faster at 60 fps. If something runs at the wrong speed, tell us; untick 60 fps to go back.
+- 120/144 Hz screens still play at 60 fps.
+- Very busy scenes can dip on phones.
 
-## How it works
+## For developers
+
+<details>
+<summary><b>How it works</b></summary>
 
 - `recomp/lift.py` translates the x86 code of `Default.xbe` to C: about 228k instructions, with the x87 FPU
   modeled. A differential oracle compares lifted functions with an emulator run on the original bytes.
@@ -344,12 +322,15 @@ Known gaps:
 - `installer/` holds the setup and launcher (one Win32 exe), and `tools/gt_build.py` runs the on-PC build.
 - Linux and Android use the same runtime and renderer through a small Win32 compatibility layer
   (`runtime/src/linux/`), DXVK Native (Direct3D 11 on Vulkan), vkd3d-shader and SDL3. `tools/gt_android.py` builds
-  the APK on the player's PC: it compiles the translated code with the Android NDK, adds it and the player's game
-  files to a template APK that holds no game code, and signs it with a key made on that PC.
+  the APK on the player's PC.
+- `tools/hdtex/` holds the HD pack tools: texture extraction, AI upscaling, redraws, HD movies.
 
 See [docs/design.md](docs/design.md) and [docs/installer.md](docs/installer.md) for the details.
 
-## Building from source (developers)
+</details>
+
+<details>
+<summary><b>Building from source</b></summary>
 
 Requirements: Python 3 with `capstone` and your disc image. The compiler (llvm-mingw) is downloaded into the build
 folder.
@@ -359,9 +340,10 @@ python -I tools\gt_build.py --root <build folder> --iso "<path to your disc imag
 <build folder>\gauntlet.exe
 ```
 
-This is the same build the installer runs: extract, check the disc, translate, compile and link.
-`python -I installer\build.py` packages `dist\ProjectGauntlet-Setup-<version>.exe` and the portable zip with the same
-compiler. Visual Studio is not needed anywhere.
+This is the same build the installer runs. `python -I installer\build.py` packages
+`dist\ProjectGauntlet-Setup-<version>.exe` and the portable zip. Visual Studio is not needed.
+
+</details>
 
 ## Legal
 
@@ -378,8 +360,8 @@ of Microsoft.
 - **No piracy.** This project doesn't help anyone get the game. To read the game's code, the tools unpack the program
   from your own disc on your own PC, the same way other Xbox recompilation projects do.
 - **Android:** the APK is built on your own PC and holds your own game files. Please don't share it.
-- **HD texture packs** are third-party community work and are not part of this project; the link above points to a
-  community upload.
+- **HD texture packs**: the community pack is third-party work and not part of this project; the link above points
+  to a community upload.
 - **Screenshots** in `docs/images/` were taken with this project running the author's own copy of the game. They're
   only here to show progress.
 - **Rights holders:** if you have a concern, please open an issue or contact the maintainer, and it will be handled

@@ -53,19 +53,46 @@ def correct(o, src, wrap_y, wrap_x, amount=1.0, s=4):
     return np.clip(o + amount * du[0].permute(1, 2, 0).numpy()[4 * s:-4 * s, 4 * s:-4 * s], 0, 1)
 
 
+def seam_blend(o, axis, n, p):
+    """o: generated picture (4x) with p source texels of wrap padding on both ends of axis around n texels.
+    Returns the middle n texels with the wrap seam cross-faded, so the texture still repeats without a line: each edge
+    is mixed with the padding that the model drew next to the opposite edge (the same texels, seen from outside)."""
+    x = np.moveaxis(o, axis, 0)
+    P, N = p * 4, n * 4
+    c = x[P:P + N].copy()
+    k = max(P // 2, 1)
+    wgt = (0.5 * (1.0 - np.arange(k) / k)).reshape((k,) + (1,) * (c.ndim - 1))
+    lead, tail = x[P + N:P + N + k], x[P - k:P][::-1]          # drawn after the end / before the start
+    c[:k] = c[:k] * (1 - wgt) + lead * wgt
+    c[N - k:] = c[N - k:] * (1 - wgt[::-1]) + tail[::-1] * wgt[::-1]
+    return np.moveaxis(c, 0, axis)
+
+
 def redraw(pipe, src, a, prompt):
     im = np.asarray(Image.open(src).convert('RGBA'), np.float32) / 255.0
     rgb, al = fill_transparent(im[..., :3], im[..., 3]), im[..., 3]
     h, w = rgb.shape[:2]
-    ww, wh = work_size(w, h)
-    start = Image.fromarray((rgb * 255).astype(np.uint8)).resize((ww, wh), Image.LANCZOS)
+    wy, wx = tiles(im, 0), tiles(im, 1)
+    py, px = (h // 4 if wy and a.seamless else 0), (w // 4 if wx and a.seamless else 0)
+    big = np.pad(rgb, ((py, py), (px, px), (0, 0)), 'wrap')     # repeating textures: drawn with their neighbours
+    H, W = big.shape[:2]
+    ww, wh = work_size(W * 4 if a.base else W, H * 4 if a.base else H, a.long)
+    bp = os.path.join(a.base, os.path.basename(src)) if a.base else ''
+    if bp and os.path.exists(bp):   # start from the 4x model's result: its detail is kept and built on
+        b4 = np.asarray(Image.open(bp).convert('RGB').resize((w * 4, h * 4), Image.LANCZOS), np.float32) / 255.0
+        b4 = np.pad(b4, ((py * 4, py * 4), (px * 4, px * 4), (0, 0)), 'wrap')
+        start = Image.fromarray((b4 * 255).astype(np.uint8)).resize((ww, wh), Image.LANCZOS)
+    else:
+        start = Image.fromarray((big * 255).astype(np.uint8)).resize((ww, wh), Image.LANCZOS)
     if a.blur > 0:   # hides the source's pixel stairs and colour bands from the model
         start = start.filter(ImageFilter.GaussianBlur(a.blur))
     g = torch.Generator('cuda').manual_seed(a.seed)
     out = pipe(prompt=prompt, negative_prompt=NEG, image=start, control_image=start, strength=a.strength,
                controlnet_conditioning_scale=a.cn, num_inference_steps=a.steps, guidance_scale=a.cfg, generator=g).images[0]
-    o = np.asarray(out.resize((w * 4, h * 4), Image.LANCZOS), np.float32) / 255.0
-    o = correct(o, rgb, tiles(im, 0), tiles(im, 1), a.correct)
+    o = np.asarray(out.resize((W * 4, H * 4), Image.LANCZOS), np.float32) / 255.0
+    if py: o = seam_blend(o, 0, h, py)
+    if px: o = seam_blend(o, 1, w, px)
+    o = correct(o, rgb, wy, wx, a.correct)
     oa = np.asarray(Image.fromarray((al * 255).astype(np.uint8)).resize((w * 4, h * 4), Image.LANCZOS), np.float32) / 255.0
     return o, oa
 
@@ -80,6 +107,9 @@ def main():
     ap.add_argument('--cn', type=float, default=0.9, help='tile ControlNet weight (layout lock)')
     ap.add_argument('--blur', type=float, default=0.0, help='blur of the start/control image, in work pixels')
     ap.add_argument('--correct', type=float, default=1.0, help='colour correction to the source texels, 0 = off')
+    ap.add_argument('--base', default='', help='folder of 4x results (upscale.py) to start from instead of the source')
+    ap.add_argument('--long', type=int, default=1024, help='work size, long side')
+    ap.add_argument('--seamless', type=int, default=1, help='1: textures that repeat are drawn with wrap padding and stay seamless')
     ap.add_argument('--steps', type=int, default=24)
     ap.add_argument('--cfg', type=float, default=5.0)
     ap.add_argument('--seed', type=int, default=1)

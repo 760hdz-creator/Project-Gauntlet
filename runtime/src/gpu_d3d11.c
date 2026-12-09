@@ -1168,6 +1168,7 @@ typedef struct {
     uint32_t last_frame;
     int w, h;
     int hd;   /* HD replacement entry still loading (hdtex.c), or -1 */
+    int hd_id;   /* HD replacement entry (kept after the swap-in), or -1 */
     uint32_t made_frame;   /* frame the entry was created (GT_HDLAT: HD swap-in latency) */
     float mean[3]; int has_mean;   /* mean colour * alpha (palettized textures): the colour of the light it emits */
     ID3D11Texture2D *tex; ID3D11ShaderResourceView *srv;
@@ -1467,7 +1468,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         }
     }
     v->addr = addr; v->fmt = fmtw; v->pitch = pitch; v->w = w; v->h = h; v->pal_addr = pal_addr; v->pal_len = pal_len;
-    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->made_frame = frame_no;
+    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->made_frame = frame_no;
     v->has_mean = 0;
     if (f.kind == TF_I8 && pal_len && addr + (uint32_t)w * h <= RAM_SIZE) {   /* texel order does not matter for a mean */
         uint32_t hist[256] = {0};
@@ -1496,6 +1497,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) lin[y * w + x] = g_mem[addr + (xs[x] | ys[y])];
         v->hd = hdtex_find(lin, w, h, (const uint32_t *)(g_mem + pal_addr), pal_len);
+        v->hd_id = v->hd;
         free(lin); free(xs); free(ys);
     }
     if (f.kind == TF_I8 && f.swizzled) {   /* GT_TEXRAW=1: dump palettized textures (texture-pack research) */
@@ -2029,6 +2031,54 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         pc.tsz[t][0] = 1.0f / tw; pc.tsz[t][1] = 1.0f / th;
     }
     fx_light_draw(v, nv, srvs[0] && tex_last[0] && tex_last[0]->has_mean ? tex_last[0]->mean : NULL);
+    {   /* GT_SKIPTEX=prefix,prefix (debug): skip draws whose HD replacement file name starts with one of them */
+        static char list[256]; static int init;
+        if (!init) { init = 1; const char *e = getenv("GT_SKIPTEX"); if (e) snprintf(list, sizeof list, "%s", e); }
+        TexEntry *t = srvs[0] ? tex_last[0] : NULL;
+        if (list[0] && t && t->hd_id >= 0) {
+            const char *pth = hdtex_path(t->hd_id), *b = strrchr(pth, '\\'), *b2 = strrchr(pth, '/');
+            b = b2 > b ? b2 : b; b = b ? b + 1 : pth;
+            for (const char *q = list; *q; ) {
+                const char *c = strchr(q, ','); size_t L = c ? (size_t)(c - q) : strlen(q);
+                if (L && !strncmp(b, q, L)) return;
+                q += L + (c ? 1 : 0);
+            }
+        }
+    }
+    float fire_k = 1.0f;
+    {   /* Flames: braziers and torches stack several additive layers (an animated fire sprite, a scrolled fire mesh, a
+         * glow) and clip to a flat yellow-white blob (44% of a hub flame's lit pixels at 255). Warm additive 3D draws
+         * (texture mean red >= 1.3 x green >= 1.5 x blue) get their vertex colour scaled so the layers keep an
+         * orange-to-yellow gradient and the fire texture shows. GT_FIREGAIN percent (100 = original look). */
+        static float gain = -1;
+        if (gain < 0) { const char *e = getenv("GT_FIREGAIN"); gain = (e ? (float)atof(e) : 100.0f) / 100.0f; }
+        TexEntry *t = srvs[0] ? tex_last[0] : NULL;
+        if (gain != 1.0f && t && t->has_mean && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1 && kf(K_COMPOSITE + 56) != 0.0f &&
+            t->mean[0] > 0.04f && t->mean[0] >= 1.3f * t->mean[1] && t->mean[1] >= 1.5f * t->mean[2])
+            fire_k = gain;
+    }
+    {   /* GT_FIRELOG=1 (debug): each texture drawn additively in 3D, once: its HD file, size and mean colour */
+        static int on = -1, n; static uint64_t seen[256];
+        if (on < 0) on = getenv("GT_FIRELOG") != NULL;
+        if (on && n < 256 && tex_last[0] && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1 && kf(K_COMPOSITE + 56) != 0.0f) {
+            TexEntry *t = tex_last[0]; int dup = 0;
+            for (int i = 0; i < n; i++) if (seen[i] == t->hash) { dup = 1; break; }
+            if (!dup) {
+                seen[n++] = t->hash;
+                float sx = 0, sy = 0; int m = 0;   /* screen centre of the draw (NDC) */
+                for (uint32_t i = 0; i < nv; i++) {
+                    const float *q = v[i].a[0];
+                    float w = kf(K_COMPOSITE + 48) * q[0] + kf(K_COMPOSITE + 52) * q[1] + kf(K_COMPOSITE + 56) * q[2] + kf(K_COMPOSITE + 60);
+                    if (w <= 0) continue;
+                    sx += (kf(K_COMPOSITE) * q[0] + kf(K_COMPOSITE + 4) * q[1] + kf(K_COMPOSITE + 8) * q[2] + kf(K_COMPOSITE + 12)) / w;
+                    sy += (kf(K_COMPOSITE + 16) * q[0] + kf(K_COMPOSITE + 20) * q[1] + kf(K_COMPOSITE + 24) * q[2] + kf(K_COMPOSITE + 28)) / w;
+                    m++;
+                }
+                LOG("[fire] f%u tex %08X %dx%d fmt %X mean %.2f %.2f %.2f nv %u at %.0f %.0f file %s\n", frame_no, t->addr, t->w, t->h, t->fmt,
+                    t->mean[0], t->mean[1], t->mean[2], nv, m ? sx / m : -1, m ? sy / m : -1, t->hd_id >= 0 ? hdtex_path(t->hd_id) : "-");
+            }
+        }
+    }
     for (int i = 0; i < 8; i++) { argb_to_f4(KREG(K_COMB_FACTOR0 + i * 4), pc.C0[i]); argb_to_f4(KREG(K_COMB_FACTOR1 + i * 4), pc.C1[i]); }
     argb_to_f4(KREG(K_FOG_COLOR), pc.fogc);
     /* fog color is stored as ABGR (R in the low byte) */
@@ -2061,6 +2111,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     void *vp = ring_map(vbuf, &vbuf_pos, VBUF_SIZE, vbytes);
     if (!vp) return;
     memcpy(vp, v, vbytes);
+    if (fire_k != 1.0f) for (uint32_t i = 0; i < nv; i++) for (int k = 0; k < 3; k++) ((KVertex *)vp)[i].a[3][k] *= fire_k;
     ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vbuf, 0);
     UINT voff = vbuf_pos;
     vbuf_pos += (vbytes + 255) & ~255u;

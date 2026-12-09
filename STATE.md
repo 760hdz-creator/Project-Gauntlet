@@ -1337,3 +1337,36 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   it on the primary monitor).
   NEXT: preview the launcher row on the second monitor; check skeletons / ghosts (non-bleeding: no sprays, no
   stains) and another realm's floor (slopes: the quad is flat at the enemy's y).
+
+## 2026-12-09 (evening) WORLD REDRAW PILOT (owner: "ai texture the worlds, pretty much the whole game")
+- Pushed before this: commit with HUD / gore / Stats / icon / README (b318c18), README icon; 8gramlabs.com card
+  updated (new text + picture, deployed); repo avatar set on GitLab (glab api, hand-built multipart body) and forge
+  (tea api repos/.../avatar, path WITHOUT leading slash). GitHub has no repo-avatar API: icon is at the README top.
+- tools/hdtex/redraw.py: --base <4x pack dir> starts SDXL from the 4x model's result (from the small source SDXL
+  came out SOFTER than the 4x model: no gain); --seamless 1 (default) draws repeating textures with wrap padding and
+  cross-fades the seam; --long work size. hdtex.c: GT_HDTEX takes several folders separated by ';' (first file found
+  wins), so a redraw layer sits over the full pack: GT_HDTEX=out/hdpack_gen;out/hdpack.
+- Sheets: out\hdreview\world_redraw_pilot_a1_base.png (1:1 crops: source | 4x | light 0.35 | medium 0.5 | strong
+  0.62), world_redraw_a1_ingame.png (game, left 4x pack, right + redraw layer). Medium/strong add real material detail
+  (wood grain, rivets, grate, cracks), layout kept; in game at play distance the change is small.
+- out\hdpack_gen = A1 layer, 105 textures, medium (strength 0.5, cn 0.65, correct 0.8, cfg 6, 30 steps), 3.7 s each.
+  Bulk estimate: LEVELS ~7900 + MAPS 610 colour textures, about 8-9 h of GPU. WAITING: owner picks strength + OK to
+  run (GPU busy for hours; not while the owner plays).
+- OWNER: "medium is fine start it now" (2026-12-09). Running: out\world_levels.txt (5969 LEVELS textures, >= 32 px, not
+  format 92, sorted by realm) -> out\hdpack_gen, log out\world_redraw.log. Resumable (re-run skips done files).
+  MAPS (610, lettering) not started: check a light vs medium sample first (text may smear).
+
+## 2026-12-09 (evening) FIRE / FLAMES (in progress, uncommitted)
+- GT_FIRELOG=1 (gpu_d3d11.c): each additive 3D texture once, with frame, screen position (guest px), HD file.
+  hdtex.c hdtex_path(id); TexEntry.hd_id keeps the entry after swap-in.
+- Hub brazier (screen ~165,70 in the intro): a fire MESH (nv 11) scrolling POWERUPS 32x32 8fef73ef... (the cracked
+  orange pattern = the coals/flame body), glow ball 8c616b11... (64x64, yellow), plus 7977d59c (nv 10). The orange
+  "burst" frames (cdf6.., c259.., bc63.., 1603.., one new texture per frame) sit at the same spot but are the CRYSTAL
+  halos, not flame.
+- 44% of a flame's lit pixels clip at 255 (flat yellow-white): texture changes barely show. tools/hdtex/fire_tex.py
+  (new, procedural seamless fire for 8fef, our own art) -> out/hdpack_fx: no visible change because of the clipping.
+- GT_FIREGAIN=percent scales vertex colour of warm additive draws: also dims the crystal halos (rule too wide).
+  GT_SKIPTEX=prefix,... (debug) skips draws by HD file name: started to find which layer clips, NOT finished:
+  with the SDXL run on the GPU the game runs ~10 fps and frame numbers drift, so frame-matched shots fail.
+- NEXT (GPU free): skip tests 8c61 / 8fef / 7977 at a frame where the brazier shows; limit the gain to the flame
+  layers; then decide: new flame art vs a shader flame. Remove or gate GT_SKIPTEX before commit.

@@ -116,6 +116,8 @@
 #define OFF_PL_NPOWERUPS          0x0350u
 #define OFF_PL_SAVE_STUFF_BASE    0x0F34u  /* + alttype * 0x254 */
 #define SAVE_STUFF_STRIDE         0x0254u
+#define OFF_PL_TURBO              0x098Cu  /* float 0..100: turbo meter (draw_power_meter 67F90) */
+#define OFF_PL_TURBO_SHOWN        0x0990u  /* float: the value the game's meter shows, eased toward +0x98C */
 #define OFF_PL_HEALTH             0x3658u
 #define OFF_PL_KEYS               0x365Cu
 #define OFF_PL_NUMPOTIONS         0x3660u
@@ -224,6 +226,7 @@ static const SlotItemDef kLegendItems[9] = {
  * Enable Flag & Frame Heartbeat (set by HLE hooks during draw_inventory_panel)
  * ========================================================================= */
 static uint32_t g_frame_id = 1;
+static float hud_panel_cx(int port);   /* centre of a player's HUD panel: the wheel and the tray sit over it */
 static uint32_t g_panel_seen_frame[4] = { 0, 0, 0, 0 };
 static float    g_panel_game_alpha[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 
@@ -470,6 +473,8 @@ static const char *const kInvuiVsSrc =
  *   3 = ornate radial ring: uv in [-1,1], params.y = outer_px, params.z = inner_ratio, params.w = slot_count
  *   4 = SDF disc / circular badge: uv in [-1,1], params.y = radius_px, params.z = ring_thick_px (0=filled)
  *   5 = SDF progress arc: uv in [-1,1], params.y = radius_px, params.z = thick_px, params.w = frac (0..1)
+ *   6 = recoloured texture: luminance x col.rgb x params.y, mixed params.z toward grey (HUD panels in the
+ *       player's colour)
  */
 static const char *const kInvuiPsSrc =
     "Texture2D tex0 : register(t0);\n"
@@ -544,6 +549,11 @@ static const char *const kInvuiPsSrc =
     "    float norm_a = (a0 < 0.0) ? (a0 + 6.2831853) / 6.2831853 : a0 / 6.2831853;\n"
     "    float mask = step(norm_a, frac);\n"
     "    c.a *= ring * mask;\n"
+    "  } else if (mode == 6) {\n"                      /* recolour: the texture's light and shade in the colour c.rgb */
+    "    float4 t = tex0.SampleLevel(smp0, i.uv, 0.0);\n"
+    "    float l = dot(t.rgb, float3(0.299, 0.587, 0.114));\n"
+    "    float3 h = c.rgb * l * i.params.y;\n"
+    "    c = float4(lerp(h, l.xxx, i.params.z) + max(h - 1.0, 0.0).yzx * 0.25 + max(h - 1.0, 0.0).zxy * 0.25, c.a * t.a);\n"
     "  }\n"
     "  return float4(c.rgb * c.a, c.a);\n"
     "}\n";
@@ -843,10 +853,26 @@ static ID3D11ShaderResourceView *icon_from_ps2(const uint8_t *ob, long obn, cons
     for (long o = 0xE0; o + 0x24 <= obn; o++) {
         if (_strnicmp((const char *)ob + o, want, wl) != 0 || ob[o + wl] != 0) continue;   /* names differ in case */
         uint32_t idx = ob[o + 0x1E] | (ob[o + 0x1F] << 8);
-        long d = 0xE0 + (long)idx * 0x40;
+        long dbase = obn >= 0x5C ? (long)(ob[0x58] | (ob[0x59] << 8) | (ob[0x5A] << 16)) : 0xE0;   /* 0xE0, STATIC 0x260 */
+        long d = dbase + (long)idx * 0x40;
         if (d + 0x10 > obn) return NULL;
         uint8_t fmt = ob[d];
         uint32_t off = ob[d + 0xC] | (ob[d + 0xD] << 8) | (ob[d + 0xE] << 16) | ((uint32_t)ob[d + 0xF] << 24);
+        uint32_t tw = ob[o + 0x20] | (ob[o + 0x21] << 8), th = ob[o + 0x22] | (ob[o + 0x23] << 8);
+        if (tw != 32 || th != 32) {   /* bigger art (the shop scroll): 8-bit with a 32-bit palette only */
+            if (fmt != 0x42 || tw < 8 || th < 8 || tw > 512 || th > 512 || (long)off + 1024 + (long)(tw * th) > txn) return NULL;
+            uint32_t *big = (uint32_t *)malloc((size_t)tw * th * 4);
+            if (!big) return NULL;
+            const uint8_t *pal = tx + off, *px = pal + 1024;
+            for (uint32_t i = 0; i < tw * th; i++) {
+                const uint8_t *c = pal + csm1(px[i]) * 4;
+                uint32_t a = c[3] >= 0x80 ? 255u : c[3] * 2u;
+                big[i] = c[0] | (c[1] << 8) | (c[2] << 16) | (a << 24);
+            }
+            ID3D11ShaderResourceView *bs = srv_from_rgba(g_ui.dev, big, (int)tw, (int)th);
+            free(big);
+            return bs;
+        }
         uint32_t rgba[1024];
         if (fmt == 0x42 && (long)off + 2048 <= txn) {
             const uint8_t *pal = tx + off, *px = pal + 1024;
@@ -908,6 +934,22 @@ static ID3D11ShaderResourceView *get_icon_srv(const char *name) {
     snprintf(path, sizeof(path), "%s/%s.png", invui_asset_dir(), name);
     e->srv = load_png_srv(g_ui.dev, path);
     if (!e->srv && !_strnicmp(name, "SHP_", 4)) e->srv = game_icon_srv(name + 4);   /* HD PNG wins; else the game's icon */
+    if (!e->srv && !_strnicmp(name, "MENU:", 5)) {   /* the game's menu art (STATIC): "MENU:SCROLL_A" */
+        static uint8_t *st_ob, *st_tx;
+        static long st_obn, st_txn;
+        static int st_tried;
+        if (!st_tried) {
+            st_tried = 1;
+            st_ob = invui_read_file("game/STATIC/OBJECTS.PS2", &st_obn);
+            st_tx = invui_read_file("game/STATIC/TEXTURES.PS2", &st_txn);
+            if (!st_ob || !st_tx) LOG("[invui] game/STATIC menu art not found (wheel keeps the plain look)\n");
+        }
+        if (st_ob && st_tx) e->srv = icon_from_ps2(st_ob, st_obn, st_tx, st_txn, name + 5);
+    }
+    if (!e->srv && !_strnicmp(name, "SHOP_", 5)) {   /* the game's shop art (SELECT), by its full name */
+        game_icon_srv("CHERRY");                       /* makes sure SELECT is loaded */
+        if (g_sel_ob && g_sel_tx) e->srv = icon_from_ps2(g_sel_ob, g_sel_obn, g_sel_tx, g_sel_txn, name);
+    }
     return e->srv;
 }
 
@@ -1146,17 +1188,54 @@ static void draw_tex(ID3D11ShaderResourceView *srv, float vx, float vy, float vw
                  r, g, b, a, 0.f, 0.f, 0.f, 0.f);
 }
 
+static void draw_tex_uv(ID3D11ShaderResourceView *srv, float vx, float vy, float vw, float vh,
+                        float u0, float v0, float u1, float v1, float a) {
+    if (!srv) return;
+    float x0 = to_px_x(vx), y0 = to_px_y(vy);
+    push_quad_px(srv, x0, y0, x0 + to_px_s(vw), y0 + to_px_s(vh), u0, v0, u1, v1, 1.f, 1.f, 1.f, a, 0.f, 0.f, 0.f, 0.f);
+}
+
 /* =========================================================================
  * Text Drawing (align: 0=left, 1=center, 2=right)
  * ========================================================================= */
+/* Themed text: with the HUD art present (hud/font.png, a blackletter face) the wheel, the tray and the shop use it
+ * instead of the built-in 8x8 font. Its cell is taller than its capitals (they span 0.23..0.80 of the cell), so the
+ * cell is TFONT_CELL x the asked size and starts above the asked top. GT_UITHEME=0 keeps the plain look. */
+static ID3D11ShaderResourceView *g_tfont;
+static float g_tfont_adv[96];
+#define TFONT_CELL 1.50f
+#define TFONT_TOP  0.30f
+
 static float measure_text_w(const char *s, float size_v) {
     if (!s) return 0.0f;
+    if (g_tfont) {
+        float w = 0;
+        for (; *s; s++) { unsigned char ch = (unsigned char)*s; if (ch < 32 || ch > 127) ch = '?'; w += g_tfont_adv[ch - 32]; }
+        return w * size_v * TFONT_CELL;
+    }
     return (float)strlen(s) * (size_v * 0.78f);
 }
 
 static void draw_text_raw(const char *s, float vx, float vy, float size_v, int align,
                           float r, float g, float b, float a) {
-    if (!s || !s[0] || !g_ui.font_srv || a <= 0.002f) return;
+    if (!s || !s[0] || a <= 0.002f) return;
+    if (g_tfont) {
+        float cell = size_v * TFONT_CELL, x0 = vx;
+        if (align == 1) x0 -= measure_text_w(s, size_v) * 0.5f;
+        else if (align == 2) x0 -= measure_text_w(s, size_v);
+        float py0 = to_px_y(vy - size_v * TFONT_TOP), sz = to_px_s(cell);
+        for (; *s; s++) {
+            unsigned char ch = (unsigned char)*s;
+            if (ch < 32 || ch > 127) ch = '?';
+            int idx = ch - 32, col = idx % 16, row = idx / 16;
+            float px0 = to_px_x(x0);
+            push_quad_px(g_tfont, px0, py0, px0 + sz, py0 + sz, col / 16.0f, row / 6.0f, (col + 1) / 16.0f, (row + 1) / 6.0f,
+                         r, g, b, a, 0.f, 0.f, 0.f, 0.f);
+            x0 += g_tfont_adv[idx] * cell;
+        }
+        return;
+    }
+    if (!g_ui.font_srv) return;
     float adv = size_v * 0.78f;
     float w = (float)strlen(s) * adv;
     float x = vx;
@@ -1185,10 +1264,12 @@ static void draw_text_raw(const char *s, float vx, float vy, float size_v, int a
     }
 }
 
+static float g_text_shadow = 0.75f;   /* drop shadow strength of draw_text (0 on parchment) */
+
 static void draw_text(const char *s, float vx, float vy, float size_v, int align,
                       float r, float g, float b, float a) {
     float sh = size_v * 0.11f;
-    draw_text_raw(s, vx + sh, vy + sh, size_v, align, 0.0f, 0.0f, 0.0f, a * 0.75f);
+    if (g_text_shadow > 0.0f) draw_text_raw(s, vx + sh, vy + sh, size_v, align, 0.0f, 0.0f, 0.0f, a * g_text_shadow);
     draw_text_raw(s, vx, vy, size_v, align, r, g, b, a);
 }
 
@@ -1329,7 +1410,7 @@ static void draw_mini_wheel(int port, int n_joined) {
     float inner_r = (single ? INVUI_WHEEL_INNER_1P  : INVUI_WHEEL_INNER_MP)  * (0.82f + 0.18f * anim);
     float icon_sz = (single ? INVUI_WHEEL_ICON_1P   : INVUI_WHEEL_ICON_MP)   * (0.85f + 0.15f * anim);
     float cy      = (single ? INVUI_WHEEL_CY_1P     : INVUI_WHEEL_CY_MP)     + INVUI_WHEEL_SLIDE_Y * (1.0f - anim);
-    float cx      = INVUI_COL_X0 + (float)port * INVUI_COL_STRIDE + INVUI_COL_STRIDE * 0.5f;
+    float cx      = hud_panel_cx(port);
 
     /* Pages of INVUI_WHEEL_PAGE: the page holding the selection fills the ring; the game's own
      * next/prev walks every slot, so stepping past a page's last item flips to the next page. */
@@ -1344,9 +1425,21 @@ static void draw_mini_wheel(int port, int n_joined) {
     float outer_px  = to_px_s(outer_rad);
     float cx_px = to_px_x(cx), cy_px = to_px_y(cy);
     /* Warm ivory-gold filigree tinted subtly with player's accent */
-    float rim_r = 0.86f * 0.80f + kPortColor[port][0] * 0.20f;
-    float rim_g = 0.82f * 0.80f + kPortColor[port][1] * 0.20f;
-    float rim_b = 0.68f * 0.80f + kPortColor[port][2] * 0.20f;
+    float rim_r = 0.76f * 0.86f + kPortColor[port][0] * 0.14f;   /* silver iron, as the HUD bar's frame */
+    float rim_g = 0.79f * 0.86f + kPortColor[port][1] * 0.14f;
+    float rim_b = 0.84f * 0.86f + kPortColor[port][2] * 0.14f;
+    /* The game's menu art (STATIC, read from the player's files): the menu parchment under the wheel and the
+     * horned crest on top (no side markers: owner found it cleaner without). Without it: the silver ring. */
+    ID3D11ShaderResourceView *w_scr = g_tfont ? get_icon_srv("MENU:SCROLL_A") : NULL;
+    ID3D11ShaderResourceView *w_cr = w_scr ? get_icon_srv("MENU:SLIDER") : NULL;
+    int wparch = w_scr != NULL;
+    if (wparch) {
+        float side = outer_rad * (single ? 2.36f : 2.22f);   /* with neighbours: a gap between the scrolls */
+        draw_tex(w_scr, cx - side * 0.5f, cy - side * 0.5f, side, side, 1.f, 1.f, 1.f, anim);
+        draw_disc(cx, cy, ring_r, 0.9f, 0.27f, 0.13f, 0.05f, anim * 0.55f);          /* an inked circle through the sockets */
+        float ch = outer_rad * 0.34f, cw = ch * 36.0f / 26.0f;                       /* crest: 36 x 26 texels of 64 x 64 */
+        draw_tex_uv(w_cr, cx - cw * 0.5f, cy - side * 0.5f - ch * 0.30f, cw, ch, 0.f, 0.f, 36.f / 64.f, 26.f / 64.f, anim);
+    } else
     push_quad_px(NULL,
                  cx_px - outer_px, cy_px - outer_px,
                  cx_px + outer_px, cy_px + outer_px,
@@ -1380,14 +1473,17 @@ static void draw_mini_wheel(int port, int n_joined) {
         if (is_sel) {
             /* Golden selection halo */
             draw_disc(ix, iy, sock_r + 2.2f, 0.0f, 0.98f, 0.84f, 0.34f, anim * 0.35f);
-            draw_disc(ix, iy, sock_r, 0.0f, 0.14f, 0.16f, 0.22f, anim * 0.94f);
+            draw_disc(ix, iy, sock_r, 0.0f, 0.20f, 0.09f, 0.28f, anim * 0.94f);
             draw_disc(ix, iy, sock_r, 1.6f, 1.00f, 0.88f, 0.42f, anim);
         } else {
-            draw_disc(ix, iy, sock_r, 0.0f, 0.08f, 0.10f, 0.14f, anim * 0.88f);
+            if (wparch) draw_disc(ix, iy, sock_r, 0.0f, 0.15f, 0.08f, 0.03f, anim * 0.62f);
+            else draw_disc(ix, iy, sock_r, 0.0f, 0.07f, 0.05f, 0.075f, anim * 0.92f);
             if (is_on) {
-                draw_disc(ix, iy, sock_r, 1.0f, 0.44f, 0.88f, 0.56f, anim * 0.85f);
+                draw_disc(ix, iy, sock_r, 1.0f, wparch ? 0.10f : 0.44f, wparch ? 0.42f : 0.88f, wparch ? 0.16f : 0.56f, anim * 0.85f);
+            } else if (wparch) {
+                draw_disc(ix, iy, sock_r, 0.9f, 0.20f, 0.09f, 0.03f, anim * 0.9f);
             } else {
-                draw_disc(ix, iy, sock_r, 0.9f, 0.42f, 0.44f, 0.50f, anim * 0.55f);
+                draw_disc(ix, iy, sock_r, 0.9f, 0.60f, 0.62f, 0.67f, anim * 0.75f);
             }
         }
 
@@ -1426,14 +1522,19 @@ static void draw_mini_wheel(int port, int n_joined) {
     }
 
     /* Dark frosted center hub fill */
-    draw_disc(cx, cy, inner_r - 0.8f, 0.0f, 0.05f, 0.06f, 0.09f, anim * 0.90f);
+    if (!wparch) draw_disc(cx, cy, inner_r - 0.8f, 0.0f, 0.085f, 0.06f, 0.085f, anim * 0.93f);
+    /* on the parchment: a dark plate with light lettering, as the shop's description card (owner: ink was hard to read) */
+    if (wparch) {
+        draw_disc(cx, cy, inner_r - 0.5f, 0.0f, 0.085f, 0.050f, 0.030f, anim * 0.94f);
+        draw_disc(cx, cy, inner_r - 0.5f, 1.0f, 0.62f, 0.44f, 0.16f, anim * 0.95f);
+    }
 
-    float name_sz = single ? INVUI_FONT_SMALL : INVUI_FONT_TINY;
-    float stat_sz = single ? INVUI_FONT_TINY  : (INVUI_FONT_TINY * 0.90f);
+    float name_sz = (single ? INVUI_FONT_SMALL : INVUI_FONT_TINY) * (g_tfont ? 1.30f : 1.0f);   /* blackletter runs narrow */
+    float stat_sz = (single ? INVUI_FONT_TINY  : (INVUI_FONT_TINY * 0.90f)) * (g_tfont ? 1.25f : 1.0f);
 
     /* Selected item name (top half of hub, wrapped to 2 lines) */
     draw_text_wrapped2(sel_name, cx, cy - inner_r * 0.62f, name_sz, inner_r * 1.72f,
-                       0.98f, 0.95f, 0.86f, anim);
+                       1.00f, wparch ? 0.86f : 0.88f, wparch ? 0.45f : 0.60f, anim);
 
     /* ON / OFF pill badge */
     const char *st_txt = (sel_st == 2) ? "ON" : "OFF";   /* 1 = held, never switched on; 3 = off */
@@ -1462,14 +1563,14 @@ static void draw_mini_wheel(int port, int n_joined) {
     } else {
         snprintf(time_buf, sizeof(time_buf), "INF");
     }
-    draw_text(time_buf, cx, pill_y + pill_h + 2.2f, stat_sz, 1, 0.78f, 0.84f, 0.94f, anim * 0.95f);
+    draw_text(time_buf, cx, pill_y + pill_h + 2.2f, stat_sz, 1, wparch ? 0.96f : 0.78f, wparch ? 0.91f : 0.84f, wparch ? 0.78f : 0.94f, anim * 0.95f);
 
     /* Control hints above the wheel (below it is the HUD panel):
      *   row A: [L1]  page dots (or "3/7" on a single page)  [R1]   - L1/R1 turn the page (dim with one page)
      *   row B: d-pad with the up arm lit + "Toggle On/Off"
      * The right stick picks the item (d-pad left/right are off while the wheel is open, hle.c fill_state). */
     float fs_hint = single ? INVUI_FONT_SMALL : INVUI_FONT_TINY * 0.85f;
-    float row_a = cy - outer_rad - 7.5f;
+    float row_a = cy - outer_rad * (wparch ? 1.18f : 1.0f) - (wparch ? 12.0f : 7.5f);
     float row_b = row_a - (single ? 13.0f : 10.0f);
     float pg_a = anim * (pages > 1 ? 1.0f : 0.40f);
     float bw = single ? 15.5f : 11.5f, bh = single ? 9.5f : 7.2f;
@@ -1537,7 +1638,7 @@ static void draw_active_tray(int port, int n_joined) {
     float step = isz + 3.0f;
     int per_row = (int)(INVUI_COL_USABLE_W / step);
     int shown = n > per_row ? per_row : n;
-    float cx = INVUI_COL_X0 + (float)port * INVUI_COL_STRIDE + INVUI_COL_STRIDE * 0.5f;
+    float cx = hud_panel_cx(port);
     float x0 = cx - (float)shown * step * 0.5f + 1.5f;
     float iy = INVUI_TRAY_BOTTOM_Y - isz;
     float fs = INVUI_FONT_TINY * (single ? 0.92f : 0.82f);
@@ -1897,9 +1998,11 @@ typedef struct {
 enum { SHOP_ACT_NONE, SHOP_ACT_BUY, SHOP_ACT_SELL, SHOP_ACT_SELLALL, SHOP_ACT_EXIT };
 
 typedef struct {
-    int      tab;            /* 0 = ALL (buy), 1 = OWNED (sell) */
-    int      sel[2];         /* selected index per tab */
+    int      tab;            /* 0 = SHOP (buy items), 1 = OWNED (sell), 2 = STATS (buy stat upgrades); shown SHOP STATS OWNED */
+    int      sel[3];         /* selected index per tab */
     int      act;            /* pending action, run by the next invui_shop_tick */
+    int      dumped;         /* GT_SHOPLOG: table logged for this visit */
+    int      confirm;        /* "Sell all?" is up: A / Y = yes, B = no, nothing else acts */
     int      act_row, act_slot;
     int      sellall;        /* Sell All in progress: one sale per frame */
     int      sellall_left;   /* safety bound */
@@ -2019,13 +2122,18 @@ static int shop_build(int port, int tab, ShopItem *it) {
             if (s >= 0) covered[s] = 1;
         }
         if (tab == 1 && !listed_sell) continue;
+        {   /* "Add 10 to Strength / Speed / Armor / Magic" (shop types 5..8) have their own tab */
+            uint32_t ty = RD32(e + 0x44u);
+            int stat = ty >= 5u && ty <= 8u;
+            if ((tab == 0 && stat) || (tab == 2 && !stat)) continue;
+        }
         ShopItem *x = &it[k++];
         memset(x, 0, sizeof *x);
         x->row = r; x->slot = -1;
         x->owned = shop_row_owned(port, r);
         x->buy = (int)RD32(e + 0x48u);
         x->sell = listed_sell ? x->buy * 3 / 4 : -1;
-        x->can_buy = tab == 0 && (fl & 2u) && shop_row_ok(port, r);
+        x->can_buy = tab != 1 && (fl & 2u) && shop_row_ok(port, r);
         x->can_sell = tab == 1;
         x->units = 1;
         { uint32_t ty = RD32(e + 0x44u); if ((ty == 1u || ty == 3u) && x->owned > 1) x->units = x->owned; }
@@ -2095,12 +2203,25 @@ int invui_shop_input(int port, uint16_t buttons, const uint8_t *analog, int16_t 
     uint16_t edge = (uint16_t)(buttons & ~u->prev_buttons);
     u->prev_buttons = buttons;
     if (u->sellall) return 1;   /* Sell All runs to the end */
+    if (u->confirm) {           /* the question owns the pad: B here does not leave the shop */
+        if (pressed[0] || pressed[3]) {
+            u->confirm = 0;
+            u->sellall = 1; u->sellall_left = 400; u->sellall_last = -1; u->sellall_stuck = 0;
+            if (shop_log()) LOG("[shop] P%d sell all: confirmed\n", port + 1);
+        } else if (pressed[1]) {
+            u->confirm = 0; u->click = 2;
+            if (shop_log()) LOG("[shop] P%d sell all: cancelled\n", port + 1);
+        }
+        return 1;
+    }
 
     ShopItem items[SHOP_MAX];
     /* tabs: LB/RB (Xbox Black/White) or LT/RT */
     if (pressed[4] || pressed[5] || pressed[6] || pressed[7]) {
-        u->tab ^= 1;
-        if (shop_log()) LOG("[shop] P%d tab %s\n", port + 1, u->tab ? "OWNED" : "SHOP");
+        static const int next[3] = { 2, 0, 1 }, prev[3] = { 1, 2, 0 };   /* shown order: SHOP, STATS, OWNED */
+        static const char *const tn[3] = { "SHOP", "OWNED", "STATS" };
+        u->tab = (pressed[4] || pressed[7]) ? next[u->tab] : prev[u->tab];   /* Black / RT = the right-hand pill */
+        if (shop_log()) LOG("[shop] P%d tab %s\n", port + 1, tn[u->tab]);
         int n = shop_build(port, u->tab, items);
         if (u->sel[u->tab] >= n) u->sel[u->tab] = n > 0 ? n - 1 : 0;
         u->click = 1;
@@ -2123,14 +2244,14 @@ int invui_shop_input(int port, uint16_t buttons, const uint8_t *analog, int16_t 
 
     ShopItem *x = n > 0 ? &items[u->sel[u->tab]] : NULL;
     if (pressed[1]) { u->act = SHOP_ACT_EXIT; u->act_row = 0; u->act_slot = -1; return 1; }                                  /* B */
-    if (u->tab == 0 && pressed[0]) {                                                       /* A: buy */
+    if (u->tab != 1 && pressed[0]) {                                                       /* A: buy */
         if (x && x->can_buy) { u->act = SHOP_ACT_BUY; u->act_row = x->row; }
         else u->buzz = 1;
     } else if (u->tab == 1 && pressed[2]) {                                                /* X: sell */
         if (x && x->can_sell) { u->act = SHOP_ACT_SELL; u->act_row = x->row; u->act_slot = x->slot; }
         else u->buzz = 1;
     } else if (u->tab == 1 && pressed[3]) {                                                /* Y: sell all */
-        if (n > 0) { u->sellall = 1; u->sellall_left = 400; u->sellall_last = -1; u->sellall_stuck = 0; }
+        if (n > 0) { u->confirm = 1; u->click = 1; }       /* asks first (owner) */
         else u->buzz = 1;
     }
     return 1;
@@ -2176,6 +2297,19 @@ void invui_shop_tick(X86Context *c, uint32_t port_u, uint32_t esp) {
     shop_call(c, esp, FN_SHOP_LASTIDX, 1, (uint32_t)port, 0);   /* the game only refreshes it on cursor wrap: a sale
                                                               * that makes an item affordable must unlock it */
 
+    if (shop_log() && !u->dumped) {   /* the whole table once per visit */
+        u->dumped = 1;
+        int n = shop_count();
+        LOG("[shop] P%d table: %d rows, limit %u, mode %u, gold %d\n", port + 1, n, RD32(VA_SHOP_LIMIT + (uint32_t)port * 4u),
+            RD32(VA_SHOP_MODE), (int)RD32(VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE + OFF_PL_GOLD));
+        for (int r = 0; r < n; r++) {
+            char ic[32], tx[40]; uint32_t en = shop_entry(r), pt, pf;
+            read_guest_cstr(en, ic, sizeof ic); shop_row_text(r, tx, sizeof tx); shop_row_powerup(r, &pt, &pf);
+            LOG("[shop]  row %2d type %2u price %5d amount %08X flags %X skip %u pu %u/%X icon %s [%s]\n", r, RD32(en + 0x44u),
+                (int)RD32(en + 0x48u), RD32(en + 0x4Cu), shop_flags(port, r),
+                RD32(VA_SHOP_SKIP + ((uint32_t)port * 0x40u + (uint32_t)r) * 4u), pt, pf, ic, tx);
+        }
+    }
     if (u->click) { shop_call(c, esp, FN_AUDIO_CLICK2, 2, (uint32_t)port, (uint32_t)(u->click - 1)); u->click = 0; }
     if (u->buzz) { shop_call(c, esp, FN_AUDIO_BUZZER, 0, 0, 0); u->buzz = 0; }
 
@@ -2198,8 +2332,27 @@ void invui_shop_tick(X86Context *c, uint32_t port_u, uint32_t esp) {
         u->flash = 0.25f;
         return;
     }
+    /* GT_SHOPLOG=1: the player words a buy changed, logged a few frames after it (proof that a STATS buy raises
+     * the stat; gold is pinned by GT_GOLD, so the stat word is the evidence) */
+    static uint8_t snap[4][PLAYER_STRIDE];
+    static int snap_wait[4];
+    if (snap_wait[port] && --snap_wait[port] == 0) {
+        const uint8_t *now = g_mem + VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+        int nchg = 0;
+        for (uint32_t o = 0; o + 4 <= PLAYER_STRIDE && nchg < 24; o += 4)
+            if (memcmp(now + o, snap[port] + o, 4)) {
+                uint32_t a, b; float fa, fb;
+                memcpy(&a, snap[port] + o, 4); memcpy(&b, now + o, 4); memcpy(&fa, &a, 4); memcpy(&fb, &b, 4);
+                LOG("[shop] P%d after buy +%04X: %08X -> %08X (%d -> %d, %g -> %g)\n", port + 1, o, a, b, (int)a, (int)b, fa, fb);
+                nchg++;
+            }
+    }
     int act = u->act;
     u->act = SHOP_ACT_NONE;
+    if (act == SHOP_ACT_BUY && shop_log()) {
+        memcpy(snap[port], g_mem + VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE, PLAYER_STRIDE);
+        snap_wait[port] = 10;
+    }
     if (act != SHOP_ACT_NONE && shop_log()) {
         uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
         static const char *const names[] = { "none", "buy", "sell", "sell all", "exit" };
@@ -2347,37 +2500,59 @@ static void draw_shop_column(int port, float dt) {
     float a = 1.0f;
 
     /* panel */
-    draw_round_rect(px, py, pw, ph, 6.0f, 0.045f + pc[0] * 0.07f, 0.05f + pc[1] * 0.07f, 0.07f + pc[2] * 0.07f, 0.93f);
-    draw_round_border(px, py, pw, ph, 6.0f, 1.2f, pc[0] * 0.65f + 0.2f, pc[1] * 0.65f + 0.2f, pc[2] * 0.65f + 0.2f, 0.9f);
-    draw_round_border(px + 2.5f, py + 2.5f, pw - 5.0f, ph - 5.0f, 4.5f, 0.6f, 0.62f, 0.66f, 0.70f, 0.35f);
+    /* The game's own shop parchment (SELECT: SHOP_SCROLL_1 = upper half, SHOP_SCROLL_2 = lower half), read from the
+     * player's game files like the icons: the panel is that scroll, the lettering is ink. Without it: dark stone. */
+    ID3D11ShaderResourceView *sc1 = g_tfont ? get_icon_srv("SHOP_SCROLL_1") : NULL, *sc2 = sc1 ? get_icon_srv("SHOP_SCROLL_2") : NULL;
+    int parch = sc1 && sc2;
+    if (parch) {
+        /* 128 x 256 over 128 x 64 texels: one scroll of 128 x 320. Its paper is the middle 76% of the width and
+         * runs from 15% to 91% of the height (then the rolled end): placed so the paper covers the panel. */
+        const float sw0 = 166.0f, sh0 = 368.0f, sx0 = col_x + (col_w - sw0) * 0.5f, sy0 = -13.0f;
+        draw_tex(sc1, sx0, sy0, sw0, sh0 * 0.8f, 1.f, 1.f, 1.f, 1.f);
+        draw_tex(sc2, sx0, sy0 + sh0 * 0.8f, sw0, sh0 * 0.2f, 1.f, 1.f, 1.f, 1.f);
+        g_text_shadow = 0.0f;                              /* ink has no drop shadow */
+    } else {
+    draw_round_rect(px, py, pw, ph, 4.0f, 0.085f + pc[0] * 0.03f, 0.060f + pc[1] * 0.03f, 0.085f + pc[2] * 0.03f, 0.95f);
+    draw_round_border(px, py, pw, ph, 4.0f, 1.6f, 0.74f, 0.77f, 0.82f, 0.95f);                     /* iron band */
+    draw_round_border(px + 1.6f, py + 1.6f, pw - 3.2f, ph - 3.2f, 3.0f, 0.6f, 0.10f, 0.09f, 0.11f, 0.9f);
+    draw_round_border(px + 3.0f, py + 3.0f, pw - 6.0f, ph - 6.0f, 2.5f, 0.6f, pc[0] * 0.8f, pc[1] * 0.8f, pc[2] * 0.8f, 0.55f);
+    }
+    /* ink on parchment / light on stone */
+    const float ink[3] = { parch ? 0.34f : 0.98f, parch ? 0.04f : 0.86f, parch ? 0.02f : 0.46f };       /* headings: red ink */
+    const float ink2[3] = { parch ? 0.16f : 0.90f, parch ? 0.08f : 0.92f, parch ? 0.03f : 0.88f };      /* body */
+    const float inkd[3] = { parch ? 0.46f : 0.55f, parch ? 0.34f : 0.55f, parch ? 0.20f : 0.58f };      /* not available */
+    const float cellf[4] = { parch ? 0.15f : 0.045f, parch ? 0.08f : 0.035f, parch ? 0.03f : 0.05f, parch ? 0.62f : 0.95f };
+    const float cellb[3] = { parch ? 0.20f : 0.56f, parch ? 0.09f : 0.58f, parch ? 0.03f : 0.63f };
 
     /* tabs */
-    const char *tabs[2] = { "[ SHOP ]", "[ OWNED ]" };
-    /* LB [ ALL ] [ OWNED ] RB: shoulder prompts (LT/RT also switch) */
+    const char *tabs[3] = { "SHOP", "STATS", "OWNED" };
+    static const int kTabId[3] = { 0, 2, 1 };
+    /* LB [SHOP] [STATS] [OWNED] RB: shoulder prompts (LT/RT also switch) */
     float ty = py + 8.0f, th = 17.0f, tgap = 3.0f;
     const float gs = 11.0f / 1.24f;                       /* glyphs 11 tall */
     char gt[2][8];
     int gk[2] = { tab_glyph(port, 0, gt[0]), tab_glyph(port, 1, gt[1]) };
     float sw = fmaxf(fmaxf(glyph_w(gk[0], gt[0], gs), glyph_w(gk[1], gt[1], gs)), 11.0f);
-    float tw = (pw - 6.0f - 2.0f * (sw + 2.0f) - tgap) * 0.5f;
+    float tw = (pw - 6.0f - 2.0f * (sw + 2.0f) - 2.0f * tgap) / 3.0f;
     for (int sd = 0; sd < 2; sd++) {
         float gw = glyph_w(gk[sd], gt[sd], gs);
         float sx0 = sd ? px + pw - 3.0f - sw : px + 3.0f;
         draw_glyph(gk[sd], gt[sd], sx0 + (sw - gw) * 0.5f, ty + th * 0.5f, gs, a);
     }
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < 3; t++) {
         float tx = px + 3.0f + sw + 2.0f + (float)t * (tw + tgap);
-        int on = u->tab == t;
+        int on = u->tab == kTabId[t];
         if (on) {
-            draw_round_rect(tx, ty, tw, th, 3.0f, pc[0] * 0.45f, pc[1] * 0.45f, pc[2] * 0.45f, 0.95f);
-            draw_round_border(tx, ty, tw, th, 3.0f, 1.0f, pc[0], pc[1], pc[2], 1.0f);
+            draw_round_rect(tx, ty, tw, th, 2.0f, 0.30f, 0.11f, 0.42f, 0.95f);       /* the game's menu purple */
+            draw_round_border(tx, ty, tw, th, 2.0f, 1.0f, 1.00f, 0.86f, 0.45f, 1.0f);
         } else {
-            draw_round_rect(tx, ty, tw, th, 3.0f, 0.10f, 0.11f, 0.14f, 0.85f);
-            draw_round_border(tx, ty, tw, th, 3.0f, 0.7f, 0.40f, 0.42f, 0.46f, 0.6f);
+            if (parch) draw_round_rect(tx, ty, tw, th, 2.0f, 0.90f, 0.76f, 0.48f, 0.55f);   /* a lighter patch of paper */
+            else draw_round_rect(tx, ty, tw, th, 2.0f, cellf[0], cellf[1], cellf[2], cellf[3] * 0.6f);
+            draw_round_border(tx, ty, tw, th, 2.0f, 0.7f, cellb[0], cellb[1], cellb[2], 0.7f);
         }
-        float ts = 7.0f;
+        float ts = 6.2f;
         draw_text_fit(tabs[t], tx + tw * 0.5f, ty + (th - ts) * 0.5f, ts, tw - 4.0f, 1,
-                      on ? 1.0f : 0.55f, on ? 0.97f : 0.56f, on ? 0.90f : 0.60f, a);
+                      on ? 1.0f : ink2[0], on ? 0.90f : ink2[1], on ? 0.62f : ink2[2], a);
     }
 
     /* 3 x 4 grid */
@@ -2388,13 +2563,13 @@ static void draw_shop_column(int port, float dt) {
     if (n == 0) {
         const char *msg = u->tab == 1 ? "No owned items" : "Nothing for sale";
         draw_text_fit(msg, px + pw * 0.5f, gy + (cell * SHOP_ROWS + gap * 3) * 0.5f - 4.0f, 6.6f, pw - 10.0f, 1,
-                      0.70f, 0.72f, 0.78f, a);
+                      ink2[0], ink2[1], ink2[2], a);
     }
     for (int i = 0; n > 0 && i < SHOP_PAGE; i++) {   /* empty tab: only the message */
         int idx = page * SHOP_PAGE + i;
         float cx = gx + (float)(i % SHOP_COLS) * (cell + gap), cy = gy + (float)(i / SHOP_COLS) * (cell + gap);
-        draw_round_rect(cx, cy, cell, cell, 3.0f, 0.10f, 0.10f, 0.12f, 0.92f);
-        draw_round_border(cx, cy, cell, cell, 3.0f, 0.8f, 0.36f, 0.37f, 0.40f, 0.85f);
+        draw_round_rect(cx, cy, cell, cell, 2.0f, cellf[0], cellf[1], cellf[2], cellf[3]);
+        draw_round_border(cx, cy, cell, cell, 2.0f, 0.9f, cellb[0], cellb[1], cellb[2], 0.9f);
         if (idx >= n) continue;
         ShopItem *x = &items[idx];
         float ic = cell - 8.0f;
@@ -2417,23 +2592,32 @@ static void draw_shop_column(int port, float dt) {
         }
         if (idx == sel) {
             float glow = u->flash > 0.0f ? 1.0f : 0.75f + 0.25f * sinf((float)(sched_now_100ns() % 20000000) * 3.1416e-7f);
-            draw_round_border(cx - 1.5f, cy - 1.5f, cell + 3.0f, cell + 3.0f, 4.0f, 1.6f, pc[0], pc[1], pc[2], glow);
-            draw_round_border(cx - 3.0f, cy - 3.0f, cell + 6.0f, cell + 6.0f, 5.0f, 1.0f, 1.0f, 0.92f, 0.62f, glow * 0.45f);
+            draw_round_border(cx - 1.5f, cy - 1.5f, cell + 3.0f, cell + 3.0f, 3.0f, 1.6f, 1.00f, 0.86f, 0.45f, glow);
+            draw_round_border(cx - 3.0f, cy - 3.0f, cell + 6.0f, cell + 6.0f, 4.0f, 1.0f, 0.62f, 0.30f, 0.90f, glow * 0.6f);
         }
     }
     float gy_end = gy + cell * SHOP_ROWS + gap * (SHOP_ROWS - 1);
     if (pages > 1) {
         char pg[16];
         snprintf(pg, sizeof pg, "%d/%d", page + 1, pages);
-        draw_text(pg, px + pw * 0.5f, gy_end + 2.0f, 5.2f, 1, 0.72f, 0.74f, 0.80f, a);
+        draw_text(pg, px + pw * 0.5f, gy_end + 2.0f, 5.2f, 1, ink2[0], ink2[1], ink2[2], a);
         if (page > 0) draw_text("<", px + pw * 0.5f - 18.0f, gy_end + 2.0f, 5.2f, 1, pc[0], pc[1], pc[2], a);
         if (page + 1 < pages) draw_text(">", px + pw * 0.5f + 18.0f, gy_end + 2.0f, 5.2f, 1, pc[0], pc[1], pc[2], a);
     }
 
     /* detail card */
     float dy = gy_end + 13.0f, dh = 36.0f, dx = px + 5.0f, dw = pw - 10.0f;
-    draw_round_rect(dx, dy, dw, dh, 3.5f, 0.06f, 0.06f, 0.08f, 0.95f);
-    draw_round_border(dx, dy, dw, dh, 3.5f, 0.7f, 0.46f, 0.47f, 0.50f, 0.8f);
+    /* the description card: a dark plate with light lettering, also on the parchment (ink on a translucent box was
+     * hard to read: owner) */
+    const float cdh[3] = { 1.00f, 0.86f, 0.45f }, cdb[3] = { 0.96f, 0.91f, 0.78f }, cdd[3] = { 0.62f, 0.55f, 0.46f };
+    if (parch) {
+        draw_round_rect(dx, dy, dw, dh, 2.0f, 0.085f, 0.050f, 0.030f, 0.94f);
+        draw_round_border(dx, dy, dw, dh, 2.0f, 1.0f, 0.62f, 0.44f, 0.16f, 0.95f);
+        g_text_shadow = 0.75f;
+    } else {
+    draw_round_rect(dx, dy, dw, dh, 2.0f, cellf[0], cellf[1], cellf[2], cellf[3] * 0.7f);
+    draw_round_border(dx, dy, dw, dh, 2.0f, 0.9f, cellb[0], cellb[1], cellb[2], 0.9f);
+    }
     int gold = (int)RD32(pl + OFF_PL_GOLD);
     if (n > 0) {
         ShopItem *x = &items[sel];
@@ -2443,21 +2627,23 @@ static void draw_shop_column(int port, float dt) {
         draw_icon_or_badge(x->icon, x->name, dx + 4.0f, dy + 5.0f, th2 - 2.0f, tint, a, 1);
         float tx = dx + th2 + 7.0f, tw = dw - th2 - 10.0f;
         char l1[64], l2[48];
-        snprintf(l1, sizeof l1, "%s - Owned: %d", x->name, x->owned);
+        if (u->tab == 2) snprintf(l1, sizeof l1, "%s", x->name);   /* a stat upgrade is not an item: nothing to own */
+        else snprintf(l1, sizeof l1, "%s - Owned: %d", x->name, x->owned);
         int ok;
-        if (u->tab == 0) {
+        if (u->tab != 1) {
             if (x->buy >= 0) snprintf(l2, sizeof l2, "Buy: %dg", x->buy); else snprintf(l2, sizeof l2, "Buy: -");
             ok = x->can_buy;
         } else {
             if (x->sell >= 0) snprintf(l2, sizeof l2, "Sell: %dg", x->sell); else snprintf(l2, sizeof l2, "Sell: -");
             ok = x->can_sell;
         }
-        draw_text_fit(l1, tx, dy + 6.0f, 6.6f, tw, 0, 0.98f, 0.86f, 0.46f, a);
-        draw_text_fit(l2, tx, dy + 20.0f, 6.6f, tw, 0, ok ? 0.90f : 0.55f, ok ? 0.92f : 0.55f, ok ? 0.88f : 0.58f, a);
+        const float *c2 = parch ? (ok ? cdb : cdd) : (ok ? ink2 : inkd);
+        draw_text_fit(l1, tx, dy + 5.0f, 8.0f, tw, 0, parch ? cdh[0] : ink[0], parch ? cdh[1] : ink[1], parch ? cdh[2] : ink[2], a);
+        draw_text_fit(l2, tx, dy + 19.0f, 8.0f, tw, 0, c2[0], c2[1], c2[2], a);
     } else {
         char g[32];
         snprintf(g, sizeof g, "Gold: %dg", gold);
-        draw_text_fit(g, dx + dw * 0.5f, dy + 11.0f, 6.0f, dw - 6.0f, 1, 0.98f, 0.86f, 0.46f, a);
+        draw_text_fit(g, dx + dw * 0.5f, dy + 11.0f, 6.0f, dw - 6.0f, 1, parch ? cdh[0] : ink[0], parch ? cdh[1] : ink[1], parch ? cdh[2] : ink[2], a);
     }
 
     /* action bar */
@@ -2469,7 +2655,7 @@ static void draw_shop_column(int port, float dt) {
     const char *labels[3];
     int guest[3];                                       /* 0..3 = A B X Y */
     int en[3], np = 0;
-    if (u->tab == 0) {
+    if (u->tab != 1) {
         guest[np] = 0; labels[np] = "Buy"; en[np++] = n > 0 && items[sel].can_buy;
     } else {
         guest[np] = 2; labels[np] = "Sell"; en[np++] = n > 0 && items[sel].can_sell;
@@ -2479,6 +2665,23 @@ static void draw_shop_column(int port, float dt) {
     float bw = prompts_width(port, guest, labels, np, as), avail = pw - 8.0f;
     while (bw > avail && as > 3.6f) { as *= 0.95f; bw = prompts_width(port, guest, labels, np, as); }
     float bx = px + (pw - bw) * 0.5f;
+    g_text_shadow = 0.75f;
+    if (u->confirm) {   /* "Sell all?" plate over the grid; its own two prompts replace the action bar */
+        float qw = pw - 10.0f, qh = 74.0f, qx = px + 5.0f, qy = gy + 34.0f;
+        char q2[40];
+        snprintf(q2, sizeof q2, "for %dg?", total);
+        draw_round_rect(qx - 2.0f, qy - 2.0f, qw + 4.0f, qh + 4.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.55f);
+        draw_round_rect(qx, qy, qw, qh, 2.0f, 0.085f, 0.050f, 0.030f, 0.97f);
+        draw_round_border(qx, qy, qw, qh, 2.0f, 1.2f, 1.00f, 0.86f, 0.45f, 1.0f);
+        draw_text_fit("Sell all items", qx + qw * 0.5f, qy + 9.0f, 9.0f, qw - 8.0f, 1, 1.00f, 0.86f, 0.45f, a);
+        draw_text_fit(q2, qx + qw * 0.5f, qy + 26.0f, 9.0f, qw - 8.0f, 1, 0.96f, 0.91f, 0.78f, a);
+        const char *ql[2] = { "Yes", "No" };
+        int qg[2] = { 0, 1 };
+        float qs = 7.4f, qbw = prompts_width(port, qg, ql, 2, qs);
+        float qbx = qx + (qw - qbw) * 0.5f;
+        for (int i = 0; i < 2; i++) qbx = draw_prompt(port, qg[i], ql[i], qbx, qy + 50.0f, qs, 1, a);
+        np = 0;
+    }
     for (int i = 0; i < np; i++) bx = draw_prompt(port, guest[i], labels[i], bx, ay, as, en[i], a);
     (void)u->sellall;
 }
@@ -2520,6 +2723,366 @@ static void draw_shop(float wide_k, float dt) {
 }
 
 /* =========================================================================
+ * HD HUD (player panels drawn by the host)
+ *
+ * The game's HUD is 33 blits per player (del_player_blits 68E90: 6 at BCD860 + port*24, 12 at BCD780 + port*48,
+ * 8 at BCDB40 + port*32, 4 at BCDBC0 + port*16, one each at 136A2C, 136A3C and BCD700 + port*4) plus the name
+ * (MBDrawText 95B00). With the HUD art present, MBDrawBlits (94490) skips those blits and the host draws the
+ * bar instead: one picture of the whole bar (four player panels in fixed colours, burgundy / amber / blue / green
+ * for ports 0..3, and a centre section with a skull), the health arc, the name, GOLD / LEVEL / HEALTH with their
+ * values. The bar is drawn only in a frame where the game wanted to draw a panel of its own (so menus and fades
+ * still hide it, centre section included).
+ *
+ * Art is NOT in the repo (tools/hdtex/hud_bar.py prepares it): GT_HDHUD=<dir> (default "hud") with bar.png
+ * (1608 px wide design space: panels at u 2 / 352 / 902 / 1252, 350 wide; centre 702..902; health arc dark),
+ * bar_arc.png (the lit arc alone), bar_iron.png (the ironwork alone, drawn over dimmed panels), font.png (16x6
+ * cells, ASCII 32..127, white) and font.txt (96 advances, fraction of a cell).
+ * Without bar.png or font.png the game's own HUD stays. GT_HDHUD=0 turns it off, GT_HUDLOG=1 lists the blits.
+ * ========================================================================= */
+#define HUD_K          (624.0f / 576.0f)   /* the bar is as wide as the four frames of the select screen (logical x 12..633);
+                                            * the game's own four panels are 576 wide: all sizes below scale with this */
+#define HUD_X0         8.0f
+#define HUD_W          (576.0f * HUD_K)
+#define HUD_H          (103.0f * HUD_K)
+#define HUD_Y0         (479.5f - HUD_H)     /* the 448-line safe area fills the window: the bar ends at the bottom edge */
+#define HUD_REF_W      1608.0f  /* design space of the art, in its pixels */
+#define HUD_U2X        (HUD_W / HUD_REF_W)
+#define HUD_PANEL_U    350.0f
+#define HUD_ARC_U0     17.0f    /* lit arc inside a panel: u 17..339 from the panel's left edge */
+#define HUD_ARC_UW     322.0f
+#define OFF_PL_NAME    0x0BE4u
+
+static struct {
+    int tried, ready, log;
+    char entry[4][8];        /* name-entry lines the game drew this frame (mode 400B, y 340), in drawing order */
+    int entry_n; uint32_t entry_frame; int entry_slot;
+    int menu, on_menus;      /* this frame is a 2D screen (select, name entry, stats); GT_HUDMENUS=0 hides the bar there */
+    ID3D11ShaderResourceView *bar, *arc, *iron, *font;
+    float adv[96];
+    uint32_t seen[4];        /* frame id of the last game HUD blit per port */
+} g_hud;
+
+static const struct { uint32_t base, stride, n; } kHudBlits[] = {
+    { 0xBCD860u, 24, 6 }, { 0xBCD780u, 48, 12 }, { 0xBCDB40u, 32, 8 }, { 0xBCDBC0u, 16, 4 },
+    { 0x136A2Cu, 4, 1 },  { 0x136A3Cu, 4, 1 },   { 0xBCD700u, 4, 1 },
+};
+
+static const char *hud_dir(void) {
+    const char *d = getenv("GT_HDHUD");
+    return (d && d[0]) ? d : "hud";
+}
+
+static void hud_init(ID3D11Device *dev) {
+    char path[MAX_PATH];
+    g_hud.tried = 1;
+    const char *d = hud_dir();
+    g_hud.log = getenv("GT_HUDLOG") && *getenv("GT_HUDLOG") == '1';
+    g_hud.on_menus = !(getenv("GT_HUDMENUS") && *getenv("GT_HUDMENUS") == '0');
+    if (!strcmp(d, "0")) return;
+    snprintf(path, sizeof path, "%s/bar.png", d);      g_hud.bar  = load_png_srv(dev, path);
+    snprintf(path, sizeof path, "%s/bar_arc.png", d);  g_hud.arc  = load_png_srv(dev, path);
+    snprintf(path, sizeof path, "%s/bar_iron.png", d); g_hud.iron = load_png_srv(dev, path);
+    snprintf(path, sizeof path, "%s/font.png", d);  g_hud.font  = load_png_srv(dev, path);
+    for (int i = 0; i < 96; i++) g_hud.adv[i] = 0.6f;
+    snprintf(path, sizeof path, "%s/font.txt", d);
+    long n = 0;
+    uint8_t *txt = invui_read_file(path, &n);
+    if (txt) {
+        char *z = (char *)malloc((size_t)n + 1);
+        if (z) {
+            memcpy(z, txt, (size_t)n);
+            z[n] = 0;
+            char *s = z;
+            for (int i = 0; i < 96 && *s; i++) g_hud.adv[i] = strtof(s, &s);
+            free(z);
+        }
+        free(txt);
+    }
+    g_hud.ready = g_hud.bar && g_hud.font;
+    if (g_hud.font && !(getenv("GT_UITHEME") && *getenv("GT_UITHEME") == '0')) {
+        g_tfont = g_hud.font;
+        memcpy(g_tfont_adv, g_hud.adv, sizeof g_tfont_adv);
+    }
+    LOG("[hud] %s: %s\n", d, g_hud.ready ? "HD HUD on" : "art not found, game HUD stays");
+}
+
+/* MBDrawBlits (94490), before each visible blit: 1 = do not draw it (it belongs to a player's HUD). */
+int invui_hud_hide_blit(uint32_t blit) {
+    if (!g_hud.ready) return 0;
+    for (int port = 0; port < 4; port++)
+        for (size_t g = 0; g < sizeof kHudBlits / sizeof kHudBlits[0]; g++)
+            for (uint32_t i = 0; i < kHudBlits[g].n; i++)
+                if (RD32(kHudBlits[g].base + (uint32_t)port * kHudBlits[g].stride + i * 4u) == blit) {
+                    g_hud.seen[port] = g_frame_id;
+                    return 1;
+                }
+    return 0;
+}
+
+/* MBDrawBlits (94490), temporary blits (13BD98, same layout as a blit) and flat quads (139980, 0x24 bytes):
+ * 1 = do not draw. The game draws the HUD numbers, the level text and the turbo meter through these; they are
+ * found by their place on screen (the panel band, blit units: y 5590..7200) while a HUD panel is up. */
+static int hud_band_active(void) {
+    if (!g_hud.ready || RD32(VA_GAME_MODE) != 0x4010u) return 0;
+    for (int port = 0; port < 4; port++)
+        if (g_hud.seen[port] + 2 >= g_frame_id) return 1;
+    return 0;
+}
+
+int invui_hud_hide_temp(uint32_t blit) {
+    static int logged;
+    if (!hud_band_active()) return 0;
+    int y = (int16_t)RD16(blit + 0xAu);
+    if (g_hud.log && logged < 80) {
+        logged++;
+        LOG("[hud] temp %08X flags %08X tex %08X x %d y %d w %u h %u col %08X\n", blit, RD32(blit), RD32(blit + 4),
+            (int16_t)RD16(blit + 8), y, RD16(blit + 0x10), RD16(blit + 0x12), RD32(blit + 0x1C));
+    }
+    return y >= 5590 && y < 7200;
+}
+
+int invui_hud_hide_quad(uint32_t q) {
+    static int logged;
+    if (!hud_band_active()) return 0;
+    if (g_hud.log && logged < 80) {
+        logged++;
+        LOG("[hud] quad %08X: %08X %08X %08X %08X %08X %08X %08X %08X %08X\n", q, RD32(q), RD32(q + 4), RD32(q + 8), RD32(q + 12),
+            RD32(q + 16), RD32(q + 20), RD32(q + 24), RD32(q + 28), RD32(q + 32));
+    }
+    return 0;
+}
+
+/* MBDrawText (95B00): 1 = drop this text (a player's name on the game's HUD panel). */
+int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
+    if (!g_hud.ready || !str) return 0;
+    char s[24], nm[24];
+    read_guest_cstr(str, s, sizeof s);
+    if (!s[0]) return 0;
+    if (g_hud.log) {
+        static uint32_t seen[160]; static int n;
+        uint32_t h = (uint32_t)y * 2654435761u ^ x;
+        for (const char *q = s; *q; q++) h = (h ^ (uint8_t)*q) * 16777619u;
+        int dup = 0;
+        for (int i = 0; i < n; i++) dup |= seen[i] == h;
+        if (!dup && n < 160) { seen[n++] = h; LOG("[hud] text mode %X x %d y %d [%s] f%u menu %d\n", RD32(VA_GAME_MODE), (int)x, (int)y, s, g_frame_id, g_hud.menu); }
+    }
+    if (RD32(VA_GAME_MODE) != 0x4010u) {
+        /* Name entry: the game draws the name being typed under the frames, where the bar is now: one text per
+         * character slot (x 8 + 18 * slot; '@' = the cursor, '_' = empty), or the whole name centred (x -64).
+         * Kept per frame; draw_hud shows the lines as the names of the players that have none yet. */
+        int ty = (int)y, tx = (int)x;
+        if (ty >= 336 && ty <= 344) {
+            if (g_hud.entry_frame != g_frame_id) { g_hud.entry_frame = g_frame_id; g_hud.entry_n = 0; g_hud.entry_slot = 99; }
+            int slot = tx == -64 ? -1 : (tx - 8) / 18;
+            if (slot < 0 || slot <= g_hud.entry_slot) {            /* a new line starts */
+                if (g_hud.entry_n < 4) memset(g_hud.entry[g_hud.entry_n++], 0, 8);
+            }
+            char *e = g_hud.entry[g_hud.entry_n - 1];
+            if (slot < 0) snprintf(e, 8, "%s", s);
+            else if (slot < 7 && !s[1]) { for (int i = 0; i < slot; i++) if (!e[i]) e[i] = ' '; e[slot] = s[0]; }   /* '@' kept: draw_hud shows it as the END box */
+            g_hud.entry_slot = slot < 0 ? 99 : slot;
+        }
+        return 0;
+    }
+    for (int port = 0; port < 4; port++) {
+        uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+        if (RD32(pl + OFF_PL_JOINED) == 0 || g_hud.seen[port] + 3 < g_frame_id) continue;
+        read_guest_cstr(pl + OFF_PL_NAME, nm, sizeof nm);
+        if (!strcmp(s, nm)) {
+            if (g_hud.log) { static int once; if (!once++) LOG("[hud] name text x %d y %d \"%s\"\n", (int)x, (int)y, s); }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static float g_hud_xs = 1.0f;   /* glyph width factor for hud_text (labels and numbers are drawn condensed) */
+
+static float hud_text_w(const char *s, float size) {
+    float w = 0;
+    size *= g_hud_xs;
+    for (; *s; s++) { unsigned char ch = (unsigned char)*s; if (ch < 32 || ch > 127) ch = '?'; w += g_hud.adv[ch - 32] * size; }
+    return w;
+}
+
+/* Proportional text from the HUD font; (vx, vy) = top of the cell row, align 0 left / 1 centre / 2 right. */
+static void hud_text_raw(const char *s, float vx, float vy, float size, int align, float r, float g, float b, float a) {
+    float x = vx - (align == 1 ? hud_text_w(s, size) * 0.5f : align == 2 ? hud_text_w(s, size) : 0.0f);
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch < 32 || ch > 127) ch = '?';
+        int idx = ch - 32, col = idx % 16, row = idx / 16;
+        float px = to_px_x(x), py = to_px_y(vy), sz = to_px_s(size);
+        push_quad_px(g_hud.font, px, py, px + sz * g_hud_xs, py + sz, col / 16.0f, row / 6.0f, (col + 1) / 16.0f, (row + 1) / 6.0f,
+                     r, g, b, a, 0.f, 0.f, 0.f, 0.f);
+        x += g_hud.adv[idx] * size * g_hud_xs;
+    }
+}
+
+static void hud_text(const char *s, float vx, float vy, float size, int align, float r, float g, float b, float a) {
+    float o = size * 0.035f;
+    for (int i = 0; i < 4; i++)   /* thin dark rim, then a drop shadow, then the text */
+        hud_text_raw(s, vx + (i & 1 ? o : -o), vy + (i & 2 ? o : -o), size, align, 0.04f, 0.03f, 0.02f, a * 0.55f);
+    hud_text_raw(s, vx + 1.2f * o, vy + 2.4f * o, size, align, 0.f, 0.f, 0.f, a * 0.75f);
+    hud_text_raw(s, vx, vy, size, align, r, g, b, a);
+}
+
+static float hud_max_health(uint32_t pl) {   /* player_max_health (66EC0) */
+    double k, b; float cap;
+    uint64_t kb = RD64(0x1149A8u), bb = RD64(0x114C50u); uint32_t cb = RD32(0x114C48u);
+    memcpy(&k, &kb, 8); memcpy(&b, &bb, 8); memcpy(&cap, &cb, 4);
+    float m = (float)(((double)RD32(pl + OFF_PL_LV) - 1.0) * k + b);
+    return m > cap ? cap : m;
+}
+
+/* A slice of a bar texture, u0..u1 in art pixels (full height), tinted. */
+static void hud_slice(ID3D11ShaderResourceView *srv, float u0, float u1, float r, float g, float b, float a) {
+    if (!srv || u1 <= u0) return;
+    push_quad_px(srv, to_px_x(HUD_X0 + u0 * HUD_U2X), to_px_y(HUD_Y0), to_px_x(HUD_X0 + u1 * HUD_U2X), to_px_y(HUD_Y0 + HUD_H),
+                 u0 / HUD_REF_W, 0.f, u1 / HUD_REF_W, 1.f, r, g, b, a, 0.f, 0.f, 0.f, 0.f);
+}
+
+/* The same slice recoloured (shader mode 6): its light and shade in the colour tint, times gain. */
+static void hud_slice_tint(ID3D11ShaderResourceView *srv, float u0, float u1, const float tint[3], float gain, float grey) {
+    if (!srv || u1 <= u0) return;
+    push_quad_px(srv, to_px_x(HUD_X0 + u0 * HUD_U2X), to_px_y(HUD_Y0), to_px_x(HUD_X0 + u1 * HUD_U2X), to_px_y(HUD_Y0 + HUD_H),
+                 u0 / HUD_REF_W, 0.f, u1 / HUD_REF_W, 1.f, tint[0], tint[1], tint[2], 1.f, 6.f, gain, grey, 0.f);
+}
+
+/* The player's colour: the game tints its own panel background with it (HUD blit group 0 #1, colour ARGB at +0x1C,
+ * 0x80 = 1.0; yellow wizard 803D3D01). Normalised to its brightest channel. 0 when there is none (no panel yet). */
+static int hud_player_tint(int port, float out[3]) {
+    uint32_t b = RD32(0xBCD860u + (uint32_t)port * 24u + 4u);
+    if (!b || b >= 0x4000000u) return 0;
+    uint32_t c = RD32(b + 0x1C);
+    float r = (float)((c >> 16) & 0xFF), g = (float)((c >> 8) & 0xFF), bl = (float)(c & 0xFF);
+    float m = r > g ? (r > bl ? r : bl) : (g > bl ? g : bl);
+    if (m < 4.0f) return 0;
+    out[0] = r / m; out[1] = g / m; out[2] = bl / m;
+    return 1;
+}
+
+/* Turbo arc: the lit arc grows from the middle of the top toward both ends. Each half of the path is 100 art pixels
+ * of top, a corner (78 along the path, 48 in u) and a side (50 along the path, 13 in u); the fraction is taken along
+ * the path. Returns the lit half-width in art pixels (0..161). */
+static float hud_arc_half(float frac) {
+    static const float len[3] = { 100.f, 78.f, 50.f }, du[3] = { 100.f, 48.f, 13.f };
+    float d = (frac < 0 ? 0 : frac > 1 ? 1 : frac) * 228.0f, u = 0;
+    for (int i = 0; i < 3; i++) {
+        if (d < len[i]) return u + du[i] * d / len[i];
+        d -= len[i]; u += du[i];
+    }
+    return HUD_ARC_UW * 0.5f;
+}
+
+static float hud_panel_cx(int port) {
+    static const float kU[4] = { 2.0f, 352.0f, 902.0f, 1252.0f };
+    if (!g_hud.ready) return INVUI_COL_X0 + (float)port * INVUI_COL_STRIDE + INVUI_COL_STRIDE * 0.5f;   /* the game's own panels */
+    return HUD_X0 + (kU[port & 3] + HUD_PANEL_U * 0.5f) * HUD_U2X;
+}
+
+static void hud_dump(void) {
+    for (size_t g = 0; g < sizeof kHudBlits / sizeof kHudBlits[0]; g++)
+        for (uint32_t i = 0; i < kHudBlits[g].n; i++) {
+            uint32_t b = RD32(kHudBlits[g].base + i * 4u);
+            if (!b) continue;
+            LOG("[hud] blit g%u.%u %08X flags %08X tex %08X x %d y %d z %d w %u h %u col %08X\n", (unsigned)g, (unsigned)i, b, RD32(b),
+                RD32(b + 4), (int16_t)RD16(b + 8), (int16_t)RD16(b + 0xA), (int)RD32(b + 0xC), RD16(b + 0x10), RD16(b + 0x12),
+                RD32(b + 0x1C));
+        }
+}
+
+static void draw_hud(void) {
+    static const float kPanelU[4] = { 2.0f, 352.0f, 902.0f, 1252.0f };          /* ports 0..3, left to right */
+    static const float kEdgeU[6] = { 0.0f, 352.0f, 702.0f, 902.0f, 1252.0f, HUD_REF_W };   /* slices: P1 P2 centre P3 P4 */
+    static const int kSlicePort[5] = { 0, 1, -1, 2, 3 };
+    if (!g_hud.ready) return;
+    if (g_hud.log && g_frame_id % 900 == 600) hud_dump();
+    int shown = 0, active[4], any_dim = 0;
+    for (int port = 0; port < 4; port++) {
+        int seen = g_hud.seen[port] + 1 >= g_frame_id;            /* the game drew this player's panel now */
+        shown |= seen;
+        active[port] = seen && RD32(VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE + OFF_PL_JOINED) != 0;
+        any_dim |= !active[port];
+    }
+    if (!shown) return;                                           /* no gameplay HUD in this frame: no bar, no skull */
+    {   /* character select and name entry draw the game's panel too, with the name being typed in it: the bar would
+         * cover that, so it is for 3D scenes only (hub and levels: thousands of 3D draws; those screens: a few) */
+        extern int gpu_scene_draws;
+        if (g_hud.log && g_frame_id % 300 == 0) LOG("[hud] 3D draws %d\n", gpu_scene_draws);
+        g_hud.menu = gpu_scene_draws < 300;
+        if (g_hud.menu && !g_hud.on_menus) return;
+    }
+    /* GT_HUDTINT=0: the art's fixed colours; else a joined player's panel (stone and arc) takes the colour of the
+     * character (the game's own panel tint), the ironwork drawn bright over it. GT_HUDTINTGAIN (percent, default 180). */
+    static int tint_on = -1; static float tint_gain;
+    if (tint_on < 0) {
+        const char *e = getenv("GT_HUDTINT"); tint_on = !(e && *e == '0');
+        e = getenv("GT_HUDTINTGAIN"); tint_gain = (e ? (float)atof(e) : 180.0f) / 100.0f;
+    }
+    float ptint[4][3]; int tinted[4] = {0}, any_tint = 0;
+    for (int port = 0; port < 4; port++) any_tint |= tinted[port] = tint_on && active[port] && hud_player_tint(port, ptint[port]);
+    for (int i = 0; i < 5; i++) {
+        int port = kSlicePort[i];
+        if (port >= 0 && tinted[port]) { hud_slice_tint(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], ptint[port], tint_gain, 0.12f); continue; }
+        float dim = (port < 0 || active[port]) ? 1.0f : 0.50f;   /* empty slots are dimmed */
+        hud_slice(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], dim, dim, dim, 1.0f);
+    }
+    if (any_dim || any_tint) hud_slice(g_hud.iron, 0.0f, HUD_REF_W, 1.f, 1.f, 1.f, 1.f);   /* the frame stays bright over them */
+    int entry_i = 0, entry_ok = g_hud.entry_frame + 1 >= g_frame_id;
+    for (int port = 0; port < 4; port++) {
+        if (!active[port]) continue;
+        uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+        float cx = HUD_X0 + (kPanelU[port] + HUD_PANEL_U * 0.5f) * HUD_U2X, y0 = HUD_Y0;
+        char name[24], buf[16];
+        read_guest_cstr(pl + OFF_PL_NAME, name, sizeof name);
+        if (!name[0] && entry_ok && entry_i < g_hud.entry_n) snprintf(name, sizeof name, "%s", g_hud.entry[entry_i++]);
+        for (char *q = name + 1; *q; q++) *q = (char)tolower((unsigned char)*q);
+        uint32_t hb = RD32(pl + OFF_PL_HEALTH); float hp; memcpy(&hp, &hb, 4);
+        float mx = hud_max_health(pl);
+        float a0 = kPanelU[port] + HUD_ARC_U0;
+        (void)mx;                                                 /* the arc is the turbo meter, as in the arcade game */
+        uint32_t tb = RD32(pl + OFF_PL_TURBO_SHOWN); float turbo; memcpy(&turbo, &tb, 4);
+        float am = a0 + HUD_ARC_UW * 0.5f, ah = hud_arc_half(turbo * 0.01f);
+        if (tinted[port]) hud_slice_tint(g_hud.arc, am - ah, am + ah, ptint[port], tint_gain * 0.8f, 0.0f);
+        else hud_slice(g_hud.arc, am - ah, am + ah, 1.f, 1.f, 1.f, 1.f);
+        float ns = 34.0f * HUD_K, nmax = 86.0f * HUD_K, nw = hud_text_w(name, ns);    /* the name fits between the arc's ends */
+        if (nw > nmax) ns *= nmax / nw;
+        char *at = strchr(name, '@');
+        if (!at) hud_text(name, cx, y0 + 43.0f * HUD_K - ns * 0.52f, ns, 1, 1.00f, 0.88f, 0.66f, 1.0f);
+        else {   /* name entry: the game's '@' slot is its END box (accept the name), drawn as a small framed "END" */
+            *at = 0;
+            const char *post = at + 1;
+            float bw = ns * 0.82f, gap = ns * 0.08f, ty = y0 + 43.0f * HUD_K - ns * 0.52f;
+            float wpre = hud_text_w(name, ns), wpost = hud_text_w(post, ns), x = cx - (wpre + bw + 2 * gap + wpost) * 0.5f;
+            if (name[0]) hud_text(name, x, ty, ns, 0, 1.00f, 0.88f, 0.66f, 1.0f);
+            x += wpre + gap;
+            float by = ty + ns * 0.12f, bh = ns * 0.78f;
+            draw_round_rect(x, by, bw, bh, ns * 0.08f, 0.03f, 0.02f, 0.01f, 0.70f);
+            draw_round_border(x, by, bw, bh, ns * 0.08f, ns * 0.05f, 1.00f, 0.88f, 0.66f, 1.0f);
+            float es = ns * 0.36f;
+            g_hud_xs = 0.70f;
+            hud_text("END", x + bw * 0.5f, by + (bh - es) * 0.5f, es, 1, 1.00f, 0.96f, 0.88f, 1.0f);
+            g_hud_xs = 1.0f;
+            x += bw + gap;
+            if (*post) hud_text(post, x, ty, ns, 0, 1.00f, 0.88f, 0.66f, 1.0f);
+        }
+        static const char *kLab[3] = { "GOLD", "LEVEL", "HEALTH" };
+        static const float kColU[3] = { -106.0f, 0.0f, 106.0f };  /* column centres from the panel centre, art pixels */
+        int val[3] = { (int)RD32(pl + OFF_PL_GOLD), (int)RD32(pl + OFF_PL_LV), (int)(hp + 0.5f) };
+        for (int i = 0; i < 3; i++) {
+            float x = cx + kColU[i] * HUD_U2X;
+            g_hud_xs = 0.60f;                                     /* tall narrow lettering, as in the art's design */
+            hud_text(kLab[i], x, y0 + 58.4f * HUD_K, 17.0f * HUD_K, 1, 0.86f, 0.66f, 0.36f, 1.0f);
+            snprintf(buf, sizeof buf, i == 1 ? "%02d" : "%d", val[i] < 0 ? 0 : val[i]);
+            g_hud_xs = 0.78f;
+            hud_text(buf, x, y0 + 72.8f * HUD_K, 21.0f * HUD_K, 1, 1.00f, 0.96f, 0.88f, 1.0f);
+            g_hud_xs = 1.0f;
+        }
+    }
+}
+
+/* =========================================================================
  * Public Entry Point (called from flip_impl() in gpu_d3d11.c before Present)
  * ========================================================================= */
 void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
@@ -2532,6 +3095,13 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
         return;
     }
     if (!invui_init_d3d(dev, compile_fn)) {
+        g_frame_id++;
+        return;
+    }
+    /* The game's screen saver (black screen with flaming axes after ~10 min without input) runs its own loop inside
+     * ScreenSaver (5A100): its idle counter [13654C] is set to 0x8CA0 at 5A1BB for the whole loop and cleared at
+     * 5A267; outside it the counter stays below 0x8CA0. Nothing of ours is drawn over it (the shop panel was). */
+    if (RD32(0x13654Cu) >= 0x8CA0u) {
         g_frame_id++;
         return;
     }
@@ -2558,6 +3128,9 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
 
     uint32_t game_mode = RD32(VA_GAME_MODE);
     uint32_t paused    = RD32(VA_PAUSED);
+
+    if (!g_hud.tried) hud_init(dev);
+    draw_hud();   /* HD HUD panels, under the item wheel */
 
     for (int port = 0; port < 4; port++) {
         uint32_t pl_va = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;

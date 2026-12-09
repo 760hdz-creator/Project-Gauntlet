@@ -23,15 +23,16 @@ This project is free, and it stays free. I work on it in my free time. If you'd 
 
 A static recompilation by 8gram Labs: the original x86 game code is translated to C and compiled natively for
 64-bit Windows (Direct3D 11), Linux (Vulkan through DXVK) and Android phones (arm64, Vulkan), with HD texture packs,
-widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item wheel, an HD shop and a launcher.
+widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item wheel, an HD shop, an optional
+gore mode and a launcher.
 
 <p>
-<a href="docs/images/shop_buy_annotated.jpg"><img src="docs/images/shop_buy_annotated.jpg" width="49%" alt="The HD shop: Shop tab"></a>
-<a href="docs/images/shop_owned_annotated.jpg"><img src="docs/images/shop_owned_annotated.jpg" width="49%" alt="The HD shop: Owned tab"></a>
+<a href="docs/images/item_wheel.jpg"><img src="docs/images/item_wheel.jpg" width="49%" alt="The HD item wheel in a fight"></a>
+<a href="docs/images/shop_stats.jpg"><img src="docs/images/shop_stats.jpg" width="49%" alt="The HD shop: Stats tab"></a>
 </p>
 <p>
-<a href="docs/images/item_wheel_annotated.jpg"><img src="docs/images/item_wheel_annotated.jpg" width="49%" alt="The HD item wheel"></a>
-<a href="docs/images/item_tray_annotated.jpg"><img src="docs/images/item_tray_annotated.jpg" width="49%" alt="Items in use above the HUD box"></a>
+<a href="docs/images/gore.jpg"><img src="docs/images/gore.jpg" width="49%" alt="Gore option: blood stains on the floor"></a>
+<a href="docs/images/widescreen.jpg"><img src="docs/images/widescreen.jpg" width="49%" alt="Widescreen with HD textures"></a>
 </p>
 
 ![Launcher](docs/images/launcher.jpg)
@@ -98,8 +99,15 @@ widescreen, a locked 60 fps, MSAA, support for almost any controller, an HD item
   now, multiplayer is local (same screen).
 - **HD item wheel.** A per-player radial inventory with the game's item icons, timers, pages and an
   items-in-use bar. Pick items with the right stick, change page with L1/R1. See [Item wheel](#item-wheel-new).
-- **HD shop.** A per-player shop with Shop and Owned tabs, an icon grid and button prompts for your own
+- **HD shop.** A per-player shop with Shop, Stats and Owned tabs, an icon grid and button prompts for your own
   controller. Sell anything you carry, chest finds included, or everything at once. See [Shop](#shop-new).
+- **Gore (optional).** More blood when enemies die, and blood stains that stay on the floor where they fell.
+  Tick **Gore** in the launcher (`GT_GORE=3` under `[settings]` in `settings.ini`). Off by default.
+- **No cinematic bars.** The black letterbox bars the game draws over some moments (Sumner speaking in the Tower,
+  the crystals at the start) are removed, so they no longer float over the picture on a wide screen.
+  `GT_LETTERBOX=1` brings them back.
+- **New HUD (in progress).** A redrawn HUD bar with a stone panel in your character's colour, a turbo arc and a
+  big name, as in the screenshots. It is not in a release yet.
 - **Remappable controls.** Rebind keyboard keys and gamepad buttons in the launcher.
 - **Launcher.** Play, check for updates, change display and control settings, pick an HD pack, uninstall.
 - **Auto-update.** A new release is downloaded and the game is rebuilt from your installed data, without the disc
@@ -126,7 +134,7 @@ Left: the original textures. Right: the HD pack. The yellow box on each full vie
 
 ## Widescreen
 
-![Widescreen 16:9 with HD textures](docs/images/widescreen.jpg)
+![Widescreen 16:9 with HD textures, gore on](docs/images/widescreen.jpg)
 
 ## Install
 
@@ -268,6 +276,8 @@ up to 4 players can shop at the same time.
 
 - **Shop** tab: everything for sale, with the price and how many you own. Items you cannot afford, or have the
   most of already, show the Buy button greyed out.
+- **Stats** tab: buy +10 Strength, Speed, Armor or Magic for 1000 gold each (the game sells these too, on its
+  last shop page).
 - **Owned** tab: everything you carry, with an **xN** count and its sell price. You can sell anything, chest finds
   included: items the original game would not buy back sell for 3/4 of their shop price.
 - **Sell All** sells everything on the Owned tab at once; the button shows the total first.

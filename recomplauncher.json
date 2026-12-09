@@ -145,6 +145,15 @@
       "defaults": { "settings/GT_HITFLASH": "35" }
     },
     {
+      "id": "gore", "label": "Gore", "group": "Graphics",
+      "help": "More blood when an enemy dies, and pools of blood that stay on the floor for a while.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_GORE": "0" } },
+        { "label": "On", "set": { "settings/GT_GORE": "3" } }
+      ],
+      "defaults": { "settings/GT_GORE": "0" }
+    },
+    {
       "id": "pads", "label": "Players", "group": "Controls",
       "help": "Gamepads in the game. Up to four players on one screen.",
       "choices": [

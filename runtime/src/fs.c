@@ -8,6 +8,7 @@
 #ifndef _WIN32
 #include <unistd.h>
 #endif
+#include "hdmovie.h"
 #include "rt.h"
 
 #define STATUS_SUCCESS 0x00000000u
@@ -233,6 +234,7 @@ static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint3
     iosb(io, STATUS_SUCCESS, exists ? 1 : 2); /* FILE_OPENED / FILE_CREATED */
     LOG("[fs] open %s -> %s%s\n", gpath, host, is_dir ? " (dir)" : "");
     script_file_event(gpath);
+    if (!is_dir) hdmovie_open(gpath);
     return STATUS_SUCCESS;
 }
 

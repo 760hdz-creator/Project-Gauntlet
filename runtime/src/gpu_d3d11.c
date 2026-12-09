@@ -20,6 +20,7 @@
 #include "kelvin.h"
 #include "hdtex.h"
 #include "invui.h"
+#include "hdmovie.h"
 
 static int g_scale = 0;   /* GT_SCALE=1..8: host render-target scale over the guest resolution; 0 = from the monitor */
 static int g_msaa = 4;    /* GT_MSAA=1/2/4/8: samples per pixel on host render targets */
@@ -245,7 +246,7 @@ typedef struct {
     int hw, hh;            /* host size */
     uint32_t last_frame;
 } Surface;
-typedef struct { uint32_t addr; int w, h; ID3D11Texture2D *tex; ID3D11DepthStencilView *dsv; } ZSurface;
+typedef struct { uint32_t addr; int w, h; ID3D11Texture2D *tex; ID3D11DepthStencilView *dsv; ID3D11ShaderResourceView *srv; } ZSurface;
 static Surface rts[16]; static int n_rts;
 static ZSurface zss[8]; static int n_zss;
 
@@ -301,13 +302,23 @@ static ZSurface *get_zs(uint32_t addr, int w, int h) {
     ZSurface *z = NULL;
     for (int i = 0; i < n_zss; i++) if (zss[i].addr == addr) z = &zss[i];
     if (!z) z = n_zss < 8 ? &zss[n_zss++] : &zss[0];
-    if (z->tex) { ID3D11Texture2D_Release(z->tex); ID3D11DepthStencilView_Release(z->dsv); }
+    if (z->tex) { ID3D11Texture2D_Release(z->tex); ID3D11DepthStencilView_Release(z->dsv); if (z->srv) ID3D11ShaderResourceView_Release(z->srv); z->srv = NULL; }
     D3D11_TEXTURE2D_DESC d = {0};
     d.Width = host_w(w, h); d.Height = h * GPU_SCALE; d.MipLevels = 1; d.ArraySize = 1;
-    d.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; d.SampleDesc.Count = g_msaa; d.Usage = D3D11_USAGE_DEFAULT;
-    d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    /* typeless so the scene effects (fx_apply) can read the depth */
+    d.Format = DXGI_FORMAT_R24G8_TYPELESS; d.SampleDesc.Count = g_msaa; d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
     ID3D11Device_CreateTexture2D(dev, &d, NULL, &z->tex);
-    ID3D11Device_CreateDepthStencilView(dev, (ID3D11Resource *)z->tex, NULL, &z->dsv);
+    D3D11_DEPTH_STENCIL_VIEW_DESC dd = {0};
+    dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    dd.ViewDimension = g_msaa > 1 ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
+    ID3D11Device_CreateDepthStencilView(dev, (ID3D11Resource *)z->tex, &dd, &z->dsv);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {0};
+    sd.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+    sd.ViewDimension = g_msaa > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
+    if (g_msaa <= 1) sd.Texture2D.MipLevels = 1;
+    z->srv = NULL;
+    ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)z->tex, &sd, &z->srv);
     ID3D11DeviceContext_ClearDepthStencilView(ctx, z->dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
     z->addr = addr; z->w = w; z->h = h;
     LOG("[gpu] depth surface %08X %dx%d\n", addr, w, h);
@@ -325,6 +336,7 @@ static void surface_size(int *w, int *h) {
     if (*h <= 0 || *h > 4096) *h = 480;
 }
 
+static ID3D11RenderTargetView *fx_mat_rtv(Surface *s);
 static void bind_targets(void) {
     int w, h;
     surface_size(&w, &h);
@@ -338,9 +350,658 @@ static void bind_targets(void) {
         uint32_t zaddr = (nv2a_dma_base(KREG(K_DMA_ZETA)) + KREG(K_ZETA_OFFSET)) & 0x03FFFFFF;
         cur_zs = get_zs(zaddr, w, h);
     }
-    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &cur_rt->rtv, cur_zs ? cur_zs->dsv : NULL);
+    ID3D11RenderTargetView *rt2[2] = {cur_rt->rtv, fx_mat_rtv(cur_rt)};
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, rt2[1] ? 2 : 1, rt2, cur_zs ? cur_zs->dsv : NULL);
     D3D11_VIEWPORT vp = {0, 0, (float)cur_rt->hw, (float)cur_rt->hh, 0, 1};
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+}
+
+/* ---------------- scene effects (GT_FX=1): ambient occlusion and bloom on the 3D scene ----------------
+ * The game sends positions and one composite matrix (object -> screen pixels * w, z-buffer units * w), no normals
+ * and no lights. From that matrix the camera is recovered per frame: focal lengths and centre in guest pixels
+ * (row x = fx * Vx + bx * Vz, row y likewise, Vz = the w row) and the depth mapping (row z = A * Vz, so
+ * zbuffer = zs * (A + B / w)). With those, every pixel's view-space position comes back from the depth buffer and
+ * normals from its neighbours. The pass runs once per frame, when the first 2D draw follows the 3D draws (so
+ * menus, text and the HUD stay untouched), or at the flip.
+ * GT_FXAO / GT_FXBLOOM = strength in percent (default 100), GT_FXLOG=1 logs the camera and the draw order. */
+static const char *fx_ps_src =
+    "Texture2D tx : register(t0); Texture2D t2 : register(t2); Texture2D t3 : register(t3); Texture2D t4 : register(t4); SamplerState sm : register(s0);\n"
+    "#ifdef MS\n"
+    "Texture2DMS<float, MS> dz : register(t1);\n"
+    "float D(int2 p) { return dz.Load(p, 0); }\n"
+    "#else\n"
+    "Texture2D<float> dz : register(t1);\n"
+    "float D(int2 p) { return dz.Load(int3(p, 0)); }\n"
+    "#endif\n"
+    "cbuffer F : register(b0) { float4 cam; float4 zp; float4 sz; float4 par; float4 dir; };\n"
+    "cbuffer L : register(b1) { float4 lp[32]; float4 lc[32]; float4 ln; };\n"
+    "float Wd(int2 p) { float d = D(clamp(p, int2(0, 0), int2(sz.zw) - 1)); return d >= 0.99999 ? 1e9 : zp.y / (d - zp.x); }\n"
+    "float3 P(int2 p) { float w = Wd(p); float2 uv = (p + 0.5) / sz.zw;\n"
+    "  float sx = ((uv.x * 2 - 1) * zp.z + 1) * sz.x * 0.5, sy = uv.y * sz.y;\n"
+    "  return float3((sx - cam.z) / cam.x, (sy - cam.w) / cam.y, 1) * w; }\n"
+    "float3 N(int2 p, float3 c) {\n"
+    "  float3 l = P(p - int2(1, 0)), r = P(p + int2(1, 0)), u = P(p - int2(0, 1)), d = P(p + int2(0, 1));\n"
+    "  float3 dx = abs(l.z - c.z) < abs(r.z - c.z) ? c - l : r - c, dy = abs(u.z - c.z) < abs(d.z - c.z) ? c - u : d - c;\n"
+    "  float3 n = normalize(cross(dy, dx)); return dot(n, c) > 0 ? -n : n; }\n"
+    /* height for the bump: the material buffer averaged over 2x2 (the light pass runs at half size; single texels
+     * of an HD texture alias into stripes) */
+    "float H(int2 p, int2 e) { return (t2.Load(int3(p, 0)).r + t2.Load(int3(min(p + int2(1, 0), e), 0)).r +\n"
+    "  t2.Load(int3(min(p + int2(0, 1), e), 0)).r + t2.Load(int3(min(p + int2(1, 1), e), 0)).r) * 0.25; }\n"
+    "float4 main(float4 pos:SV_Position, float2 uv:TEXCOORD0) : SV_Target {\n"
+    "#if PASS == 0\n"                                    /* ambient occlusion (par.w = depth pixels per output pixel) */
+    "  int2 p = int2(pos.xy * par.w); float3 c = P(p); if (c.z > 1e8) return 1;\n"
+    "  float3 n = N(p, c);\n"
+    "  float R = zp.w, fpx = cam.x * sz.z / (sz.x * zp.z), rp = clamp(R * fpx / c.z, 3, 120);\n"
+    "  float a0 = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715)))) * 6.2831853, occ = 0;\n"
+    "  for (int i = 0; i < 16; i++) {\n"
+    "    float t = (i + 0.5) / 16, a = a0 + i * 2.3999632;\n"
+    "    float3 q = P(p + int2(float2(cos(a), sin(a)) * rp * t)) - c;\n"
+    "    float d2 = dot(q, q);\n"
+    "    occ += max(0, dot(n, q) * rsqrt(d2 + 1e-6) - 0.15) * saturate(1 - d2 / (R * R));\n"
+    "  }\n"
+    "  return 1 - saturate(occ / 16 * dir.w);\n"
+    "#elif PASS == 1\n"                                  /* depth-aware blur of the occlusion */
+    "  int2 p = int2(pos.xy); float w0 = Wd(int2(pos.xy * par.w)), ws = 0; float4 s = 0;\n"
+    "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
+    "    float w = Wd(int2((pos.xy + float2(x, y)) * par.w)), k = saturate(1 - abs(w - w0) / (0.03 * w0 + 0.05));\n"
+    "    s += tx.Load(int3(p + int2(x, y), 0)) * k; ws += k; }\n"
+    "  return s / max(ws, 1e-4);\n"
+    "#elif PASS == 2\n"                                  /* bright parts, quarter size */
+    "  float2 t = 1 / sz.zw; float3 c = 0;\n"
+    "  for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) c += tx.SampleLevel(sm, uv + (float2(x, y) * 2 - 1) * t, 0).rgb;\n"
+    "  c *= 0.25; float m = max(c.r, max(c.g, c.b));\n"
+    "  return float4(c * smoothstep(par.z, par.z + 0.3, m), 1);\n"
+    "#elif PASS == 3\n"                                  /* gaussian, dir = one texel step */
+    "  float3 c = 0; float ws = 0;\n"
+    "  for (int i = -7; i <= 7; i++) { float w = exp(-i * i / 24.0); c += tx.SampleLevel(sm, uv + dir.xy * i * 1.5, 0).rgb * w; ws += w; }\n"
+    "  return float4(c / ws, 1);\n"
+    "#elif PASS == 5\n"                                  /* point lights (view space: xyz + radius, colour) */
+    "  int2 p = int2(pos.xy * par.w); float3 c = P(p); if (c.z > 1e8) return 0;\n"
+    "  float3 n = N(p, c), s = 0; float jit = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));\n"
+    "  float3 nb = n, vd = -normalize(c); float gl = 0;\n"
+    "  if (dir.z == 5) return float4(t2.Load(int3(p, 0)).rg, 0, 1);\n"
+    "  if (dir.x != 0 || dir.y != 0) {\n"
+    "    int2 e = int2(sz.zw) - 1; float2 m0 = t2.Load(int3(p, 0)).rg;\n"
+    "    float3 px = P(p + int2(2, 0)) - c, py = P(p + int2(0, 2)) - c;\n"
+    "    if (m0.g > 0.5 && abs(px.z) + abs(py.z) < 0.05 * c.z) {\n"
+    "      float h0 = H(p, e), hx = H(min(p + int2(2, 0), e), e) - h0, hy = H(min(p + int2(0, 2), e), e) - h0;\n"
+    "      float3 r1 = cross(py, n), r2 = cross(n, px); float det = dot(px, r1);\n"
+    "      nb = normalize(abs(det) * n - dir.x * sign(det) * (hx * r1 + hy * r2));\n"
+    "      gl = m0.r * m0.r * dir.y;\n"
+    "    }\n"
+    "  }\n"
+    "  for (int i = 0; i < (int)ln.x; i++) {\n"
+    "    float3 d = lp[i].xyz - c; float d2 = dot(d, d), a = saturate(1 - d2 / (lp[i].w * lp[i].w));\n"
+    "    float3 ld = d * rsqrt(d2 + 1e-4); float nl = saturate(dot(nb, ld)) * 0.8 + 0.2, sh = 1;\n"
+    "    nl += pow(saturate(dot(nb, normalize(ld + vd))), 28) * gl * 2.5;\n"
+    "    if (i < (int)ln.y && a > 0.004) {\n"
+    "      float dl = sqrt(d2), len = min(dl * 0.96, 48.0); float3 rd = d / dl, o = c + n * 0.35;\n"
+    "      for (int k = 0; k < 14; k++) {\n"
+    "        float3 q = o + rd * (len * (k + jit) / 14);\n"
+    "        float2 g = float2(q.x / q.z * cam.x + cam.z, q.y / q.z * cam.y + cam.w);\n"
+    "        float2 u = float2(((g.x / (sz.x * 0.5) - 1) / zp.z + 1) * 0.5, g.y / sz.y);\n"
+    "        if (u.x < 0 || u.y < 0 || u.x > 1 || u.y > 1) break;\n"
+    "        float dz = q.z - Wd(int2(u * sz.zw));\n"
+    "        if (dz > 0.012 * q.z + 0.3 && dz < 7) { sh = 1 - ln.z; break; }\n"
+    "      }\n"
+    "    }\n"
+    "    s += lc[i].rgb * (a * a * nl * sh);\n"
+    "  }\n"
+    "  return float4(s, 1);\n"
+    "#else\n"                                            /* scene * occlusion * (1 + lights) + bloom */
+    "  int2 p = int2(pos.xy); float3 c = tx.Load(int3(p, 0)).rgb;\n"
+    "  float ao = lerp(1, t2.SampleLevel(sm, uv, 0).r, par.x);\n"
+    "  float3 b = t3.SampleLevel(sm, uv, 0).rgb;\n"
+    "  float bm = max(b.r, max(b.g, b.b)); if (bm > 1e-4) b *= 0.4 * (1 - exp(-bm / 0.4)) / bm;\n"   /* a halo, never a white-out (boss lightning) */
+    "  float3 lt = t4.SampleLevel(sm, uv, 0).rgb * dir.x; float lm = max(lt.r, max(lt.g, lt.b)); if (lm > 1.5) lt *= (1.5 + (lm - 1.5) / (1 + (lm - 1.5) * 0.6)) / lm;\n"
+    "  if (dir.z == 4 || dir.z == 5) return float4(lt, 1);\n"
+    "  if (dir.z == 1) return float4(ao, ao, ao, 1);\n"            /* GT_FXVIEW: 1 occlusion, 2 normals, 3 depth bands */
+    "  if (dir.z == 2) { float3 q = P(p); return q.z > 1e8 ? float4(0, 0, 0, 1) : float4(N(p, q) * 0.5 + 0.5, 1); }\n"
+    "  if (dir.z == 3) { float w = Wd(p); return w > 1e8 ? float4(0, 0, 0, 1) : float4(frac(w / zp.w), frac(w / (zp.w * 10)), frac(w / (zp.w * 100)), 1); }\n"
+    /* the light a pixel gets is soft-capped by its headroom: luminance goes toward 0.92, never past it, so bright
+     * ice and snow (albedo ~0.85, lit x4) keep their texture instead of turning white (yeti realm: 22% of the
+     * frame above 240 with the plain sum, 0.6% without effects) */
+    "  float3 bs = c * ao, ad = bs * lt + lt * 0.03; float lb = dot(bs, float3(0.299, 0.587, 0.114)), la = dot(ad, float3(0.299, 0.587, 0.114));\n"
+    "  float hr = max(0.92 - lb, 0); if (la > 1e-4) ad *= hr > 1e-4 ? hr * (1 - exp(-la / hr)) / la : 0;\n"
+    "  return float4(bs + ad + b * par.y, 1);\n"
+    "#endif\n"
+    "}\n";
+
+static ID3D11Buffer *make_buffer(UINT size, UINT bind);
+typedef struct { ID3D11Texture2D *tex; ID3D11RenderTargetView *rtv; ID3D11ShaderResourceView *srv; } FxTex;
+static struct {
+    int on, log, ready, failed, env, view, aw, ah;
+    float ao, bloom, rad, gain, wmin, wmax;
+    int late_n, add_n;
+    int persp, ortho, applied, best_nv, have_cam;
+    float cam[4], zA, zB;
+    Surface *rt; ZSurface *zs;
+    char order[160]; int order_n, last_kind, run;
+    ID3D11PixelShader *ps[6];
+    ID3D11Buffer *cb, *lcb;
+    float light, lmax;                 /* GT_FXLIGHT percent, GT_FXLMAX = biggest emitter in world units */
+    struct { float p[3], e, c[3], ext; } lights[96], prev[32];   /* 64 emitters of this frame + 32 fading ones */
+    int nl, nprev;
+    ID3D11ShaderResourceView *t4;
+    ID3D11SamplerState *smp;
+    int w, h;
+    FxTex ao0, ao1, col, b0, b1, lt, lt1;
+    /* material buffer: every opaque draw writes the brightness of its texture here (second render target); the
+     * light pass reads it as a height field (bump) and as gloss. GT_FXBUMP = percent (0 = off, negative = inverted) */
+    ID3D11Texture2D *mat_ms, *mat; ID3D11RenderTargetView *mat_rtv; ID3D11ShaderResourceView *mat_srv;
+    int mat_w, mat_h; float bump, spec;
+    float shadow;                      /* GT_FXSHADOW percent: screen-space ray-marched shadows of the 8 strongest lights */
+} g_fx;
+
+static ID3D11RenderTargetView *fx_mat_rtv(Surface *s) {
+    if (!g_fx.on || g_fx.bump == 0 || s->w != 640 || s->h != 480) return NULL;
+    if (g_fx.mat_w != s->hw || g_fx.mat_h != s->hh) {
+        if (g_fx.mat_rtv) { ID3D11RenderTargetView_Release(g_fx.mat_rtv); ID3D11ShaderResourceView_Release(g_fx.mat_srv); ID3D11Texture2D_Release(g_fx.mat); }
+        if (g_fx.mat_ms) { ID3D11Texture2D_Release(g_fx.mat_ms); g_fx.mat_ms = NULL; }
+        D3D11_TEXTURE2D_DESC d = {0};
+        d.Width = s->hw; d.Height = s->hh; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8_UNORM; d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_fx.mat);
+        if (g_msaa > 1) { d.SampleDesc.Count = g_msaa; d.BindFlags = D3D11_BIND_RENDER_TARGET; ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_fx.mat_ms); }
+        ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)(g_fx.mat_ms ? g_fx.mat_ms : g_fx.mat), NULL, &g_fx.mat_rtv);
+        ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)g_fx.mat, NULL, &g_fx.mat_srv);
+        g_fx.mat_w = s->hw; g_fx.mat_h = s->hh;
+    }
+    return g_fx.mat_rtv;
+}
+
+static void fx_tex(FxTex *t, int w, int h, DXGI_FORMAT f) {
+    if (t->tex) { ID3D11Texture2D_Release(t->tex); ID3D11RenderTargetView_Release(t->rtv); ID3D11ShaderResourceView_Release(t->srv); }
+    D3D11_TEXTURE2D_DESC d = {0};
+    d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = f; d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Device_CreateTexture2D(dev, &d, NULL, &t->tex);
+    ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)t->tex, NULL, &t->rtv);
+    ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)t->tex, NULL, &t->srv);
+}
+
+static int fx_init(void) {
+    if (g_fx.ready || g_fx.failed) return g_fx.ready;
+    for (int i = 0; i < 6; i++) {
+        size_t n = strlen(fx_ps_src) + 256;
+        char *src = (char *)malloc(n);
+        char ms[24] = "";
+        if (g_msaa > 1) snprintf(ms, sizeof ms, "#define MS %d\n", g_msaa);   /* sample count of the depth surface */
+        snprintf(src, n, "#define PASS %d\n%s%s", i, ms, fx_ps_src);
+        ID3DBlob *b = compile(src, "ps_4_0");
+        free(src);
+        if (!b || FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_fx.ps[i]))) {
+            LOG("[fx] shader %d failed: effects off\n", i);
+            g_fx.failed = 1;
+            return 0;
+        }
+        ID3D10Blob_Release(b);
+    }
+    g_fx.cb = make_buffer(80, D3D11_BIND_CONSTANT_BUFFER);
+    g_fx.lcb = make_buffer(1040, D3D11_BIND_CONSTANT_BUFFER);
+    D3D11_SAMPLER_DESC sd = {0};
+    sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    ID3D11Device_CreateSamplerState(dev, &sd, &g_fx.smp);
+    g_fx.ready = 1;
+    LOG("[fx] scene effects on (ao %.0f%%, bloom %.0f%%)\n", g_fx.ao * 100, g_fx.bloom * 100);
+    return 1;
+}
+
+static void fx_pass(int pass, FxTex *dst, ID3D11RenderTargetView *rtv, int w, int h, ID3D11ShaderResourceView *t0,
+                    ID3D11ShaderResourceView *t1, ID3D11ShaderResourceView *t2, ID3D11ShaderResourceView *t3, const float *c) {
+    ID3D11ShaderResourceView *none[5] = {0}, *srvs[5] = {t0, t1, t2, t3, g_fx.t4};
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        memcpy(m.pData, c, 80);
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_fx.cb, 0);
+    }
+    if (dst) rtv = dst->rtv;
+    D3D11_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_PSSetShader(ctx, g_fx.ps[pass], NULL, 0);
+    ID3D11Buffer *cbs[2] = {g_fx.cb, g_fx.lcb};
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 2, cbs);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 5, srvs);
+    ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &g_fx.smp);
+    ID3D11DeviceContext_Draw(ctx, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 5, none);
+}
+
+/* Lights. The game has none: torches, fires, crystals and spells are additive sprites over vertex-coloured
+ * geometry. Every additive 3D draw before the effects pass is taken as an emitter: position = the centre of its
+ * vertices in view space, colour = the mean colour of its texture * the vertex colour, energy = colour brightness *
+ * its size squared. Emitters closer than 9 units merge (a flame is several sprites); the 32 strongest light the
+ * scene per pixel (pass 5). Energy is smoothed against last frame's nearest light so particle flames do not strobe.
+ * In the composite the light is compressed above 1.5 (limit 3.2): an effect on the floor must not bleach it.
+ * GT_FXLIGHT = strength in percent (default 100, 0 = off). */
+static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean) {
+    if (!g_fx.on || g_fx.light <= 0 || g_fx.applied || !g_fx.have_cam || !nv) return;
+    if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return;
+    if (!(KREG(K_BLEND_EN) & 1) || KREG(K_BLEND_DFACTOR) != 1 || !(KREG(K_DEPTH_TEST_EN) & 1)) return;
+    float M[16];
+    for (int i = 0; i < 16; i++) M[i] = kf(K_COMPOSITE + i * 4);
+    if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] < 1e-12f) return;
+    float ox = kf(K_VIEWPORT_OFFSET) - g_fx.cam[2], oy = kf(K_VIEWPORT_OFFSET + 4) - g_fx.cam[3];
+    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}, col[3] = {0, 0, 0};
+    uint32_t step = nv > 48 ? nv / 48 : 1, n = 0;
+    for (uint32_t i = 0; i < nv; i += step, n++) {
+        const float *q = v[i].a[0];
+        float w = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15];
+        float P[3] = { (M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3] + ox * w) / g_fx.cam[0],
+                       (M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7] + oy * w) / g_fx.cam[1], w };
+        for (int k = 0; k < 3; k++) { if (P[k] < lo[k]) lo[k] = P[k]; if (P[k] > hi[k]) hi[k] = P[k]; col[k] += v[i].a[3][k] * v[i].a[3][3]; }
+    }
+    if (lo[2] < 1.0f) return;                              /* behind or through the camera */
+    float ext = sqrtf((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
+    if (ext < 0.2f || ext > g_fx.lmax) return;            /* big additive shapes are decals and light shafts, not lamps */
+    float c[3], lum = 0;
+    for (int k = 0; k < 3; k++) { c[k] = col[k] / n * 2 * (mean ? mean[k] : 0.3f); lum += c[k]; }
+    if (lum < 0.02f) return;
+    float e = lum * lum * ext * ext, pos[3] = { (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2 };
+    int best = -1; float bd = 81.0f;
+    for (int i = 0; i < g_fx.nl; i++) {
+        float dx = g_fx.lights[i].p[0] - pos[0], dy = g_fx.lights[i].p[1] - pos[1], dz = g_fx.lights[i].p[2] - pos[2];
+        float d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) { bd = d; best = i; }
+    }
+    if (best < 0) {
+        if (g_fx.nl == 64) return;
+        best = g_fx.nl++;
+        memset(&g_fx.lights[best], 0, sizeof g_fx.lights[best]);
+    }
+    float e0 = g_fx.lights[best].e, t = e / (e0 + e);
+    for (int k = 0; k < 3; k++) {
+        g_fx.lights[best].p[k] += (pos[k] - g_fx.lights[best].p[k]) * t;
+        g_fx.lights[best].c[k] = (g_fx.lights[best].c[k] * e0 + c[k] / lum * e) / (e0 + e);   /* hue, energy-weighted */
+    }
+    g_fx.lights[best].e = e0 + e;
+    if (ext > g_fx.lights[best].ext) g_fx.lights[best].ext = ext;
+}
+
+/* The frame's lights -> the 32 strongest, smoothed, into the constant buffer. */
+static void fx_lights_upload(void) {
+    struct { float lp[32][4], lc[32][4], ln[4]; } L;
+    memset(&L, 0, sizeof L);
+    int n = 0;
+    if (g_fx.light > 0) {
+        for (int i = 0; i < g_fx.nl - 1; i++)                 /* strongest first (64 at most) */
+            for (int j = i + 1; j < g_fx.nl; j++)
+                if (g_fx.lights[j].e > g_fx.lights[i].e) { __typeof__(g_fx.lights[0]) t = g_fx.lights[i]; g_fx.lights[i] = g_fx.lights[j]; g_fx.lights[j] = t; }
+        /* Steady in time: each light takes a quarter step from its light of the last frame (nearest within 12 units,
+         * each old light claimed once). A light with no old light fades in, an old light with no new light stays as
+         * a fading ghost, so a flame whose sprites regroup, or an effect that ends, does not pop. When most lights
+         * have no partner the camera cut to another view (positions are in view space): then nothing is smoothed. */
+        int np = g_fx.nprev, used[32] = {0}, match[96], hits = 0;
+        for (int i = 0; i < g_fx.nl; i++) {
+            float bd = 144.0f;
+            match[i] = -1;
+            for (int j = 0; j < np; j++) {
+                if (used[j]) continue;
+                float dx = g_fx.prev[j].p[0] - g_fx.lights[i].p[0], dy = g_fx.prev[j].p[1] - g_fx.lights[i].p[1], dz = g_fx.prev[j].p[2] - g_fx.lights[i].p[2];
+                float d = dx * dx + dy * dy + dz * dz;
+                if (d < bd) { bd = d; match[i] = j; }
+            }
+            if (match[i] >= 0) { used[match[i]] = 1; hits++; }
+        }
+        int small = g_fx.nl < np ? g_fx.nl : np, cut = np == 0 || (np + g_fx.nl >= 4 && hits * 2 < small) || (small == 0 && np + g_fx.nl >= 3);
+        if (!cut) {
+            int n0 = g_fx.nl;
+            for (int i = 0; i < n0; i++) {
+                int j = match[i];
+                if (j < 0) { g_fx.lights[i].e *= 0.25f; continue; }
+                g_fx.lights[i].e = g_fx.prev[j].e + (g_fx.lights[i].e - g_fx.prev[j].e) * 0.25f;
+                for (int c = 0; c < 3; c++) {
+                    g_fx.lights[i].p[c] = g_fx.prev[j].p[c] + (g_fx.lights[i].p[c] - g_fx.prev[j].p[c]) * 0.6f;
+                    g_fx.lights[i].c[c] = g_fx.prev[j].c[c] + (g_fx.lights[i].c[c] - g_fx.prev[j].c[c]) * 0.25f;
+                }
+            }
+            for (int j = 0; j < np && g_fx.nl < 96; j++)
+                if (!used[j] && g_fx.prev[j].e > 0.5f) {
+                    g_fx.lights[g_fx.nl] = g_fx.prev[j];
+                    g_fx.lights[g_fx.nl++].e *= 0.75f;
+                }
+        }
+        if (g_fx.log) {                                      /* GT_FXLOG=1: every frame whose light set changed */
+            static float last_sum; float sum = 0;
+            for (int i = 0; i < g_fx.nl; i++) sum += g_fx.lights[i].e;
+            if ((np || g_fx.nl) && (cut || hits != np || fabsf(sum - last_sum) > 0.1f * last_sum))
+                LOG("[fx] f%u lights: %d old, %d now with ghosts, %d matched%s, energy %.0f -> %.0f\n", frame_no, np, g_fx.nl, hits,
+                    cut ? ", CUT" : "", last_sum, sum);
+            last_sum = sum;
+        }
+        for (int i = 0; i < g_fx.nl - 1; i++)                 /* strongest first again, after the smoothing */
+            for (int j = i + 1; j < g_fx.nl; j++)
+                if (g_fx.lights[j].e > g_fx.lights[i].e) { __typeof__(g_fx.lights[0]) t = g_fx.lights[i]; g_fx.lights[i] = g_fx.lights[j]; g_fx.lights[j] = t; }
+        n = g_fx.nl < 32 ? g_fx.nl : 32;
+        for (int i = 0; i < n; i++) {
+            float e = g_fx.lights[i].e;
+            float r = 10.0f * powf(e, 0.25f), k = 0.35f * powf(e, 0.25f);
+            if (r < 12) r = 12; if (r > 110) r = 110;
+            if (k > 1.6f) k = 1.6f;
+            for (int c = 0; c < 3; c++) { L.lp[i][c] = g_fx.lights[i].p[c]; L.lc[i][c] = g_fx.lights[i].c[c] * 3 * k; }
+            L.lp[i][3] = r;
+        }
+        if (g_fx.log && frame_no % 300 == 149)
+            for (int i = 0; i < n; i++)
+                LOG("[fx] light %d: view %.1f %.1f %.1f radius %.1f colour %.2f %.2f %.2f energy %.1f size %.1f\n", i, L.lp[i][0], L.lp[i][1],
+                    L.lp[i][2], L.lp[i][3], L.lc[i][0], L.lc[i][1], L.lc[i][2], g_fx.lights[i].e, g_fx.lights[i].ext);
+        memcpy(g_fx.prev, g_fx.lights, sizeof g_fx.prev);
+        g_fx.nprev = n;
+    }
+    L.ln[0] = (float)n; L.ln[1] = g_fx.shadow > 0 ? 8.0f : 0.0f; L.ln[2] = g_fx.shadow > 1 ? 1.0f : g_fx.shadow;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.lcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        memcpy(m.pData, &L, sizeof L);
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_fx.lcb, 0);
+    }
+}
+
+/* Run the effects on the scene in s (depth in z). Leaves the pipeline state for the next draw to set again. */
+static void fx_apply(Surface *s, ZSurface *z) {
+    g_fx.applied = 1;
+    if (!s || !z || !z->srv || !g_fx.have_cam || !fx_init()) return;
+    if (g_fx.w != s->hw || g_fx.h != s->hh) {
+        g_fx.w = s->hw; g_fx.h = s->hh;
+        /* occlusion at 2x the guest size at most: it is blurred anyway, and the full target costs 4x the taps */
+        int div = GPU_SCALE > 2 && !getenv("GT_FXAOFULL") ? GPU_SCALE / 2 : 1;
+        g_fx.aw = s->hw / div; g_fx.ah = s->hh / div;
+        fx_tex(&g_fx.ao0, g_fx.aw, g_fx.ah, DXGI_FORMAT_R8_UNORM);
+        fx_tex(&g_fx.ao1, g_fx.aw, g_fx.ah, DXGI_FORMAT_R8_UNORM);
+        fx_tex(&g_fx.lt, g_fx.aw, g_fx.ah, DXGI_FORMAT_R11G11B10_FLOAT);
+        fx_tex(&g_fx.lt1, g_fx.aw, g_fx.ah, DXGI_FORMAT_R11G11B10_FLOAT);
+        fx_tex(&g_fx.col, s->hw, s->hh, DXGI_FORMAT_B8G8R8A8_UNORM);
+        fx_tex(&g_fx.b0, s->hw / 4, s->hh / 4, DXGI_FORMAT_B8G8R8A8_UNORM);
+        fx_tex(&g_fx.b1, s->hw / 4, s->hh / 4, DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    ID3D11ShaderResourceView *color = s->srv;
+    if (s->ms) { s->dirty = 1; surface_resolve(s); }
+    else { ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_fx.col.tex, (ID3D11Resource *)s->tex); color = g_fx.col.srv; }
+    uint32_t zfmt = (KREG(K_SURF_FORMAT) >> 4) & 0xF;
+    float zs = 1.0f / (zfmt == 1 ? 65535.0f : 16777215.0f);
+    float c[20] = { g_fx.cam[0], g_fx.cam[1], g_fx.cam[2], g_fx.cam[3],
+                    zs * g_fx.zA, zs * g_fx.zB, s->k, g_fx.rad,
+                    (float)s->w, (float)s->h, (float)s->hw, (float)s->hh,
+                    g_fx.ao, g_fx.bloom, 0.62f, (float)s->hw / g_fx.aw, 0, 0, (float)g_fx.view, g_fx.gain };
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
+    ID3D11DeviceContext_OMSetBlendState(ctx, NULL, NULL, 0xFFFFFFFF);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    fx_pass(0, &g_fx.ao0, NULL, g_fx.aw, g_fx.ah, NULL, z->srv, NULL, NULL, c);
+    fx_pass(1, &g_fx.ao1, NULL, g_fx.aw, g_fx.ah, g_fx.ao0.srv, z->srv, NULL, NULL, c);
+    int qw = s->hw / 4, qh = s->hh / 4;
+    c[10] = (float)s->hw; c[11] = (float)s->hh;
+    fx_pass(2, &g_fx.b0, NULL, qw, qh, color, NULL, NULL, NULL, c);
+    c[16] = 1.0f / qw; c[17] = 0;
+    fx_pass(3, &g_fx.b1, NULL, qw, qh, g_fx.b0.srv, NULL, NULL, NULL, c);
+    c[16] = 0; c[17] = 1.0f / qh;
+    fx_pass(3, &g_fx.b0, NULL, qw, qh, g_fx.b1.srv, NULL, NULL, NULL, c);
+    fx_lights_upload();
+    if (g_fx.mat_ms) ID3D11DeviceContext_ResolveSubresource(ctx, (ID3D11Resource *)g_fx.mat, 0, (ID3D11Resource *)g_fx.mat_ms, 0, DXGI_FORMAT_R8G8_UNORM);
+    c[16] = g_fx.mat_srv && g_fx.bump != 0 ? g_fx.bump * 0.9f : 0; c[17] = g_fx.mat_srv ? g_fx.spec : 0;
+    fx_pass(5, &g_fx.lt, NULL, g_fx.aw, g_fx.ah, NULL, z->srv, g_fx.mat_srv, NULL, c);
+    c[16] = g_fx.light; c[17] = 0;
+    fx_pass(1, &g_fx.lt1, NULL, g_fx.aw, g_fx.ah, g_fx.lt.srv, z->srv, NULL, NULL, c);
+    g_fx.t4 = g_fx.lt1.srv;
+    fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
+    g_fx.t4 = NULL;
+    s->dirty = 1;
+}
+
+/* Called for every draw (after bind_targets): tracks the camera and runs the effects before the first 2D draw
+ * that follows the 3D scene. Returns 1 when it ran (targets must be bound again). */
+
+/* ---------------- blood stains on the floor (GT_GORE, hle.c gt_gore_poll) ----------------
+ * The game sends its 3D vertices already in view space (the composite is only the projection); its world -> view
+ * camera is render camera 0 at 0xBEB5E0 (below). A stain is a flat quad on the floor at the dead enemy's feet, taken to view space with that matrix and
+ * drawn through the game's own vertex shader with the projection of the frame's biggest 3D draw, before the first 2D draw (and so
+ * before the effects pass: the stains are lit and shaded like the floor). The splat itself is drawn in code (our
+ * art): a ragged blob with a darker core and a few drops, seeded per stain. Depth-tested, no depth write,
+ * alpha-blended; full for 20 s, then it fades over 6 s. */
+#define STAIN_MAX 64
+static void *ring_map(ID3D11Buffer *b, UINT *pos, UINT cap, UINT bytes);
+static float stain_f32(uint32_t a) { uint32_t w = RD32(a); float f; memcpy(&f, &w, 4); return f; }
+static struct { float p[3], size, seed; double t0; } g_stain[STAIN_MAX];
+static int g_stain_n, g_stain_next;
+static struct { float M[16], vp[4], zs[4]; Surface *rt; ZSurface *zs_s; int persp, done, best_nv; uint32_t frame; } g_st;
+static ID3D11PixelShader *stain_ps; static ID3D11BlendState *stain_bs; static ID3D11DepthStencilState *stain_ds;
+static ID3D11RasterizerState *stain_rs; static int stain_failed;
+
+void gpu_gore_stain(float x, float y, float z, float size) {
+    int i = g_stain_n < STAIN_MAX ? g_stain_n++ : (g_stain_next++ % STAIN_MAX);
+    g_stain[i].p[0] = x; g_stain[i].p[1] = y; g_stain[i].p[2] = z; g_stain[i].size = size;
+    g_stain[i].seed = (float)((i * 7919 + (int)(x * 13.0f) + (int)(z * 7.0f)) & 1023) / 37.0f;
+    g_stain[i].t0 = sched_now_100ns() / 1e7;
+}
+
+static const char *stain_ps_src =
+    "struct VO { float4 pos:SV_Position; float4 d:COLOR0; float4 s:COLOR1; float4 t0:TEXCOORD0; float4 t1:TEXCOORD1;\n"
+    "            float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; float fog:FOG; };\n"
+    "float h(float n) { return frac(sin(n) * 43758.5453); }\n"
+    "float4 main(VO i) : SV_Target {\n"
+    "  float2 u = i.t0.xy * 2 - 1; float sd = i.t0.z, r = length(u), a = atan2(u.y, u.x);\n"
+    "  float edge = 0.52 + 0.13 * sin(a * 3 + sd) + 0.08 * sin(a * 7 + sd * 2.3) + 0.05 * sin(a * 13 + sd * 4.1);\n"
+    "  float m = smoothstep(edge, edge - 0.06, r);\n"
+    "  for (int k = 0; k < 7; k++) {\n"                                  /* drops thrown out of the pool */
+    "    float an = h(sd + k * 3.1) * 6.2832, dr = 0.55 + 0.35 * h(sd + k * 5.7), rad = 0.035 + 0.06 * h(sd + k * 9.3);\n"
+    "    m = max(m, smoothstep(rad, rad * 0.6, length(u - float2(cos(an), sin(an)) * dr))); }\n"
+    "  float core = smoothstep(edge * 0.9, 0, r);\n"
+    "  float3 c = lerp(float3(0.34, 0.015, 0.02), float3(0.16, 0.0, 0.01), core);\n"
+    "  c *= 0.85 + 0.3 * h(floor(u.x * 23) + floor(u.y * 23) * 57 + sd);\n"   /* a little grain */
+    "  return float4(c, m * i.d.a * 0.88);\n"
+    "}\n";
+
+static void gore_draw_stains(void) {
+    if (!g_stain_n || !g_st.rt || !g_st.zs_s || stain_failed) return;
+    if (!stain_ps) {
+        ID3DBlob *b = compile(stain_ps_src, "ps_5_0");
+        if (!b || FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &stain_ps))) {
+            stain_failed = 1; LOG("[gore] stain shader failed\n"); return;
+        }
+        ID3D10Blob_Release(b);
+        D3D11_BLEND_DESC bd = {0};
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA; bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO; bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        ID3D11Device_CreateBlendState(dev, &bd, &stain_bs);
+        D3D11_DEPTH_STENCIL_DESC dd = {0};
+        dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+        ID3D11Device_CreateDepthStencilState(dev, &dd, &stain_ds);
+        D3D11_RASTERIZER_DESC rd = {0};
+        rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
+        rd.DepthBias = -64; rd.SlopeScaledDepthBias = -2.0f;   /* sit on the floor without fighting it */
+        ID3D11Device_CreateRasterizerState(dev, &rd, &stain_rs);
+    }
+    /* render camera 0 (camera structs at 0xBEB5E0 + i * 0x18C, get_cam_wpos 247E0): rows right' +0x04, up +0x14,
+     * forward +0x24, eye +0x34. View space (the vertices the game sends) = (right', up, -forward) . (p - eye) (the
+     * world is left-handed): checked on a whole frame's on-screen vertices: the floor peak lands at the players' y,
+     * and the enemies' world positions land on their meshes (448 vertices within 1.5 units; 34 with x mirrored).
+     * (0xBED020.. is another camera with a far eye: wrong depth.) */
+    float R[12], T[3];
+    static const float sg[3] = { 1, 1, -1 };
+    for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) R[i * 4 + k] = sg[i] * stain_f32(0xBEB5E4u + i * 16 + k * 4); T[i] = stain_f32(0xBEB614u + i * 4); }
+    double now = sched_now_100ns() / 1e7;
+    KVertex v[STAIN_MAX * 4];
+    uint32_t idx[STAIN_MAX * 6], nv = 0, ni = 0;
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < g_stain_n; i++) {
+        double age = now - g_stain[i].t0;
+        if (age < 0 || age > 26) continue;
+        float fade = age < 0.4 ? (float)(age / 0.4) : age > 20 ? (float)(1 - (age - 20) / 6) : 1.0f;
+        float sz = g_stain[i].size * (age < 0.4 ? 0.5f + 0.5f * (float)(age / 0.4) : 1.0f);   /* spreads as it lands */
+        float rot = g_stain[i].seed, cs = cosf(rot) * sz, sn = sinf(rot) * sz;
+        static const float cu[4] = {0, 1, 1, 0}, cv[4] = {0, 0, 1, 1};
+        for (int k = 0; k < 4; k++) {
+            float lx = cu[k] * 2 - 1, lz = cv[k] * 2 - 1;
+            float w[3] = { g_stain[i].p[0] + lx * cs - lz * sn - T[0], g_stain[i].p[1] + 0.05f - T[1], g_stain[i].p[2] + lx * sn + lz * cs - T[2] };
+            KVertex *q = &v[nv + k];
+            for (int r = 0; r < 3; r++) q->a[0][r] = R[r * 4] * w[0] + R[r * 4 + 1] * w[1] + R[r * 4 + 2] * w[2];
+            q->a[0][3] = 1;
+            q->a[3][0] = q->a[3][1] = q->a[3][2] = 1; q->a[3][3] = fade;
+            q->a[9][0] = cu[k]; q->a[9][1] = cv[k]; q->a[9][2] = g_stain[i].seed; q->a[9][3] = 1;
+        }
+        uint32_t b = nv;
+        idx[ni++] = b; idx[ni++] = b + 1; idx[ni++] = b + 2; idx[ni++] = b; idx[ni++] = b + 2; idx[ni++] = b + 3;
+        nv += 4;
+    }
+    if (!ni) return;
+    VSConst vc; memset(&vc, 0, sizeof vc);
+    memcpy(vc.M, g_st.M, sizeof vc.M); memcpy(vc.vp, g_st.vp, sizeof vc.vp); memcpy(vc.zs, g_st.zs, sizeof vc.zs);
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)vs_cb, 0, NULL, &vc, 0, 0);
+    UINT vbytes = nv * sizeof(KVertex), ibytes = ni * 4;
+    void *vp = ring_map(vbuf, &vbuf_pos, VBUF_SIZE, vbytes);
+    if (!vp) return;
+    memcpy(vp, v, vbytes);
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vbuf, 0);
+    UINT voff = vbuf_pos; vbuf_pos += (vbytes + 255) & ~255u;
+    void *ip = ring_map(ibuf, &ibuf_pos, IBUF_SIZE, ibytes);
+    if (!ip) return;
+    memcpy(ip, idx, ibytes);
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)ibuf, 0);
+    UINT ioff = ibuf_pos; ibuf_pos += (ibytes + 15) & ~15u;
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &g_st.rt->rtv, g_st.zs_s->dsv);
+    D3D11_VIEWPORT vpt = {0, 0, (float)g_st.rt->hw, (float)g_st.rt->hh, 0, 1};
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vpt);
+    float bf[4] = {0};
+    ID3D11DeviceContext_OMSetBlendState(ctx, stain_bs, bf, 0xFFFFFFFF);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, stain_ds, 0);
+    ID3D11DeviceContext_RSSetState(ctx, stain_rs);
+    UINT stride = sizeof(KVertex);
+    ID3D11DeviceContext_IASetInputLayout(ctx, layout);
+    ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 1, &vbuf, &stride, &voff);
+    ID3D11DeviceContext_IASetIndexBuffer(ctx, ibuf, DXGI_FORMAT_R32_UINT, ioff);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(ctx, vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
+    ID3D11DeviceContext_PSSetShader(ctx, stain_ps, NULL, 0);
+    ID3D11DeviceContext_DrawIndexed(ctx, ni, 0, 0);
+    g_st.rt->dirty = 1;
+    static int logged;
+    if (getenv("GT_GORELOG") && logged++ < 3)
+        LOG("[gore] f%u %u stains drawn, first view %.1f %.1f %.1f\n", frame_no, ni / 6, v[0].a[0][0], v[0].a[0][1], v[0].a[0][2]);
+}
+
+/* per draw (before the effects pass hook): keep the projection of the frame's biggest depth-writing 3D draw; at the first 2D draw after the 3D
+ * scene, draw the stains. Returns 1 when the render targets were changed (the caller binds its own again). */
+static int gore_on_draw(uint32_t nv) {
+    if (!g_stain_n) return 0;
+    if (g_st.frame != frame_no) { g_st.frame = frame_no; g_st.persp = 0; g_st.done = 0; g_st.best_nv = 0; }
+    if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return 0;
+    float M[16];
+    for (int i = 0; i < 16; i++) M[i] = kf(K_COMPOSITE + i * 4);
+    if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] > 1e-12f) {
+        if (cur_zs) g_st.persp++;
+        /* the projection of the biggest depth-writing draw (world geometry): effects drawn late can use their own */
+        if (cur_zs && (KREG(K_DEPTH_TEST_EN) & 1) && (KREG(K_DEPTH_MASK) & 1) && (int)nv > g_st.best_nv) {
+            g_st.best_nv = (int)nv;
+            memcpy(g_st.M, M, sizeof M);
+            g_st.vp[0] = kf(K_VIEWPORT_OFFSET); g_st.vp[1] = kf(K_VIEWPORT_OFFSET + 4);
+            g_st.vp[2] = 2.0f / cur_rt->w; g_st.vp[3] = 2.0f / cur_rt->h;
+            uint32_t zfmt = (KREG(K_SURF_FORMAT) >> 4) & 0xF;
+            g_st.zs[0] = 1.0f / (zfmt == 1 ? 65535.0f : 16777215.0f); g_st.zs[1] = 1.0f / cur_rt->k; g_st.zs[2] = g_st.zs[3] = 0;
+            g_st.rt = cur_rt; g_st.zs_s = cur_zs;
+        }
+        return 0;
+    }
+    if (g_st.done || g_st.persp < 8 || !g_st.best_nv || cur_rt != g_st.rt) return 0;
+    g_st.done = 1;
+    gore_draw_stains();
+    return 1;
+}
+
+static int fx_on_draw(const KVertex *v, uint32_t nv) {
+    if (!g_fx.env) {
+        g_fx.env = 1;
+        const char *e = getenv("GT_FX");
+        g_fx.on = e && *e == '1';
+        g_fx.log = getenv("GT_FXLOG") != NULL;
+        g_fx.ao = getenv("GT_FXAO") ? (float)atof(getenv("GT_FXAO")) / 100 : 1.0f;
+        g_fx.bloom = getenv("GT_FXBLOOM") ? (float)atof(getenv("GT_FXBLOOM")) / 100 : 1.0f;
+        g_fx.rad = getenv("GT_FXRAD") ? (float)atof(getenv("GT_FXRAD")) : 7.0f;      /* occlusion radius, world units */
+        g_fx.gain = getenv("GT_FXGAIN") ? (float)atof(getenv("GT_FXGAIN")) : 4.0f;   /* occlusion contrast */
+        g_fx.view = getenv("GT_FXVIEW") ? atoi(getenv("GT_FXVIEW")) : 0;
+        g_fx.light = getenv("GT_FXLIGHT") ? (float)atof(getenv("GT_FXLIGHT")) / 100 : 1.0f;
+        g_fx.shadow = getenv("GT_FXSHADOW") ? (float)atof(getenv("GT_FXSHADOW")) / 100 : 0.85f;
+        g_fx.bump = getenv("GT_FXBUMP") ? (float)atof(getenv("GT_FXBUMP")) / 100 : 1.0f;
+        g_fx.spec = getenv("GT_FXSPEC") ? (float)atof(getenv("GT_FXSPEC")) / 100 : 1.0f;   /* highlights */
+        g_fx.lmax = getenv("GT_FXLMAX") ? (float)atof(getenv("GT_FXLMAX")) : 16.0f;
+    }
+    if (!g_fx.on || !cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return 0;
+    float M[16];
+    for (int i = 0; i < 16; i++) M[i] = kf(K_COMPOSITE + i * 4);
+    float s2 = M[12] * M[12] + M[13] * M[13] + M[14] * M[14];
+    int persp = s2 > 1e-12f;
+    if (g_fx.log) {
+        if (persp != g_fx.last_kind || !g_fx.run) {
+            if (g_fx.run && g_fx.order_n < (int)sizeof g_fx.order - 12)
+                g_fx.order_n += snprintf(g_fx.order + g_fx.order_n, 12, "%c%d ", g_fx.last_kind ? 'P' : 'O', g_fx.run);
+            g_fx.last_kind = persp; g_fx.run = 0;
+        }
+        g_fx.run++;
+    }
+    if (persp) {
+        g_fx.persp++;
+        g_fx.rt = cur_rt; g_fx.zs = cur_zs;
+        if ((int)nv > g_fx.best_nv && cur_zs) {   /* camera from the biggest draw so far (world geometry) */
+            float bx = (M[0] * M[12] + M[1] * M[13] + M[2] * M[14]) / s2, by = (M[4] * M[12] + M[5] * M[13] + M[6] * M[14]) / s2;
+            float ax[3] = { M[0] - bx * M[12], M[1] - bx * M[13], M[2] - bx * M[14] };
+            float ay[3] = { M[4] - by * M[12], M[5] - by * M[13], M[6] - by * M[14] };
+            float fx = sqrtf((ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]) / s2), fy = sqrtf((ay[0] * ay[0] + ay[1] * ay[1] + ay[2] * ay[2]) / s2);
+            float A = (M[8] * M[12] + M[9] * M[13] + M[10] * M[14]) / s2, B = M[11] - A * M[15];
+            if (fx > 1 && fy > 1 && fabsf(B) > 1e-6f) {
+                g_fx.best_nv = (int)nv;
+                g_fx.cam[0] = fx; g_fx.cam[1] = fy;
+                g_fx.cam[2] = bx + kf(K_VIEWPORT_OFFSET); g_fx.cam[3] = by + kf(K_VIEWPORT_OFFSET + 4);
+                g_fx.zA = A; g_fx.zB = B; g_fx.have_cam = 1;
+            }
+        }
+        if (g_fx.log && frame_no % 300 == 149 && g_fx.have_cam) {
+            /* view-space centre of the draw (first, middle and last vertex) */
+            float c[3] = {0, 0, 0}; uint32_t pick[3] = {0, nv / 2, nv - 1};
+            for (int i = 0; i < 3; i++) {
+                const float *q = v[pick[i]].a[0];
+                float w = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15];
+                float sx = M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3], sy = M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7];
+                c[0] += (sx + (kf(K_VIEWPORT_OFFSET) - g_fx.cam[2]) * w) / g_fx.cam[0] / 3;
+                c[1] += (sy + (kf(K_VIEWPORT_OFFSET + 4) - g_fx.cam[3]) * w) / g_fx.cam[1] / 3; c[2] += w / 3;
+                if (w > 0) { if (w < g_fx.wmin || g_fx.wmin == 0) g_fx.wmin = w; if (w > g_fx.wmax) g_fx.wmax = w; }
+            }
+            int add = (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1;
+            if ((g_fx.applied && g_fx.late_n++ < 24) || (add && !g_fx.applied && g_fx.add_n++ < 80))
+                LOG("[fx] %s nv %u tex0 %08X fmt %08X %dx%d blend %X %X/%X ztest %X zmask %X view %.2f %.2f %.2f diffuse %.2f %.2f %.2f %.2f\n",
+                    g_fx.applied ? "late" : "add", nv, KREG(K_TEX_OFFSET(0)), KREG(K_TEX_FORMAT(0)),
+                    1 << ((KREG(K_TEX_FORMAT(0)) >> 20) & 0xF), 1 << ((KREG(K_TEX_FORMAT(0)) >> 24) & 0xF), KREG(K_BLEND_EN) & 1,
+                    KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), KREG(K_DEPTH_TEST_EN) & 1, KREG(K_DEPTH_MASK) & 1, c[0], c[1], c[2],
+                    v[0].a[3][0], v[0].a[3][1], v[0].a[3][2], v[0].a[3][3]);
+        }
+        return 0;
+    }
+    g_fx.ortho++;
+    if (g_fx.applied || g_fx.persp < 8 || cur_rt != g_fx.rt) return 0;
+    fx_apply(g_fx.rt, g_fx.zs);
+    return 1;
+}
+
+static void fx_on_flip(Surface *s) {
+    if (!g_fx.on) return;
+    if (!g_fx.applied && g_fx.persp >= 8 && s == g_fx.rt) fx_apply(g_fx.rt, g_fx.zs);
+    if (g_fx.log && frame_no % 300 == 150) {
+        LOG("[fx] f%u: %d 3D draws, %d 2D draws, order %s%c%d; camera f %.1f %.1f centre %.1f %.1f zA %.4g zB %.4g\n", frame_no,
+            g_fx.persp, g_fx.ortho, g_fx.order, g_fx.last_kind ? 'P' : 'O', g_fx.run, g_fx.cam[0], g_fx.cam[1], g_fx.cam[2],
+            g_fx.cam[3], g_fx.zA, g_fx.zB);
+        LOG("[fx] f%u: w of the sampled vertices %.2f to %.2f\n", frame_no, g_fx.wmin, g_fx.wmax);
+    }
+    g_fx.late_n = g_fx.add_n = 0; g_fx.wmin = g_fx.wmax = 0; g_fx.nl = 0;
+    g_fx.persp = g_fx.ortho = g_fx.applied = g_fx.best_nv = g_fx.have_cam = 0;
+    g_fx.order_n = 0; g_fx.order[0] = 0; g_fx.run = 0;
+    g_fx.rt = NULL; g_fx.zs = NULL;
 }
 
 /* ---------------- init ---------------- */
@@ -508,6 +1169,7 @@ typedef struct {
     int w, h;
     int hd;   /* HD replacement entry still loading (hdtex.c), or -1 */
     uint32_t made_frame;   /* frame the entry was created (GT_HDLAT: HD swap-in latency) */
+    float mean[3]; int has_mean;   /* mean colour * alpha (palettized textures): the colour of the light it emits */
     ID3D11Texture2D *tex; ID3D11ShaderResourceView *srv;
 } TexEntry;
 
@@ -718,7 +1380,9 @@ static uint32_t tex_bytes(TexFmt f, int w, int h, int levels, uint32_t pitch) {
 }
 
 /* Resolve stage i to an SRV. *rect gets 1 for linear (unnormalized-coordinate) textures, tw/th the size. */
+static TexEntry *tex_last[4];   /* cache entry of the last get_texture(i), NULL for render targets and failures */
 static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th) {
+    tex_last[i] = NULL;
     uint32_t fmtw = KREG(K_TEX_FORMAT(i));
     uint32_t dma = KREG((fmtw & 3) == 2 ? K_DMA_B : K_DMA_A);
     uint32_t addr = (nv2a_dma_base(dma) + KREG(K_TEX_OFFSET(i))) & 0x03FFFFFF;
@@ -768,6 +1432,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
     if (mm->frame == frame_no && mm->addr == addr && mm->fmt == fmtw && mm->pal_addr == pal_addr && mm->pitch == pitch &&
         mm->e && mm->e->srv && mm->e->addr == addr && mm->e->fmt == fmtw) {
         st_memo++;
+        tex_last[i] = mm->e;
         return tex_srv(mm->e);
     }
     uint32_t nbytes = tex_bytes(f, w, h, levels, pitch);
@@ -781,6 +1446,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
             e->pal_addr == pal_addr && e->pal_len == pal_len) {
             e->last_frame = frame_no;
             mm->frame = frame_no; mm->addr = addr; mm->fmt = fmtw; mm->pal_addr = pal_addr; mm->pitch = pitch; mm->e = e;
+            tex_last[i] = e;
             return tex_srv(e);
         }
     }
@@ -802,6 +1468,26 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
     }
     v->addr = addr; v->fmt = fmtw; v->pitch = pitch; v->w = w; v->h = h; v->pal_addr = pal_addr; v->pal_len = pal_len;
     v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->made_frame = frame_no;
+    v->has_mean = 0;
+    if (f.kind == TF_I8 && pal_len && addr + (uint32_t)w * h <= RAM_SIZE) {   /* texel order does not matter for a mean */
+        uint32_t hist[256] = {0};
+        for (uint32_t k = 0; k < (uint32_t)w * h; k++) hist[g_mem[addr + k]]++;
+        double sum[3] = {0, 0, 0};
+        for (int k = 0; k < 256; k++) {
+            double a = (palette[k] >> 24) / 255.0 * hist[k];
+            sum[0] += (palette[k] & 0xFF) * a; sum[1] += ((palette[k] >> 8) & 0xFF) * a; sum[2] += ((palette[k] >> 16) & 0xFF) * a;
+        }
+        for (int k = 0; k < 3; k++) v->mean[k] = (float)(sum[k] / (255.0 * w * h));
+        v->has_mean = 1;
+    } else if (color == 0x06 && addr + (uint32_t)w * h * 4 <= RAM_SIZE) {      /* swizzled A8R8G8B8 */
+        double sum[3] = {0, 0, 0};
+        for (uint32_t k = 0; k < (uint32_t)w * h; k++) {
+            uint32_t c = RD32(addr + k * 4); double a = (c >> 24) / 255.0;
+            sum[0] += ((c >> 16) & 0xFF) * a; sum[1] += ((c >> 8) & 0xFF) * a; sum[2] += (c & 0xFF) * a;
+        }
+        for (int k = 0; k < 3; k++) v->mean[k] = (float)(sum[k] / (255.0 * w * h));
+        v->has_mean = 1;
+    }
     if (f.kind == TF_I8 && f.swizzled && pal_len && hdtex_enabled() && (addr & 0x03FFFFFF) + (uint32_t)w * h <= RAM_SIZE &&
         pal_addr + pal_len * 4 <= RAM_SIZE) {
         uint8_t *lin = malloc((size_t)w * h);
@@ -834,6 +1520,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         }
     }
     v->srv = create_texture(v, f, levels, palette);
+    tex_last[i] = v;
     mm->frame = frame_no; mm->addr = addr; mm->fmt = fmtw; mm->pal_addr = pal_addr; mm->pitch = pitch; mm->e = v;
     return tex_srv(v);
 }
@@ -944,7 +1631,8 @@ static char *gen_ps(const PsKey *k) {
            "cbuffer P:register(b0) { float4 C0[8]; float4 C1[8]; float4 fogc; float4 at; float4 tsz[4]; };\n"
            "struct PI { float4 pos:SV_Position; float4 d:COLOR0; float4 s:COLOR1; float4 t0:TEXCOORD0; float4 t1:TEXCOORD1;\n"
            "            float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; float fog:FOG; };\n"
-           "float4 main(PI i) : SV_Target {\n"
+           "struct PO { float4 c:SV_Target0; float4 m:SV_Target1; };\n"
+           "PO main(PI i) {\n"
            "  float4 zero = 0, fg = float4(fogc.rgb, i.fog), v0 = i.d, v1 = i.s;\n"
            "  float4 c0 = C0[0], c1 = C1[0];\n");
     for (int t = 0; t < 4; t++) {
@@ -1008,7 +1696,8 @@ static char *gen_ps(const PsKey *k) {
            "    if (!p) discard;\n"
            "  }\n"
            "  o.a *= at.w;\n"
-           "  return o;\n}\n");
+           "  PO po; po.c = o; po.m = float4(dot(t0.rgb, float3(0.299, 0.587, 0.114)), 1, 0, o.a);\n"
+           "  return po;\n}\n");
     return s.p;
 }
 
@@ -1102,6 +1791,11 @@ static void apply_states(void) {
         uint32_t m = bk[4];
         /* B8G8R8A8 target: write mask bits are R=1 G=2 B=4 A=8 */
         r->RenderTargetWriteMask = ((m >> 16) & 1 ? 1 : 0) | ((m >> 8) & 1 ? 2 : 0) | (m & 1 ? 4 : 0) | ((m >> 24) & 1 ? 8 : 0);
+        /* target 1 = material buffer (scene effects): blended like the colour (the game keeps blending on for the
+         * world, PS2 style), but additive draws (glows, flames) and masked-colour draws leave it alone */
+        d.IndependentBlendEnable = TRUE;
+        d.RenderTarget[1] = *r;
+        d.RenderTarget[1].RenderTargetWriteMask = (bk[0] && bk[2] == 1) || (r->RenderTargetWriteMask & 7) != 7 ? 0 : D3D11_COLOR_WRITE_ENABLE_ALL;
         ID3D11Device_CreateBlendState(dev, &d, &bs);
         add_state(blend_states, &n_blend, 256, bk, bs);
     }
@@ -1167,11 +1861,35 @@ static void *ring_map(ID3D11Buffer *b, UINT *pos, UINT cap, UINT bytes) {
     return (uint8_t *)m.pData + *pos;
 }
 
+int gpu_scene_draws;   /* 3D draws of the frame being shown: menus and the character select have few, a level thousands */
+static int scene_cnt;
 static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
     st_draws++; st_verts += nv;
     static int nodraw = -1;
     if (nodraw < 0) { const char *e = getenv("GT_NODRAW"); nodraw = e && *e && *e != '0'; }
     if (nodraw || !ready() || !ni) return;
+    {   /* Cinematic letterbox: the game frames some moments (Sumner speaking in the Tower, the crystals at the start)
+         * with full-width black bars, an 8x8 black texture blitted over the top / bottom of the 4:3 screen; nothing
+         * is drawn in them. On a wide screen they are boxes floating over the picture: dropped. Matched: a 2D (ortho)
+         * textured quad, all four vertices black (<= 0.02), spanning the full width and touching exactly one of the top or
+         * bottom edges (a full-screen black fade touches both and stays), and only after a 3D scene (300+ 3D draws
+         * so far this frame): 2D screens such as name entry keep their black boxes. GT_LETTERBOX=1 keeps them all. */
+        static int keep = -1;
+        if (keep < 0) { const char *e = getenv("GT_LETTERBOX"); keep = e && atoi(e) ? 1 : 0; }
+        if (!keep && scene_cnt >= 300 && nv == 4 && kf(K_COMPOSITE + 56) == 0.0f && kf(K_COMPOSITE + 48) == 0.0f && kf(K_COMPOSITE + 52) == 0.0f) {
+            float x0 = 9, x1 = -9, y0 = 9, y1 = -9; int black = 1;
+            for (int k = 0; k < 4; k++) {
+                float x = v[k].a[0][0], y = v[k].a[0][1];
+                x0 = x < x0 ? x : x0; x1 = x > x1 ? x : x1; y0 = y < y0 ? y : y0; y1 = y > y1 ? y : y1;
+                if (v[k].a[3][0] > 0.02f || v[k].a[3][1] > 0.02f || v[k].a[3][2] > 0.02f) black = 0;   /* the game sends 1/255 */
+            }
+            if (black && x0 <= -0.99f && x1 >= 0.99f && ((y1 >= 0.99f) != (y0 <= -0.99f)) && y1 - y0 < 0.5f) {
+                static int logged;
+                if (!logged++) LOG("[gpu] letterbox bar dropped (y %.3f..%.3f); GT_LETTERBOX=1 keeps them\n", y0, y1);
+                return;
+            }
+        }
+    }
     {   /* GT_SKIPCOMB2=1 (debug): skip draws with 2+ combiner stages whose stage-1 palette is at GT_SKIPPAL (hex) */
         static int sk = -1; static uint32_t skpal;
         if (sk < 0) { const char *e = getenv("GT_SKIPPAL"); sk = e != NULL; skpal = e ? (uint32_t)strtoul(e, NULL, 16) : 0; }
@@ -1197,6 +1915,12 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     }
     if ((size_t)nv * sizeof(KVertex) > VBUF_SIZE || (size_t)ni * 4 > IBUF_SIZE) return;
     bind_targets();
+    {   /* perspective draws of this frame (the w row of the composite matrix is not constant) */
+        float a = kf(K_COMPOSITE + 48), b = kf(K_COMPOSITE + 52), c = kf(K_COMPOSITE + 56);
+        if (a * a + b * b + c * c > 1e-12f) scene_cnt++;
+    }
+    if (gore_on_draw(nv)) bind_targets();
+    if (fx_on_draw(v, nv)) bind_targets();
     {   /* GT_DRAWSTACK=texaddr: for draws with that stage-0 texture, log (every 2 s) the guest stack's likely return
          * addresses (.text values from the current guest thread's esp upward; X86Context is GThread's first member) */
         static uint32_t ds = 1;
@@ -1235,6 +1959,15 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
                 LOG("[draw] f%u   st%d f0 %08X f1 %08X cicw %08X cocw %08X aicw %08X aocw %08X\n", frame_no, st,
                     KREG(K_COMB_FACTOR0 + st * 4), KREG(K_COMB_FACTOR1 + st * 4), KREG(K_COMB_COLOR_ICW + st * 4),
                     KREG(K_COMB_COLOR_OCW + st * 4), KREG(K_COMB_ALPHA_ICW + st * 4), KREG(K_COMB_ALPHA_OCW + st * 4));
+            {   float M[16], c[4]; for (int i = 0; i < 16; i++) M[i] = kf(K_COMPOSITE + i * 4);
+                for (int r = 0; r < 4; r++) c[r] = M[r*4] * v[0].a[0][0] + M[r*4+1] * v[0].a[0][1] + M[r*4+2] * v[0].a[0][2] + M[r*4+3] * v[0].a[0][3];
+                LOG("[draw] f%u   M %.3g %.3g %.3g %.3g / %.3g %.3g %.3g %.3g / %.3g %.3g %.3g %.3g / %.3g %.3g %.3g %.3g vp %.1f %.1f -> v0 px %.1f %.1f z %.4g w %.4g\n",
+                    frame_no, M[0], M[1], M[2], M[3], M[4], M[5], M[6], M[7], M[8], M[9], M[10], M[11], M[12], M[13], M[14], M[15],
+                    kf(K_VIEWPORT_OFFSET), kf(K_VIEWPORT_OFFSET + 4), c[3] ? c[0] / c[3] : 0, c[3] ? c[1] / c[3] : 0, c[2], c[3]); }
+            if (nv <= 4) for (uint32_t k = 0; k < nv; k++)
+                LOG("[draw] f%u   vtx%u %.4f %.4f %.6f %.3f uv %.3f %.3f d %.2f %.2f %.2f %.2f\n", frame_no, k, v[k].a[0][0], v[k].a[0][1], v[k].a[0][2], v[k].a[0][3],
+                    v[k].a[9][0], v[k].a[9][1], v[k].a[3][0], v[k].a[3][1], v[k].a[3][2], v[k].a[3][3]);
+            if (ni <= 6) LOG("[draw] f%u   idx %u %u %u %u %u %u\n", frame_no, idx ? idx[0] : 0, idx ? idx[1] : 0, idx ? idx[2] : 0, idx && ni > 3 ? idx[3] : 0, idx && ni > 4 ? idx[4] : 0, idx && ni > 5 ? idx[5] : 0);
             LOG("[draw] f%u   fcw0 %08X fcw1 %08X tex1 %08X fmt1 %08X spec %.2f %.2f %.2f %.2f\n", frame_no, KREG(K_COMB_SPECFOG_CW0),
                 KREG(K_COMB_SPECFOG_CW1), KREG(K_TEX_OFFSET(1)), KREG(K_TEX_FORMAT(1)), v[0].a[4][0], v[0].a[4][1],
                 v[0].a[4][2], v[0].a[4][3]);
@@ -1295,6 +2028,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         key.stage[t] = rect ? 2 : 1;
         pc.tsz[t][0] = 1.0f / tw; pc.tsz[t][1] = 1.0f / th;
     }
+    fx_light_draw(v, nv, srvs[0] && tex_last[0] && tex_last[0]->has_mean ? tex_last[0]->mean : NULL);
     for (int i = 0; i < 8; i++) { argb_to_f4(KREG(K_COMB_FACTOR0 + i * 4), pc.C0[i]); argb_to_f4(KREG(K_COMB_FACTOR1 + i * 4), pc.C1[i]); }
     argb_to_f4(KREG(K_FOG_COLOR), pc.fogc);
     /* fog color is stored as ABGR (R in the low byte) */
@@ -1640,6 +2374,9 @@ static void flip_impl(uint32_t addr) {
         hdtex_trim(dev);
     }
     Surface *s = find_rt(addr);
+    gpu_scene_draws = scene_cnt; scene_cnt = 0;
+    if (g_stain_n && !g_st.done && g_st.frame == frame_no && g_st.persp >= 8 && g_st.best_nv && s == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
+    fx_on_flip(s);
     if (s) surface_resolve(s);
     static int shot_every = -1;
     if (shot_every < 0) { const char *e = getenv("GT_SHOT"); shot_every = e ? atoi(e) : 0; }
@@ -1700,24 +2437,51 @@ static uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); 
 static void vblank_impl(void) {
     NvOverlay o;
     if (!nv2a_overlay(&o)) return;
-    if (GetTickCount() - last_flip_tick < 250) return;      /* 3D frames own the screen */
+    if (GetTickCount() - last_flip_tick < 250) {             /* 3D frames own the screen */
+        /* A movie frame queued while 3D frames were shown is used up: without this the last frame of a skipped
+         * movie came back at the next pause in flips (the load after the character select), and its buffer,
+         * freed by then, is zero YUV = a green screen. */
+        static int keep = -1;                                /* GT_OVLKEEP=1: the old behaviour, for comparison */
+        if (keep < 0) keep = getenv("GT_OVLKEEP") != NULL;
+        if (!keep && o.frames != ov_last_frames) {
+            static int logged;
+            if (logged++ < 4) LOG("[ovl] frame %u queued under 3D frames: dropped\n", o.frames);
+            ov_last_frames = o.frames;
+        }
+        return;
+    }
     if (o.frames == ov_last_frames) return;
     ov_last_frames = o.frames;
+    {   /* GT_OVLLOG=1: a movie frame shown after a pause of a second or more (start of a movie, or a stale one) */
+        static int on = -1; static DWORD last;
+        DWORD now = GetTickCount();
+        if (on < 0) on = getenv("GT_OVLLOG") != NULL;
+        if (on && now - last > 1000 && (uint64_t)o.addr + 8 <= RAM_SIZE)
+            LOG("[ovl] frame %u shown %u ms after the last flip, first bytes %02X %02X %02X %02X\n", o.frames,
+                (unsigned)(now - last_flip_tick), g_mem[o.addr], g_mem[o.addr + 1], g_mem[o.addr + 2], g_mem[o.addr + 3]);
+        last = now;
+    }
     if (!ready()) return;
     if (o.w > 2048 || o.h > 2048 || (uint64_t)o.addr + (uint64_t)o.pitch * o.h > RAM_SIZE) return;
-    if (!ov_tex || ov_w != o.w || ov_h != o.h) {
+    /* HD movie (hdmovie.c): picture N of the upscaled file in place of the game's picture N */
+    uint32_t hd_w = 0, hd_h = 0, hd_i = 0;
+    const uint8_t *hd = hdmovie_frame(o.frames, &hd_w, &hd_h, &hd_i);
+    uint32_t tw = hd ? hd_w : o.w, th = hd ? hd_h : o.h;
+    if (hd) hdmovie_check(hd_i, g_mem + o.addr, o.w, o.h, o.pitch);
+    if (!ov_tex || ov_w != tw || ov_h != th) {
         if (ov_tex) { ID3D11ShaderResourceView_Release(ov_srv); ID3D11Texture2D_Release(ov_tex); }
         D3D11_TEXTURE2D_DESC d = {0};
-        d.Width = o.w; d.Height = o.h; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.Width = tw; d.Height = th; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         ID3D11Device_CreateTexture2D(dev, &d, NULL, &ov_tex);
         ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)ov_tex, NULL, &ov_srv);
-        ov_w = o.w; ov_h = o.h;
+        ov_w = tw; ov_h = th;
     }
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)ov_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
-    for (uint32_t y = 0; y < o.h; y++) {
+    for (uint32_t y = 0; hd && y < th; y++) memcpy((uint8_t *)m.pData + y * m.RowPitch, hd + (size_t)y * tw * 4, tw * 4);
+    for (uint32_t y = 0; !hd && y < o.h; y++) {
         const uint8_t *src = g_mem + o.addr + y * o.pitch;     /* YUY2: Y0 U Y1 V */
         uint8_t *dst = (uint8_t *)m.pData + y * m.RowPitch;
         for (uint32_t x = 0; x + 1 < o.w; x += 2, src += 4, dst += 8) {
@@ -1744,6 +2508,13 @@ static void vblank_impl(void) {
         CreateDirectoryA("out\\shots", NULL);
         snprintf(path, sizeof path, "out\\shots\\ov%05u.ppm", o.frames);
         FILE *f = fopen(path, "wb");
+        if (f && hd) {                                       /* the HD picture as shown; the game's own one follows */
+            fprintf(f, "P6\n%u %u\n255\n", tw, th);
+            for (uint32_t i = 0; i < tw * th; i++) fwrite(hd + (size_t)i * 4, 1, 3, f);
+            fclose(f);
+            snprintf(path, sizeof path, "out\\shots\\ov%05u_game.ppm", o.frames);
+            f = fopen(path, "wb");
+        }
         if (f) {
             fprintf(f, "P6\n%u %u\n255\n", o.w, o.h);
             for (uint32_t y = 0; y < o.h; y++) {

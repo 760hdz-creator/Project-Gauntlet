@@ -101,6 +101,7 @@ uint32_t nv2a_dma_base(uint32_t handle);
 /* PVIDEO overlay (YUY2 video planes used by the WMV player) */
 typedef struct { uint32_t addr, w, h, pitch, ox, oy, ow, oh, frames; } NvOverlay;
 int nv2a_overlay(NvOverlay *o);              /* 1 if an overlay frame is shown */
+uint32_t nv2a_overlay_count(void);           /* overlay pictures queued since boot */
 
 /* ---- backend (gpu_d3d11.c) ---- */
 void gpu_init(void);

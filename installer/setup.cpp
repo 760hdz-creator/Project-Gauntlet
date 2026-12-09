@@ -44,7 +44,7 @@ static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100 };
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100 };
 #define WM_APP_STATUS (WM_APP + 1)
 #define WM_APP_PROGRESS (WM_APP + 2)
 #define WM_APP_DONE (WM_APP + 3)
@@ -610,6 +610,7 @@ static void LoadSettings() {
     SetOn(ID_CRT, IniGet(g_instDir, L"settings", L"GT_CRT") == L"1");
     SetOn(ID_FPS60, IniGet(g_instDir, L"settings", L"GT_FPS") != L"30");   // 60 fps is the default
     SetOn(ID_CLASSICINV, IniGet(g_instDir, L"settings", L"GT_INVUI") == L"0");   // the HD item wheel is the default
+    SetOn(ID_GORE, !IniGet(g_instDir, L"settings", L"GT_GORE").empty() && IniGet(g_instDir, L"settings", L"GT_GORE") != L"0");
     for (int i = 0; i < kNumCheats; i++) SetOn(ID_CH0 + i, !IniGet(g_instDir, L"settings", kCheats[i].key1).empty());
     std::wstring tex = IniGet(g_instDir, L"settings", L"GT_HDTEX"), folder = IniGet(g_instDir, L"launcher", L"HdFolder");
     if (folder.empty() && tex != L"0") folder = tex;
@@ -628,6 +629,7 @@ static void SaveSettings() {
     IniSet(g_instDir, L"settings", L"GT_CRT", IsOn(ID_CRT) ? L"1" : L"");
     IniSet(g_instDir, L"settings", L"GT_FPS", IsOn(ID_FPS60) ? L"" : L"30");
     IniSet(g_instDir, L"settings", L"GT_INVUI", IsOn(ID_CLASSICINV) ? L"0" : L"");
+    IniSet(g_instDir, L"settings", L"GT_GORE", IsOn(ID_GORE) ? L"3" : L"");   // more blood on kills + floor stains
     for (int i = 0; i < kNumCheats; i++) {
         bool on = IsOn(ID_CH0 + i);
         IniSet(g_instDir, L"settings", kCheats[i].key1, on ? kCheats[i].val1 : L"");
@@ -1089,7 +1091,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_HD_EDIT:
         if (code == EN_KILLFOCUS) { UpdateHdStatus(); SaveSettings(); }
         return true;
-    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV:
+    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE:
     case ID_CH0: case ID_CH0 + 1: case ID_CH0 + 2: case ID_CH0 + 3: case ID_CH0 + 4:
         if (code == BN_CLICKED) SaveSettings();
         return true;
@@ -1235,7 +1237,8 @@ static void CreateLauncherControls() {
     // row 2 (labels measured in Segoe UI 22 px + 38 px box: FXAA 103, CRT scanlines 180, Classic inventory 211)
     MakeCheck(L"FXAA", ID_FXAA, x, t + 334, 120);
     MakeCheck(L"CRT scanlines", ID_CRT, x + 130, t + 334, 185);
-    MakeCheck(L"Classic inventory", ID_CLASSICINV, x + 320, t + 334, 240);   // off: the HD item wheel
+    MakeCheck(L"Classic inventory", ID_CLASSICINV, x + 320, t + 334, 215);   // off: the HD item wheel
+    MakeCheck(L"Gore", ID_GORE, x + 545, t + 334, 120);   // GT_GORE=3: more blood on kills, stains on the floor
     MakeCheck(L"60 fps", ID_FPS60, x + 490, t + 296, 190);
     MakeCombo(ID_MONITOR, kMonitor, g_nMonitors, cx, t + 366, cw);
     MakeCombo(ID_SCALE, kScale, 6, cx, t + 402, cw);

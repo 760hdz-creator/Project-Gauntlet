@@ -1277,6 +1277,16 @@ SOURCE_PATCHES += [
     (0x80A00, "L_00080A00:;\n", "if (invui_enabled()) { " + _RET + " }\nL_00080A00:;\n", 1),
 ]
 
+# HD HUD (invui.c "HD HUD"): with the HUD art present the host draws the player panels. MBDrawBlits 94490 skips the
+# players' HUD blits (its loop already skips hidden ones at 94535) and MBDrawText 95B00 (cdecl: x, y, string) drops
+# the player's name. The game's HUD code still runs, so its state and timing do not change.
+SOURCE_PATCHES += [
+    (0x94490, "L_00094535:;\n    if (!zf) { goto L_0009454D; }", "L_00094535:;\n    if (!zf || invui_hud_hide_blit(esi)) { goto L_0009454D; }", 1),
+    (0x94490, "L_000945A8:;\n", "L_000945A8:;\n    if (invui_hud_hide_temp(edi)) { eax = RD32(0x13BD88u); goto L_000945B6; }\n", 1),
+    (0x94490, "L_00094570:;\n", "L_00094570:;\n    if (invui_hud_hide_quad(edi)) { eax = RD32(0x13BD84u); goto L_0009457E; }\n", 1),
+    (0x95B00, "L_00095B00:;\n", "if (invui_hud_hide_text(RD32(esp + 4), RD32(esp + 8), RD32(esp + 12))) { eax = 0; " + _RET + " }\nL_00095B00:;\n", 1),
+]
+
 # Patches for code that the lifter emits in several functions (jump-table cases of one large function are lifted as
 # functions of their own, so the same call site exists in each): applied wherever the text occurs.
 SOURCE_PATCHES_ANY = [

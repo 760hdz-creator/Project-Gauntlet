@@ -64,6 +64,7 @@ void gt_sched_yield(void);
 void sched_maybe_yield(void);                        /* yield if the current slice exceeded 1 ms */                              /* let other threads run */
 _Noreturn void sched_exit_thread(uint32_t status);
 void sched_run(void);                                 /* main loop; returns when all threads exit */
+void gpu_gore_stain(float x, float y, float z, float size);   /* GT_GORE: a blood stain on the floor (gpu_d3d11.c) */
 uint64_t sched_now_100ns(void);                       /* guest time (100 ns units since boot) */
 void script_file_event(const char *path);           /* scripted-input file anchors (hle.c) */
 void sched_sleep_until(uint64_t t100ns);

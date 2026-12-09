@@ -45,6 +45,10 @@ void gt_floor_step(int phase, uint32_t esp);   /* 60 fps: player floor check on 
 void gt_item_step(int phase, uint32_t esp);    /* 60 fps: player item test on the 30 fps reach (runtime hle.c) */
 void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret);   /* GT_FLOORLOG=1 (runtime hle.c) */
 void gt_walls_dbg(int phase, uint32_t mv, uint32_t pos, uint32_t player, uint32_t ret);   /* GT_FLOORLOG=1 */
+int invui_hud_hide_blit(uint32_t blit);   /* HD HUD (runtime invui.c): 1 = MBDrawBlits skips this player HUD blit */
+int invui_hud_hide_temp(uint32_t blit);   /* 1 = MBDrawBlits skips this temporary blit (HUD numbers) */
+int invui_hud_hide_quad(uint32_t quad);   /* 1 = MBDrawBlits skips this flat quad */
+int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str);   /* 1 = MBDrawText drops the HUD name */
 void gt_prefs_restore(void);  /* init_prefs (lift.py SOURCE_PATCHES): options the host saved (runtime hle.c) */
 extern float g_cull_x;        /* culling: horizontal scale (1 / widescreen factor), set by the renderer */
 extern float g_cull_far;      /* culling: far distance multiplier (GT_DRAWDIST percent / 100) */

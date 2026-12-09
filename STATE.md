@@ -931,3 +931,409 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   upscale + loader), realm map screens, a player-side "Build HD pack" button in the launcher.
 - Owner clarification (2026-12-08): similar in feature level to the arcade port, but OUR OWN designs, not a copy. New HUD
   art must not imitate their specific frame, skull, panel layout or lettering; take the Xbox HUD's own layout as the base.
+
+## 2026-12-08 (late night) HUD BATCH 2: FRAME, BACKGROUND, STRIPS, NAME FONT, SPARKLES (local pack, NOT seen in game)
+- NEW tools/hdtex/hud_frame.py (uncommitted): draws four textures in code, our own design, 8x: panel frame 78697c5f
+  (iron band, riveted corner plates, two spearhead pendants under the top brace), panel background 52bb92be (flagstone
+  slab; keeps the original's slow light falloff and tint so the per-player colour reads the same), meter rail 78ecd9f5
+  (rail with pyramid-capped end posts, studs, centre boss) and the empty-panel crest b8422178 (row of spikes, two
+  finials). Shapes are parametric (texel coordinates in the file) and keep the original footprint: the new frame covers
+  96% / 98% / 86% of the originals' covered texels. Command: hud_frame.py out/hdsrc out/hdpack --sheet
+  out/hdreview/hud_frame.png --write. Needs scipy (in the gt-hd venv).
+- CORRECTION: the HUD name font is NOT static index 2 (e632222f, the brown calligraphic atlas: scroll text). It is
+  33405851ee5d9d45-ff4db8e5b4a1449d-000021d3, 128x256, white, 5 cells of 25 texels per row, rows of 25:
+  ABCDE FGHIJ KLMNO PQRST UVWXY, Z _ END-box left-arrow right-arrow, 01234 56789, ' . ? ! , and : ; - /.
+  The faint rectangles around letters were neighbour fringe at the cell edges of the enlarged atlas.
+- hud_text.py (uncommitted changes): new kinds "grid" (that atlas: every glyph at one scale on the row baseline,
+  centred on the original glyph, nothing outside its cell; --name-font, default --font; digits from --digit-font),
+  "flare" (four sparkle frames 37c4ceb3 4c050ca3 8a754f48 aaa1d85d as eight-ray stars) and "glow" (733d1c80).
+  Metamorphous is too thin and has old-style figures: the pack uses Almendra Bold letters + New Rocker digits.
+  12 textures written. Sheets: out\hdreview\hud_frame.png, hud_text.png. Originals of all of them: out\hdpack_bak_hud.
+- Looked at and left enlarged (fine as they are): button glyphs 66-74, direction triangles, white disc 108, rune
+  stones 84/105. Heredoc gotcha: a backslash inside a Python heredoc from Git Bash breaks string literals; avoid it.
+- NEXT: (1) game test of all of this (ask first; hub with GT_HDTEX=out/hdpack, GT_MAXLEVEL=1 GT_GOD=1, monitor 2) and
+  the name-entry screen (the atlas shows whole there: END box and arrows); (2) fix what the test shows (frame vs crest
+  and rail alignment is the risk: they were placed from the footprint only); (3) merge out\hdhud\scripts icons into
+  tools/hdtex/hud_icons.py; (4) commit hud_frame.py + hud_text.py when asked; (5) movies, realm maps, launcher
+  "Build HD pack" button.
+
+## 2026-12-08 (night, later) HOST-DRAWN HUD IN THE ARCADE LAYOUT (works in game; uncommitted)
+- Owner rejected the code-drawn iron-band frame, the square options and the Xbox-layout reskin: wants the arcade game's
+  HUD look (silver thorn frame, stone in the player colour, coloured arc, big blackletter name, GOLD / LEVEL / HEALTH
+  row, skull). That needs a new layout, so the host draws the panels (runtime/src/invui.c, section "HD HUD").
+- How: MBDrawBlits 94490 skips the 33 HUD blits per player (arrays from del_player_blits 68E90: 6 at BCD860 + port*24,
+  12 at BCD780 + port*48, 8 at BCDB40 + port*32, 4 at BCDBC0 + port*16, one each at 136A2C / 136A3C / BCD700 + port*4);
+  MBDrawText 95B00 drops the player's name (player + 0xBE4). lift.py SOURCE_PATCHES (94490 x3, 95B00), declarations in
+  recomp/include/x86rt.h, stubs in runtime/oracle/oracle.c. A panel is drawn only in a frame where the game wanted to
+  draw its own. Blit layout: +0 flags (bit 0 hidden), +4 tex, +8 x, +0xA y (int16, 20 units per 640-px, y about 14.93
+  per logical line), +0xC z, +0x10 w, +0x12 h, +0x1C colour (0x80 = 1.0), +0x30 next. Group 0: 0 top strip, 1 panel
+  background (its colour = the player's tint, used for the stone), 2 frame, 4 coin, 5 heart.
+- The game's level text, numbers and turbo bar are NOT in those lists or in the temp-blit / flat-quad lists (hooks
+  invui_hud_hide_temp / _quad see nothing of them): they are only covered by the new panel. Panel = x 32 + port*144,
+  y 376.5, 144 x 103 logical: the 448-line safe area fills the window, so the game's panel ends at the bottom edge.
+- Art is local only, NOT in the repo: GT_HDHUD=<dir> (default "hud" beside the exe; dev copy out\hud) with frame.png,
+  stone.png (grey, tinted in code), skull.png, font.png + font.txt (New Rocker, 16x6 cells, 96 advances). Without
+  frame.png the game's own HUD stays; GT_HDHUD=0 off; GT_HUDLOG=1 lists blits.
+  Made by out\hdhud\scripts: hud_paint.py (our code-drawn thorn frame = start image, SDXL + tile ControlNet paints it;
+  stone and skull from text prompts), hud_assets.py (keying; skull keyed by flood fill from the border, see the inline
+  script idea: gskull_5 on green), hud_font.py. Work files out\hdhud\arcade.
+- Test: GT_HDTEX=out/hdpack GT_HDHUD=out/hud GT_SHOTBB=1 (GT_SHOT alone saves the game surface WITHOUT the host HUD).
+  Hub at 60 fps, 0 FATAL. Shot: out\hdreview\hud_ingame_v2.png. Runtime-only rebuild: python -I tools/build.py.
+- OPEN: (1) the arc shows HEALTH; in the arcade it is the turbo meter: find the turbo value (the magenta bar's source)
+  and feed it; (2) hide the covered game numbers properly (write_gold 68320, write_health 683E0, level text); (3) keys
+  and potions (groups 1/2, hidden when empty) are not drawn by the new HUD yet; (4) 2 to 4 players, joining, death,
+  shop and menu screens untested; (5) text rim is heavy, name colour dull; (6) launcher switch + a player-side way to
+  build the art; Linux/Android build untested; (7) the earlier Xbox-layout textures (hud_frame.py output) are still in
+  out\hdpack but unused while the host HUD is on.
+
+## 2026-12-08 RESUME POINT (context cleared after this)
+- State of the tree: nothing committed or pushed since ad39065. Uncommitted: runtime/src/invui.c (HD HUD section),
+  recomp/lift.py (94490 x3, 95B00 patches), recomp/include/x86rt.h, runtime/oracle/oracle.c, tools/hdtex/hud_frame.py
+  (new), tools/hdtex/hud_text.py (grid / flare / glow kinds), STATE.md. out\gauntlet.exe is built with all of it.
+- The owner is now working the HUD art with ChatGPT: wants the HUD to look like the arcade one (their reference
+  picture is hd-hud-player-panels.webp, 1608 x 251: 4 panels + a centre skull section, text baked in). A measurement
+  report for that was written: out\hdreview\hud_measurements.md (footprint, mapping formula, what is not verified).
+  Key numbers: game HUD = 640 x 448 virtual units (16 blit units per px), footprint 0, 354.6, 640, 93.4, bottom-centre
+  anchor; on screen its width is 580 * H / 448 (1398.2 x 225.1 at 1920 x 1080, x 260.9, y 854.9); reference mapping
+  s = H * 580 / (448 * 1608), X = W/2 + s * (u - 804), Y = H - s * (251 - v).
+- The assistant does not copy the other repo's files into the project; art that the owner brings is the owner's call.
+  Clean art without baked lettering is needed either way (names and numbers are live text).
+- WAITING FOR THE OWNER: either new art from ChatGPT (then: fit it into draw_hud; the layout probably changes to
+  4 panels + centre section, widths per the report) or the classic-HUD screenshot the report asks for (1920 x 1080,
+  hub, 2 players, gold > 0, turbo partly charged) to settle text positions.
+- Then the OPEN list of the entry above (turbo value for the arc, keys/potions, hide covered numbers, 2 to 4 players,
+  text rim, launcher switch, Linux/Android).
+
+## 2026-12-08 (late) HUD BAR FROM THE OWNER'S REFERENCE PICTURE (works in game; uncommitted)
+- Owner's prompt: fit hd-hud-player-panels.webp (1608 x 251, 4 panels + centre skull) into the host HUD footprint.
+  Done in runtime/src/invui.c "HD HUD" (draw_hud rewritten) + NEW tools/hdtex/hud_bar.py (art prep, uncommitted).
+- Art (local only, out\hud; old 4-panel art in out\hud_v2_bak, old exe out\gauntlet_hudv2.exe): bar.png (1608 x 288,
+  lettering removed, background keyed out, arc dark), bar_arc.png (lit arc), bar_iron.png (ironwork alone), font.png/txt
+  as before. Command: hud_bar.py <reference> out/hud --sheet out/hdreview/<new name>.png. The 41 extra rows go into
+  the panel interiors (stone stretched evenly over v 112..205, ironwork rows added only in v 131..161 and 174..184).
+- Layout: x = 32 + u * 576/1608, y 376.5, h 103 (no 3-unit overhang: the picture has its own thorn margins). Panels
+  u 2 / 352 / 902 / 1252 (350 wide) = ports 0..3 in fixed colours (the game's tint is no longer used); centre 702..902.
+  Bar is drawn when any port's game panel was drawn this frame; ports not joined are dimmed to 0.50 with bar_iron on
+  top. Arc = health (not turbo), wiped by path length. Text: name 34 (max width 86), labels 17 at 0.60 width, values
+  21 at 0.78 width, columns at -106 / 0 / +106 art px (owner asked for wider spacing than the reference's 89 / 91).
+  Without bar.png or font.png the game's HUD stays.
+- Tested 1920 x 1080 (window resized from outside: the runtime follows the client size), 0 FATAL: 1 player, 2 players
+  (GT_PADS=2, out\input_hud2p.txt), gold 99999 / level 99 / health 9999 clear the ironwork, loading screen has no bar,
+  4:3 window 1440 x 1080. Visible bounds at 1080p: x 316..1605, y 847..1079. Sheet: out\hdreview\hud_bar_ingame_a.png
+  (before, after 1P, after 2P, 4:3).
+- OPEN: (1) 4:3 with GT_WIDESCREEN=0: a green game digit shows left of the bar (the game's own numbers are still not
+  hidden, old open item); (2) 3 and 4 players, death, shop untested; (3) turbo value still unknown; (4) keys/potions
+  not on the bar; (5) owner asked about a "green screen after choosing a character": FIXED, see next entry.
+- Test helper pattern: Popen with GT_MONITOR = non-primary index, SetWindowPos to the wanted client size, stop by PID.
+
+## 2026-12-08 (late) GREEN SCREEN AFTER THE CHARACTER SELECT: FIXED (uncommitted)
+- Cause: vblank_impl (runtime/src/gpu_d3d11.c) shows the movie overlay when no flip came for 250 ms and the overlay
+  frame counter moved. Frames queued while 3D frames owned the screen (the tail of the opening movie) stayed
+  "unshown", so the first long pause in flips (hub load after the select, about 2.6 s) presented the movie buffer,
+  freed by then. Proof: GT_OVLKEEP=1 GT_OVLLOG=1 logs "[ovl] frame 837 shown 250 ms after the last flip, first bytes
+  EF BE AD DE" right after castle.wad; without GT_OVLKEEP the line is gone. GT_SHOT / GT_SHOTBB never see this path.
+- Fix: while flips own the screen, queued overlay frames count as used up. New switches: GT_OVLLOG=1 (log a movie
+  frame shown after a pause of 1 s or more), GT_OVLKEEP=1 (old behaviour, for comparison).
+- Not seen with my own eyes: the picture itself (frame dumps do not cover the overlay path); the owner checks it.
+
+## 2026-12-08 (night) OWN LIGHTING STACK STARTED: SCENE EFFECTS PASS (uncommitted)
+- Owner (after the arcade port's README: path tracing, PBR, fog, D3D12 only): "let's do it, let's build our own, all of
+  it". Agreed ladder: (1) post effects, (2) dynamic lights from torches / fires / spells, (3) PBR maps in tools/hdtex,
+  (4) ray tracing. All our own code and art.
+- Feasibility facts (measured, GT_FXLOG=1 in the hub): vertices = pos, diffuse, uv0, uv1, NO normals; one composite
+  matrix per draw. Camera recovered from it every frame: focal 502.3 x 554.3 guest px, centre 322.5, 208.5 (240.5 in
+  menus), zA = 2^24, zB = -2^24, so zbuffer = 1 - 1/w (near plane 1) and w = 1 / (1 - d). About 7500 3D draws per frame
+  in the hub, then the 2D draws, then 60 to 260 more 3D draws ("P7495 O12 P81"). Vertices pass through the CPU
+  (draw_impl), so a per-frame triangle set in view space for ray tracing can be collected there; with D3D11 that means
+  a CPU BVH + compute-shader traversal (no DXR), which also keeps one renderer.
+- DONE in runtime/src/gpu_d3d11.c, section "scene effects" (GT_FX=1, default OFF): depth surfaces are now typeless
+  with an SRV (MSAA aware); fx_on_draw tracks the camera and runs fx_apply before the first 2D draw after 8+ 3D draws
+  (or at the flip); passes: ambient occlusion (12 taps, normals from depth), depth-aware blur, bright pass at 1/4
+  size, gaussian H + V, composite into the render target. GT_FXAO / GT_FXBLOOM = percent, GT_FXLOG=1.
+  Hub at 1920 x 1080, 4x scale, MSAA 4: 0 FATAL, 54 to 59 fps (60 without). Bloom is visible on torches and crystals.
+- OPEN, next steps in order: (a) occlusion is far too weak even at 300% (radius 1.1 units is probably small for this
+  scene scale; add GT_FXVIEW=1 to show the occlusion buffer alone, then tune radius and strength); (b) the cost: run
+  occlusion at guest-scale 2 instead of the full 4x target; (c) the 3D draws after the 2D ones get no effects (check
+  what they are); (d) then lights: find torch / fire draws (additive blend, texture keys) and light the scene per
+  pixel with the recovered positions and normals; (e) launcher switch once it looks right.
+- Same session, earlier: HUD bar from the owner's reference (entry above) and the green-screen fix. NOTE: the
+  reference picture is the arcade port's README screenshot, so the art in out\hud is derived from it: local only,
+  never publish; the owner was told and has not asked for a repaint.
+- Test helper (scratch, not in the repo): Popen out\gauntlet.exe with GT_MONITOR = non-primary index, GT_HDTEX,
+  GT_HDHUD=out/hud, GT_SHOTBB=1, GT_SHOT=300, GT_GOD=1 GT_MAXLEVEL=1 GT_FPS=60 GT_NOAUDIO=1,
+  GT_INPUT=@out/input_char-1_60.txt; SetWindowPos to client 1920 x 1080; hub frames are f00600 to f01500; stop by PID.
+
+## 2026-12-08 (night, 2) LIGHTING STACK: OCCLUSION FIXED, LIGHTS, SHADOWS, MATERIAL BUFFER (uncommitted)
+- All in runtime/src/gpu_d3d11.c "scene effects" (GT_FX=1, still default OFF). Hub at 1920 x 1080, 4x scale, MSAA 4:
+  0 FATAL, 60 fps with everything on. Scene scale measured (GT_FXVIEW=3): a character is about 20 units tall, hub
+  depth (w) 30 to 290.
+- (a) Occlusion: radius was the fault (1.1 units). Now GT_FXRAD (default 7 units), GT_FXGAIN (default 4), 16 taps,
+  denser near the centre. (b) Cost: occlusion and lights run at 2x guest size (half of the 4x target);
+  GT_FXAOFULL=1 = full size.
+- GT_FXVIEW: 1 occlusion, 2 normals, 3 depth bands, 4 lights alone, 5 material buffer.
+- (c) The 3D draws after the 2D ones (60 to 250 per frame): small alpha-blended sprites near the player (textures
+  16 to 128 px, blend 302/303, depth test on): markers, sparkles, the ghost. They get no occlusion or bloom. Left so.
+- (d) Lights (fx_light_draw, fx_lights_upload, shader pass 5): every additive 3D draw (blend dst ONE, depth test on)
+  before the effects pass is an emitter; position = centre of its vertices in view space, colour = mean colour of its
+  texture (TexEntry.mean, computed at upload for palettized and A8R8G8B8) * vertex colour, energy = brightness^2 *
+  size^2. Emitters within 9 units merge, the 32 strongest light the scene, energy smoothed 25% per frame against the
+  nearest light of the last frame. Emitters bigger than GT_FXLMAX (16 units) are skipped: the hub's red floor runes
+  and light shafts are additive too and tinted everything pink. GT_FXLIGHT = percent.
+  Composite: colour * occlusion * (1 + light) + light * 0.03 + bloom.
+- Shadows: the 8 strongest lights march 14 steps toward the light against the depth buffer (screen-space ray march,
+  thickness 7 units, max 48 units). GT_FXSHADOW = percent (default 85, 0 = off). Seen in GT_FXVIEW=4: the player and
+  the crystals cast shadows away from the torches. This is NOT geometry ray tracing: things off screen or hidden
+  cast nothing. A CPU BVH + compute traversal is still the open step for real ray tracing.
+- Materials: instead of baked PBR maps (the pack has 21960 files) every generated pixel shader now has a second
+  output (SV_Target1): brightness of the stage-0 texture + a valid flag, into g_fx.mat (R8G8, MSAA, bound as render
+  target 1 by bind_targets when GT_FX=1). Blend states are now independent: target 1 blends like the colour, but
+  additive draws and colour-masked draws do not write it (the game keeps blending ON for the world, PS2 style, so
+  "opaque only" wrote nothing). Pass 5 reads it as a height field (surface-gradient bump, GT_FXBUMP percent, negative
+  = inverted) and as gloss (Blinn highlight, GT_FXSPEC percent). The effect is subtle at hub distance; NOT judged
+  close up yet, bump sign not verified.
+- HUD fix (owner report: the name being typed on the character select was hidden behind the new bar): draw_hud
+  (invui.c) now returns when the frame had fewer than 300 3D draws (gpu_scene_draws, counted in draw_impl; select and
+  name entry = 0, hub = 8000). Verified: game panel with the typed name shows on those screens, bar back in the hub.
+  GT_HUDLOG=1 logs the count.
+- NOT done / open: (1) flicker of the lights in motion not checked (stills only); (2) only the hub tested: levels,
+  spells, many enemies, cutscenes, GT_MSAA=1 and scale 1/2 untested; (3) bump / highlight tuning close up; (4) real
+  ray tracing (BVH); (5) authored PBR maps in tools/hdtex could override the derived height later; (6) launcher
+  switch; (7) late 3D sprites get no bloom.
+- QUEUED BY THE OWNER (after the lighting work): (A) upscale all the Bink videos; (B) the characters on the
+  selection screen look grainy and not detailed: fix.
+- Test: python out\hud_test_run.py <tag> gauntlet.exe out/hud 1920 1080 55 GT_FX=1 [GT_FXVIEW=n] -> out\shots_<tag>
+  (delete old .bmp first: names carry the time, old files stay), hub frames f00600 to f01300 in 55 s.
+- Patch scripts through a bash heredoc lose "\n" inside C strings: use the Edit tool for lines with escapes.
+
+## 2026-12-08 (night, 3) HD MOVIES, SELECT SCREEN FIGURES, LIGHT FLICKER, LEVEL TEST (uncommitted)
+- (A) MOVIES. game\MOVIES holds 37 WMV (no Bink): WMV1 320x240, 30 fps with gaps in the time stamps, 12,400 pictures in
+  all (opening 1323). ffmpeg 9.1 installed with winget (Gyan.FFmpeg; a new shell has it on PATH, else
+  %LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.1-full_build\bin).
+  - NEW tools/hdtex/movies.py <game/MOVIES> <out> --model <file> [--ffmpeg exe] [--only a,b] [--quality 88]: ffmpeg
+    decodes one picture per original picture (-fps_mode passthrough; scale flags full_chroma_int, else the model
+    turns the repeated colour samples into stairs on red edges), the model enlarges 4x to 1280x960, output is
+    <name>.gtm (lower case): "GTMV", u32 version 1, width, height, count, count x (u32 offset, u32 size), JPEG files.
+    Resumable per movie. Model bake-off on 5 frames: 4xBHI_dat2_real is the most faithful (4xTextureDAT2_otf draws
+    cartoon faces, RealESRGAN_x4plus smears); about 1 s per picture on the RTX 4080 SUPER, about 100 KB per picture.
+  - NEW runtime/src/hdmovie.c + hdmovie.h: fs.c open_common calls hdmovie_open for every opened file; a *.wmv opens
+    <GT_HDMOVIES or "movies">/<name>.gtm and notes nv2a_overlay_count() (new, nv2a.c). vblank_impl (gpu_d3d11.c) asks
+    hdmovie_frame(o.frames): picture = overlay counter - counter at open - 1; the JPEG is decoded with WIC (Linux:
+    stb_image, STBI_ONLY_JPEG added in linux/stb_image.c; syntax-checked in WSL, not run) and shown in place of the
+    game's YUY2 picture. The game still decodes its WMV: sound and timing are untouched. GT_HDMOVIES=0 = off,
+    GT_HDMLOG=1 logs the luma difference to the game's picture every 30 pictures, GT_SHOT dumps the HD picture as
+    out\shots\ovNNNNN.ppm and the game's as ovNNNNN_game.ppm.
+  - Verified on midway: 190 pictures, alignment exact (offline: for overlay frames 45 / 90 / 135 / 180 the best match
+    is picture F - 1 each time, difference 0.4 to 1.3 against 23 for the neighbours at a moving frame).
+  - A third-party MPEG-1 decoder header was tried first and refused (own code only): hence the JPEG container.
+  - Full batch: out\hdmovies (log out\hdmovies.log), started 10:02 PM, about 4 h. CHECK when resuming: 37 .gtm files,
+    each "N pictures" line equal to the ffprobe packet count; then one game run through opening + title2 with
+    GT_HDMOVIES=out/hdmovies GT_HDMLOG=1. NOT done: launcher / installer option, default folder "movies" next to the
+    exe is empty for players until they run the tool, README section.
+- (B) SELECT SCREEN FIGURES. Cause: the figures (SELECT bank, 128x256, 256 colours) are dithered paintings; the
+  texture model enlarged the dither into a worm pattern, and upscale.py's correction to the source texels put the
+  grain back. NEW tools/hdtex/dedither.py: Gaussian blur of 0.8 texels removes the one-texel dither, then
+  RealESRGAN_x4plus (a model for paintings, not textures), corrected to the smoothed source. It picks the textures
+  itself: 8-bit, 64 texels and up, dither measure >= 0.035 (figures 0.037 to 0.085, slabs / skies / frames <= 0.03);
+  --list shows the measure. 68 textures rewritten in out\hdpack, plus the 4 skies / castle backgrounds with
+  --only and --sigma 0.6 (their cartoon outlines and worm walls are gone). Seen in game: the sorceress is smooth.
+  Old pack files: out\hdpack_bak_select (69 files; the backup of 3 of the 4 backgrounds failed on a CRLF in the name
+  list, their old versions are lost: upscale.py --only makes them again if ever wanted).
+  OPEN: more real detail = redraw.py (SDXL) on top of the smooth versions, with a prompt per class; a test was started
+  and stopped (the GPU was busy with the movies). Try it when the GPU is free: start images in scratch are gone, so
+  blur the hdsrc figure (0.8), run redraw.py --strength 0.5..0.75 --cn 0.4..0.8 --correct 0.3..0.6, compare.
+- LIGHTS IN MOTION. Measured with GT_FXVIEW=4 GT_SHOT=1 GT_SHOTFROM=760 (every frame) and the mean frame-to-frame
+  change. Found: (1) a light whose emitter vanished went out in one frame, and with the 64-emitter cap full (spawn
+  effect: 64+ sparkles) nothing could fade; (2) a light with no partner in the last frame came on at full energy.
+  fx_lights_upload now matches each light to one light of the last frame (within 12 units, claimed once), takes a
+  quarter step in energy and colour and 0.6 in position, fades new lights in (25%), keeps vanished ones as ghosts
+  (x 0.75 per frame, own 32 slots: lights[96]) and skips all smoothing when most lights have no partner (camera cut:
+  positions are in view space). Result: the spawn light fades over about 10 frames; steady-state change 1.2% per
+  frame (flames), the only jumps left are camera cuts and the menu. GT_FXLOG=1 logs every frame whose set changed.
+- Light compression in the composite: above 1.5 the light is compressed (limit 3.2); the return-to-hub burst bleached
+  the floor white with star spikes, now it is a soft ring.
+- Bump: sign checked against the surface-gradient formula (positive = brighter is higher: right). The height is now
+  the 2x2 average of the material buffer (function H): single texels of HD textures aliased into stripes at the
+  half-size light pass. Close up the floor stones get relief and a faint highlight, no artefacts. Strength left at 100.
+- LEVEL TEST with GT_FX=1 (route out\input_char-1_60b.txt, set MSYS2_ARG_CONV_EXCL=* for the @ path): hub, A1 with
+  39 kills, fires, hits, stats / shop screens, back to the hub: 0 FATAL. Also 0 FATAL in the hub with GT_MSAA=1,
+  GT_SCALE=2, GT_SCALE=1 + GT_MSAA=1. Frame rates in these runs (24 to 46 fps) do not count: the movie batch had the GPU.
+- STILL OPEN on the lighting list: spells and bosses beyond A1, cutscenes, real ray tracing (BVH), launcher switch,
+  late 3D sprites without bloom, 60 fps check of the new code with a free GPU (last known: 60 fps before this entry).
+- Test helper: out\hud_test_run.py takes GT_SHOT / GT_SHOTFROM / GT_HDMOVIES / GT_INPUT overrides; scripts that write
+  C strings with backslash-n through a bash heredoc break (twice again today): use the Edit tool for those lines.
+
+## 2026-12-09 (night, 4) HUD: TURBO ARC, BAR ON MENUS, WIDER BAR; BLOOM CAP; FX TESTS (uncommitted)
+- Movie batch still running when this was written (14/37 at 12:03 AM; the first 10 checked = ffprobe packet counts).
+  The CHECK of the entry above (37 files, counts, game run through opening + title2) is still to do, then the 60 fps
+  check of GT_FX=1 (hub, A1) and the SDXL figure test, both with the GPU free.
+- SDXL test is prepared in the session scratch folder (gone after a reboot; rebuild from this): 8 figures, one per
+  class, hdsrc blurred 0.8, names + prompt per line. Indices in the sorted list of out\hdpack_bak_select 128x256
+  files: 1 warrior 13f143, 11 valkyrie 4637ac, 42 wizard 8dba55, 10 archer 45b9d0, 36 dwarf 875ee5, 19 knight 591cfb,
+  34 sorcerer 85b1ea, 5 jester 30e1b7. Show the owner a comparison sheet BEFORE writing into out\hdpack.
+- Owner report (HUD), all three fixed in runtime/src/invui.c "HD HUD":
+  (1) "special does not deplete stamina": the arc showed health. Turbo = float 0..100 at player + 0x98C, the value
+  the game's meter shows (eased) at + 0x990 (draw_power_meter 67F90; its blits are at BCD8E0 + port * 16, levels at
+  0.4 / 0.99). The arc now shows + 0x990. Seen charging and one small dip in A1; a real turbo attack by the owner is
+  the proper check (the scripted x / y / rt+a / lt+a presses mostly did not fire one).
+  (2) "HUD disappears during character selection": the bar is now drawn on 2D screens too (select, name entry,
+  stats, shop); GT_HUDMENUS=0 = old behaviour. The name being typed: the game draws it at mode 400B, y 340, one text
+  per slot (x 8 + 18 * slot, '@' = cursor, '_' = empty) or whole (x -64); invui_hud_hide_text collects those lines
+  per frame and draw_hud shows them as the name of joined players whose name is still empty (in port order).
+  (3) "not big enough to connect to the player section": read as "as wide as the four select frames". HUD_K =
+  624 / 576: x 8, bottom edge 479.5, all text sizes scale; visible 269..1665 at 1080p (frames 267..1664). Also in
+  gameplay. NOT confirmed by the owner yet that this reading is right.
+  GT_HUDLOG=1 now logs every distinct game text with mode, x, y (160 lines).
+- Lighting tests with GT_FX=1 (movie batch on the GPU, so no frame rates): A1 with GT_POWERUPS=2 and potions (route
+  out\input_fx_spell.txt): 0 FATAL, the potion cloud lights the walls, no artefacts. Castle realm, all 6 levels + the
+  Chimera boss (out\input_fx_dragon.txt = the title part of input_char-1_60b.txt + make_route 1:6; make_route's own
+  title taps leave the Tower menu open with this build, and pad 105 does not open before the other five): 0 FATAL,
+  boss dead, the sorceress ghost cutscene lights the floor.
+- FOUND + FIXED: boss lightning bleached up to 33% of the frame white (effects off: 6%; GT_FXBLOOM=0: 6%, so bloom,
+  not the lights). The composite now compresses bloom (limit 0.4 per channel maximum): worst frame 18%, 2 frames
+  above 10% (were 6), bolts stay readable. Measure: shots every 20 frames from f26600, share of pixels above 240.
+- Seen, not looked at: after the boss the route's A taps end in the shop; a minute later the screen is black with
+  flaming axes (the attract idle noted on 2026-11-17) and our shop panel stays drawn over it.
+- Still open on the lighting list: other bosses (Lich, yeti, Garm) with GT_FX=1, real ray tracing (BVH), launcher
+  switch, late 3D sprites without bloom, the 60 fps check.
+- LATER THE SAME NIGHT (owner requests, all in runtime/src/invui.c, built into out\gauntlet.exe, uncommitted):
+  - Turbo arc fills from the middle of the top toward both ends (hud_arc_half: half path = top 100, corner 78, side 50).
+  - Item wheel and in-use tray sit over the player's own HUD panel (hud_panel_cx; the old column centre 104 + 144 *
+    port reached into player 2's panel after the bar got wider). Wheel checked in A1 with GT_POWERUPS=2: opens,
+    selects, pages (route out\input_wheel.txt).
+  - Shop: new STATS tab. Tabs are shown SHOP, STATS, OWNED (ids 0, 2, 1); STATS = shop types 5..8 ("Add 10 to
+    Strength / Speed / Armor / Magic", rows 30..33, 1000 gold), taken out of SHOP where they sat on page 3 of 3.
+    Black / RT = next tab, White / LT = previous. Checked in the Tower shop (out\input_shop.txt, GT_GOLD=1): tab
+    opens, 4 icons, Buy goes through the game's own buy (row 31). NOT checked: that the stat really rises (gold is
+    pinned by the cheat; the game's stat bars at the bottom of the shop column are now under the HUD bar).
+    GT_SHOPLOG=1 dumps the whole table once per visit. Note: GT_GOLD only takes 1 (= 99999).
+  - Sheets: out\hdreview\hud_v3_sheet.png, hud_arc_centre.png, hud_wheel_centred.png, shop_stats_tab.png.
+  - "Wheel and shop look out of place": THEME PASS 1 (code only). invui.c: g_tfont = the HUD font (hud/font.png) for
+    all invui text when the HUD art is there (measure_text_w / draw_text_raw; cell = 1.5 x size, top 0.30 x size
+    above; GT_UITHEME=0 = the 8x8 font); shop panel, tabs, cells and card in dark stone / silver iron / gold, chosen
+    tab in the game's menu purple; wheel ring silver, hub and sockets dark stone. Sheet out\hdreview\ui_theme_stage1.png.
+    PASS 2 (not started, needs the GPU): painted textures in the style of the bar (iron thorn frame + stone for the
+    shop panel and cells, an iron ring for the wheel) with the hud_paint.py method (code-drawn start image, SDXL +
+    tile ControlNet), loaded from the HUD folder with the flat look as the fallback. Owner has not judged pass 1 yet.
+  - Owner idea, parked: minimap in the bar's centre section (radar first: players, exit, enemies; then fog-of-war
+    floor sampled from the floor function 6BBA0).
+  - Owner on pass 1: "I don't see a difference". SHOP PASS 2 (done, built): the panel is the game's own shop
+    parchment, read from the player's files like the icons: SELECT SHOP_SCROLL_1 (128 x 256) over SHOP_SCROLL_2
+    (128 x 64). icon_from_ps2 now decodes any size (8-bit, 32-bit palette; width / height in the name entry at
+    +0x20 / +0x22); get_icon_srv finds "SHOP_*" names in SELECT. Scroll drawn 166 x 368 at y -13 (paper = middle 76%
+    of the width, 15%..91% of the height), ink lettering without drop shadow (g_text_shadow), red ink headings,
+    translucent brown slots, lighter paper patches for the other tabs. Only when the HUD font is there (g_tfont);
+    else the stone look. Sheet out\hdreview\shop_parchment.png. Owner has not judged it yet.
+    WHEEL: still pass 1 (silver ring, stone hub). Next: a look in the same family (STATIC has SCROLL_A, S4_FRAME,
+    MENU_MARKER, FONT32_PARCH = the game's menu art; or a painted iron ring with SDXL when the GPU is free).
+  - Shop description card: dark plate with gold / cream lettering also on the parchment (owner: ink on the
+    translucent box was hard to read; owner: "perfect").
+  - Sell All asks first (owner): Y on OWNED sets ShopUi.confirm; a plate "Sell all items / for Ng?" with Yes (A, or
+    Y again) and No (B); while it is up nothing else acts and B does not leave the shop. Tested in the Tower shop with
+    GT_POWERUPS=3: cancel, then confirm, 7571 gold, list empty. Sheet out\hdreview\shop_sellall_confirm.png.
+  - WHEEL PASS 2 (done, built; owner asked for the game's menu art): backdrop = the menu parchment STATIC SCROLL_A
+    (256 x 256), horned crest = top-left 36 x 26 texels of STATIC SLIDER, an inked circle through the sockets, brown
+    sockets, hub = dark plate with gold name and cream time (owner: ink text was hard to read), hub text 1.3x.
+    Side jewel markers (MARKER_LEFT / RIGHT) tried and removed (owner: cleaner without).
+    Loader: get_icon_srv("MENU:<name>") reads game/STATIC; icon_from_ps2 takes the descriptor table offset from the
+    file header (+0x58: 0xE0 in SELECT / INVENTORY, 0x260 in STATIC; names start at +0x60). draw_tex_uv added.
+    Two players (GT_PADS=2, out\input_wheel2p.txt, wheels opened in the Tower hub): scroll side 2.22 x outer radius
+    instead of 2.36, a clear gap between the two wheels, no overlap. Sheet out\hdreview\wheel_menuart_sheet.png.
+    Seen: with two players the exit cheat (85:exit:8:100) touches the exit but the level does not change.
+  - MOVIE BATCH CHECK (done): out\hdmovies holds 37 .gtm; every "N pictures" line equals the ffprobe packet count of
+    its WMV (0 mismatches). Game run with GT_HDMOVIES=out/hdmovies GT_HDMLOG=1 through midway, opening, title2,
+    war_dwa: 70 samples, 69 nearer to their own HD picture than to the previous one (the other: a still scene,
+    0.9 against 0.8), worst difference 6.5, 0 FATAL. Aligned.
+  - 60 FPS CHECK of GT_FX=1 with the GPU free (route input_char-1_60b.txt, hub + A1, 1920x1080): 60.0 fps on every
+    sample in the hub and in A1; only start-up and the level load are lower. 0 FATAL.
+  - SDXL FIGURE TEST (done, nothing written into out\hdpack): 8 figures, redraw.py --preview on the blurred
+    de-dithered sources, (a) --strength 0.5 --cn 0.8 --correct 0.6, (b) --strength 0.7 --cn 0.5 --correct 0.3, prompt
+    per class (scratch sdx_names.txt). Sheet out\hdreview\select_figures_sdxl_test.png (original / pack now / a / b).
+    My reading: no gain. (a) is the pack version slightly softer; (b) is softer still and changes faces and hands.
+    Owner has to judge; my advice is to keep the de-dithered versions.
+  - NEXT: lighting list remainder (other bosses with GT_FX=1: Lich, yeti, Garm), then BVH / launcher switch.
+
+## 2026-12-09 (day) BOSS FX CHECK, ICE WHITE-OUT FIX, 2-PLAYER EXIT CHEAT, SCREEN SAVER (uncommitted) - RESUME HERE
+- BOSSES WITH GT_FX=1 (routes out\input_fx_lich.txt / _yeti.txt / _garm.txt = title part of input_fx_dragon.txt +
+  make_route 7:5 / 9:5:30 / 8:4; Garm with GT_SHARDS=7FE GT_RUNES=FFFF; GT_BOSSHP=20 GT_CRYSTALS=1, 1280x720,
+  3 instances): Lich, Yeti and Garm dead, hub reached, 0 FATAL. White share (pixels min channel > 240, shots every
+  90 frames): Lich worst 1.2%, Garm 1.4%, Yeti 20.1% (27 frames above 10%).
+- FOUND + FIXED (ice realm): not bloom (GT_FXBLOOM=0 still 22%, effects off 0.6%) but the lights: the composite did
+  scene * (1 + light), so ice / snow (albedo ~0.85) lit x4 clipped to white. gpu_d3d11.c composite now soft-caps the
+  added light by the pixel's headroom (luminance goes toward 0.92, never past it). Yeti realm worst frame 2.2%;
+  ice keeps its texture. Sheet out\hdreview\fx_ice_cap_off_old_new.png (effects off / old / capped). NOT re-checked
+  after the cap: A1 torches and the Chimera lightning (the cap only lowers light on bright pixels).
+- FIXED (2 players, exit cheat touched the exit but the level did not change), two causes:
+  (1) all_players_go_to_same_level (67170) needs every player in state 1/4 to be in state 4 on the same exit; the
+  cheat only ran for player 0. Now every player touches the exit nearest to player 0.
+  (2) the exit item's +0xE0 is a mask of the players touching it (bit = port); ProcessItems (5429E) runs the exit
+  only when it equals the mask of the players exiting; [BD4CE0] then counts 11..14 (needs 0xE). The cheat set bit 1
+  only. Checked with GT_PADS=2 out\input_exit2p.txt: hub pad 100 -> levelA, exit -> hub, pad 101 -> levelA. Cheat log
+  now names the player and logs ce0 and all four player states.
+- Screen saver: ScreenSaver (5A100) loops inside itself (59FB0 start, 5A070 end); its idle counter [13654C] is 0x8CA0
+  for the whole loop. invui_draw draws nothing while it is >= 0x8CA0 (shop panel stayed over it).
+- New test logs: GT_TURBOLOG=1 (player 0 turbo +0x98C / shown +0x990 every 0.25 s with buttons), GT_SHOPLOG=1 now
+  also logs the player words a buy changed 10 frames later. Routes out\input_turbo.txt (A1, then x / y / b / rt / lt /
+  black / white each held 3 s with A taps, 12 s apart), out\input_shopstat.txt (Tower shop, STATS tab, buys, idle).
+- CHECKED (same session):
+  - Turbo arc with a real turbo attack (out\input_turbo.txt, GT_TURBOLOG=1): B is the turbo button. B held + A at
+    t=158: meter 100 -> 0, shown 54 at t=158.5, 0 at t=159.0, refills to 100 by t=213 (LT held + A at t=182 gave a
+    small dip 42.7 -> 38.2). The arc is full, empty, then refilling from the centre: out\hdreview\hud_turbo_drain2.png.
+  - A bought stat rises (out\input_shopstat.txt, GT_GOLD=1 GT_SHOPLOG=1): Strength (row 30) twice: player +0xF4
+    600 -> 610 -> 620 (float), +0x104 14 -> 14.15 -> 14.3, bought bonus +0xBD4 10 -> 20 (+0xC8C the same).
+    Speed (row 31): +0x100 800 -> 810, +0xBE0 0 -> 10. +0xBCC = the last row bought.
+  - Screen saver: same run left idle in the shop; at t~700 the screen goes black with the flaming axes and neither
+    the shop panel nor the HUD bar is drawn: out\hdreview\shop_then_screensaver.png.
+- OPEN: owner verdict on the SDXL figures (out\hdreview\select_figures_sdxl_test.png; nothing in out\hdpack yet);
+  re-check A1 torches / Chimera with the light cap; owner idea: more blood and gore (asked 2026-12-09, see chat:
+  floor blood decals at enemy deaths + burst particles, own art, behind an option). Parked: minimap in the bar.
+- Light cap re-check: Chimera route (out\shots_fxdcap): boss dead, 0 FATAL, worst frame 3.1% white (was 18%), 0
+  frames above 10%. A1 torch glow on the walls unchanged; the old build washed the player white near torches, the
+  cap does not. Sheet out\hdreview\fx_cap_a1_old_new.png (left old, right capped).
+- GORE (owner: "more blood and gore", approved 2026-12-09), step 1 done, built, uncommitted: GT_GORE=N (default
+  0 = off), GT_GORESCALE (percent, default 180), GT_GORELOG=1. hle.c gt_gore_poll (pad read, game thread): a kill
+  sets enemy slot + 0xB4 = 8 (enemy_dies 3DA90; slots 0xBD4D80 + i * 0x394); the poll then calls the game's own
+  AddEnemyHitCol (7B150) N more times like damage_enemy (3E389) does once: (pos = slot + 0x34 +- 1.2, attach 0,
+  kind 0, death 1, type [slot], scale slot + 0x23C * k). The game's art: BLOODFX2 (effect slots 8/9 in the table at
+  BAE840, spawn 7B0B0 -> StartFXTree 7AF60); types 5 / 0x1D / 0xB / 0x15 use their own non-blood tables, and the
+  low-violence flag [BD4C2C] (0 from game_init_once) swaps blood for magic, so non-bleeding enemies stay clean.
+  A1 test GT_GORE=3: 33 extra sprays, 0 FATAL, bigger red bursts and spray on the floor; they fade like the game's.
+  Sheets out\hdreview\gore_a1_before.png / gore_a1_gore3.png. Found on the way: damage_enemy puts the death skin
+  effect (table BB2F60: DEATHMAGIC/BLOOD/FIRE/ELEC/LIGHT/ACID by damage kind & 0xF) on the body with SetSkinFX 7AA60.
+  NOTE for the owner: this reuses the game's own blood art at run time (nothing distributed), not code-drawn art.
+- GORE step 2 done, built, uncommitted: FLOOR STAINS (owner: "go ahead with the floor stains"). On a kill of a
+  bleeding type (not 5/0x1D/0xB/0x15, low-violence flag 0) gt_gore_poll calls gpu_gore_stain(slot + 0x34, size).
+  gpu_d3d11.c draws up to 64 stains: a flat quad 0.05 above the enemy's feet, code-drawn splat (ragged pool, darker
+  core, drops, grain; OUR art), alpha-blended, depth LESS_EQUAL without write, bias -64/-2, spreads in 0.4 s, full
+  20 s, fades out by 26 s. Drawn through the game's own vertex shader with the projection of the frame's biggest
+  depth-writing 3D draw, at the first 2D draw after the 3D scene (or at the flip), before the FX pass.
+  CAMERA (proven): the game sends view-space vertices; world -> view uses render camera 0 at 0xBEB5E0 (structs
+  0xBEB5E0 + i * 0x18C, get_cam_wpos 247E0): rows right' +0x04, up +0x14, forward +0x24, eye +0x34;
+  view = (right', up, -forward) . (p - eye) (left-handed world). Proof: a whole frame's on-screen vertices mapped
+  back to world put the floor peak at y -2.5 (players stand at -2.55); enemy positions land on their meshes (448
+  vertex hits vs 34 mirrored). BUG FOUND BY THE OWNER IN PLAY: first build had x mirrored (stains slid with the
+  player toward the screen centre); my test shots missed it. TRAP: 0xBED020.. (GetPlayerViewDist's matrix at 0xBED010) has the
+  same rotation but an eye about twice as far: screen positions look right, depth is wrong, stains hide under the floor.
+  A1 GT_GORE=3 (out\shots_gore4): pools on the floor at kill spots, characters draw over them, 0 FATAL.
+  Sheet out\hdreview\gore_a1_floor_stains.png. Only camera 0 is used (split screen not handled).
+- LETTERBOX REMOVED (owner: "nothing is supposed to go into the boxes ... we can just remove the boxes", uncommitted):
+  the black box at the top of the Tower while Sumner speaks (and the start crystals) is the game's cinematic
+  letterbox: an 8x8 black texture blitted as a full-width ortho quad (y 0.75..1.0, colour 1/255). gpu_d3d11.c
+  draw_impl drops 2D quads that are black (<= 0.02), span x -1..1 and touch exactly one of the top / bottom edges
+  (full-screen fades touch both and stay). GT_LETTERBOX=1 keeps them. Checked: Tower speech, bar gone, 0 FATAL.
+  Found on the way: the speech subtitle text IS drawn (CaptionTextSub 1B670 -> 95B00, y 378..407 of 480) but it
+  sits under the HD HUD bar; the owner's video shows nothing in the boxes, so it stays hidden.
+  Owner then reported the END box missing on name entry: not the letterbox filter (it now also needs 300+ 3D draws
+  in the frame, so 2D screens are never touched) but our HD bar: the game draws END as an '@' in the name slot and
+  the bar turned it into '_'. Now kept and drawn as a small framed "END" (draw_hud). Checked in name entry.
+- HUD IN THE CHARACTER'S COLOUR (owner: "yellow wizard gets a yellow hud", uncommitted): draw_hud recolours a joined
+  player's panel slice and turbo arc (invui shader mode 6: luminance x colour x gain) with the colour the game itself
+  tints its panel with (HUD blit group 0 #1 at BCD860 + port*24, ARGB +0x1C; yellow = 803D3D01), normalised to its
+  brightest channel; the ironwork is redrawn bright over it. GT_HUDTINT=0 = old fixed art colours, GT_HUDTINTGAIN
+  percent (default 180; 260 was too loud). Checked yellow only; other colours untested.
+- GORE launcher option (uncommitted): setup.cpp checkbox "Gore" (row 2, x + 545; Classic inventory width 240 -> 215)
+  writes GT_GORE=3 or removes the key; recomplauncher.json "Gore" Off/On (Graphics group, default Off). setup.exe
+  compiles (installer/build.py --skip-package; NOTE it rebuilt dist/ProjectGauntlet-Setup-0.2.8.exe and the 0.2.8
+  zip locally with the old payload: rebuild before any release). Launcher window NOT previewed (preview.ps1 opens
+  it on the primary monitor).
+  NEXT: preview the launcher row on the second monitor; check skeletons / ghosts (non-bleeding: no sprays, no
+  stains) and another realm's floor (slopes: the quad is flat at the enemy's y).

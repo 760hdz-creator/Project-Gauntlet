@@ -154,6 +154,9 @@ void x86_hook(X86Context *c, uint32_t va) {
         return;
     }
     if (va == 0x1B8B0 || va == 0x1B670 || va == 0x1B980 || va == 0x872A0 || va == 0x85990) {   /* caption trace */
+        static int on = -1;
+        if (on < 0) on = getenv("GT_TEXTLOG") != NULL;   /* debug: caption / speech trace */
+        if (!on) return;
         static int n;
         if (va == 0x872A0) {   /* speech state: timer [137BF8], id [137BFC], player [129C20], [137C00], [137C04] */
             static uint32_t last[5];
@@ -173,6 +176,9 @@ void x86_hook(X86Context *c, uint32_t va) {
         return;
     }
     if (va == 0x20B80 || va == 0x20E00 || va == 0x95B00) {   /* text trace: each distinct (va, args, string) once */
+        static int on = -1;
+        if (on < 0) on = getenv("GT_TEXTLOG") != NULL;
+        if (!on) return;
         static uint32_t seen[512][3];
         static int ns;
         uint32_t a[6];
@@ -400,6 +406,59 @@ static void gt_cloud9_poll(X86Context *c) {
         WR32(0xBD4CECu, 1);
     }
     LOG("[cheat] Cloud9 skipped: %d coins given (level needs %d), completed %d\n", k, n, r);
+}
+
+/* GT_GORE=N (option, default 0 = off): more blood when an enemy dies, with the game's own blood effects.
+ * enemy_dies (3DA90; ecx = enemy slot, 0xBD4D80 + i * 0x394) sets slot + 0xB4 = 8; this poll (game thread, pad
+ * read) sees that change and calls AddEnemyHitCol (7B150) N more times, as damage_enemy (3E389) does once:
+ * (pos *, attach (0 = free), damage kind 0 (physical: blood), 1 = death, enemy type [slot], scale). For a death the
+ * game takes BLOODFX2 (effect slots 8 / 9 at BAE840) unless the enemy type does not bleed (5, 0x1D: other tables;
+ * 0xB, 0x15: their own) or the low-violence flag [BD4C2C] is set. The scale (written to the effect node +0x40..+0x48)
+ * is the enemy's own (+0x23C) times GT_GORESCALE percent (default 180); the extra sprays sit up to 1.2 units apart.
+ * Position = slot + 0x34 (enemy_death_fx 3DB10 measures the player distance from it). */
+static void gt_gore_poll(X86Context *c) {
+    static int n = -1, logon; static float k; static uint8_t was[64];
+    if (n < 0) {
+        const char *e = getenv("GT_GORE"); n = e ? atoi(e) : 0; if (n > 8) n = 8;
+        e = getenv("GT_GORESCALE"); k = (e ? (float)atof(e) : 180.0f) / 100.0f;
+        logon = getenv("GT_GORELOG") != NULL;
+    }
+    if (n <= 0) return;
+    if (RD32(0xBD4D60u) != 0x4010u) { memset(was, 0, sizeof was); return; }
+    for (int i = 0; i < 64; i++) {
+        uint32_t en = 0xBD4D80u + (uint32_t)i * 0x394u;
+        int dying = RD32(en + 0xB4u) == 8;
+        if (dying && !was[i]) {
+            float sc; uint32_t w = RD32(en + 0x23Cu); memcpy(&sc, &w, 4);
+            {   /* a stain on the floor where it fell (gpu_d3d11.c draws and fades it); bleeding enemies only: the
+                 * types AddEnemyHitCol keeps off the blood tables (5, 0x1D, 0xB, 0x15) and the low-violence flag */
+                uint32_t ty = RD32(en);
+                if (ty != 5 && ty != 0x1D && ty != 0xB && ty != 0x15 && !RD32(0xBD4C2Cu)) {
+                    float p[3]; memcpy(p, g_mem + en + 0x34u, 12);
+                    float ss = (sc > 0.05f && sc < 20.0f ? sc : 1.0f) * 0.9f * k / 1.8f;
+                    gpu_gore_stain(p[0], p[1], p[2], ss);
+                    if (logon) LOG("[gore] stain at %.1f %.1f %.1f size %.2f\n", p[0], p[1], p[2], ss);
+                }
+            }
+            if (!(sc > 0.05f && sc < 20.0f)) sc = 1.0f;
+            float s2 = sc * k; uint32_t sw; memcpy(&sw, &s2, 4);
+            /* scratch position between the caller's stack and the sub-call stack (which starts 0x400 lower) */
+            uint32_t pos = c->esp - 0x100u;
+            for (int j = 0; j < n; j++) {
+                float p[3]; memcpy(p, g_mem + en + 0x34u, 12);
+                float a = (float)j * 2.39996f + (float)i;
+                if (j) { p[0] += 1.2f * cosf(a); p[2] += 1.2f * sinf(a); }
+                memcpy(g_mem + pos, p, 12);
+                uint32_t args[6] = { pos, 0, 0, 1, RD32(en), sw };
+                X86Context sub = *c;
+                sub.esp = c->esp - 0x400u;
+                guest_call(&sub, 0x7B150, 6, args);
+                if (logon) LOG("[gore] enemy %d type %u at %.1f %.1f %.1f scale %.2f -> fx %d\n", i, RD32(en), p[0], p[1], p[2],
+                               s2, (int)sub.eax);
+            }
+        }
+        was[i] = (uint8_t)dying;
+    }
 }
 
 static int ev_active(const ScriptEv *ev, double now) {
@@ -907,7 +966,7 @@ void x86_hle(X86Context *c, uint32_t va) {
                      * [[item]] == 9 (subtype [+4] 0x32 excluded) and its number at +0xDC (int16). Items at [BD48F8]
                      * (stride 0xF0, count [BD4ACC], +0xC4 == -1 = unused). The debug sound call under
                      * [BD4D60] & 0x8000 is skipped.
-                     * Test cheat (F8 / scripted "exit"): on press, player 0 is moved onto the first active exit.
+                     * Test cheat (F8 / scripted "exit"): on press, every player touches the exit nearest to player 0.
                      * Items and players keep their position at +0x44 (x, y up, z); players also keep pos + (0, 4.4, 0)
                      * at +0x54 and pos + (0, 2.5, 0) at +0x64, which move by the same delta. Collision then finds the
                      * exit, and ProcessItems / do_players run the real exit sequence. */
@@ -918,13 +977,17 @@ void x86_hle(X86Context *c, uint32_t va) {
             uint32_t d = RD32(it);
             if (RD32(d) == 9 && RD32(d + 4) != 0x32) r = (int16_t)RD16(it + 0xDC);
         }
-        int want = p == 0xBB4F60 ? exit_cheat() : 0;
+        /* The cheat touches the exit for every player: all_players_go_to_same_level (67170) only changes the level
+         * when each player in state 1 (playing) or 4 (exiting) is in state 4 on the same exit number, so with two
+         * players touching it for player 0 alone never left the level. The exit is chosen from player 0's position,
+         * so every player gets the same one. */
+        int want = p >= 0xBB4F60 && p < 0xBB4F60 + 4 * 0x6140 && (p - 0xBB4F60) % 0x6140 == 0 ? exit_cheat() : 0;
         if (want) {
             /* the active exit item (type 9; subtype 0x32 = Tower hub pad) nearest to player 0, or the one numbered NUM */
             uint32_t a = RD32(0xBD48F8), best = 0;
             int n = (int)RD32(0xBD4ACC);
             float pp[3], bd = 1e30f;
-            memcpy(pp, g_mem + p + 0x44, 12);
+            memcpy(pp, g_mem + 0xBB4F60 + 0x44, 12);
             static int exitlist = -1, listed_n = -1;
             static double listed_t;
             double now_s = sched_now_100ns() / 1e7;
@@ -954,15 +1017,19 @@ void x86_hle(X86Context *c, uint32_t va) {
             }
             if (best) {
                 WR32(p + 0xA10, best);
-                WR32(best + 0xE0, RD32(best + 0xE0) | 1);
+                /* +0xE0 = mask of the players touching the exit (bit = port): ProcessItems (5429E) only runs the
+                 * exit when it equals the mask of the players in the exit state */
+                WR32(best + 0xE0, RD32(best + 0xE0) | 1u << ((p - 0xBB4F60) / 0x6140));
                 if (RD32(RD32(best) + 4) != 0x32) r = (int16_t)RD16(best + 0xDC);
-                static int logged;
+                static int logged_p[4];
+                int pi = (int)((p - 0xBB4F60) / 0x6140), logged = logged_p[pi]++;
                 /* waves done in the exit's world: byte at p + 0x3474 + slot * 0xE + world (world = num >> 8) */
                 int num = (int16_t)RD16(best + 0xDC), world = num > 0 ? (num >> 8) & 0xF : 0;
-                if (logged++ % 30 == 0) LOG("[cheat] touch exit %X sub %d num %X c4=%04X waves[%d]=%02X dist %.1f ab4=%d e8=%d c10=%d c24=%d cbc=%d\n",
-                    best, RD32(RD32(best) + 4), num & 0xFFFF, RD16(best + 0xC4), world,
+                if (logged % 30 == 0) LOG("[cheat] P%d touch exit %X sub %d num %X c4=%04X waves[%d]=%02X dist %.1f ab4=%d e8=%d c10=%d c24=%d cbc=%d ce0=%d e8s %d %d %d %d\n",
+                    pi + 1, best, RD32(RD32(best) + 4), num & 0xFFFF, RD16(best + 0xC4), world,
                     g_mem[p + 0x3474 + RD32(p + 0xC) * 0xE + world], sqrtf(bd), (int16_t)RD16(p + 0xAB4),
-                    RD32(p + 0xE8), RD32(0xBD4C10), RD32(0xBD4C24), RD32(0xBD4CBC));
+                    RD32(p + 0xE8), RD32(0xBD4C10), RD32(0xBD4C24), RD32(0xBD4CBC), RD32(0xBD4CE0),
+                    RD32(0xBB4F60 + 0xE8), RD32(0xBB4F60 + 0x6140 + 0xE8), RD32(0xBB4F60 + 2 * 0x6140 + 0xE8), RD32(0xBB4F60 + 3 * 0x6140 + 0xE8));
             }
         }
         c->eax = (uint32_t)r;
@@ -1041,6 +1108,7 @@ void x86_hle(X86Context *c, uint32_t va) {
         gt_prefs_poll();
         if ((h & 3) == 0) gt_teleport_poll();
         if ((h & 3) == 0) gt_cloud9_poll(c);
+        if ((h & 3) == 0) gt_gore_poll(c);
         if ((h & 3) == 0) {   /* GT_INVLOG=1: player 0's powerup slots (time, type, flags) when they change */
             static int il = -1; static uint8_t last[31 * 16];
             if (il < 0) { const char *e = getenv("GT_INVLOG"); il = e && *e == '1'; }
@@ -1054,6 +1122,21 @@ void x86_hle(X86Context *c, uint32_t va) {
                             RD32(0xBB4F60u + 0x138u + i * 16), RD32(0xBB4F60u + 0x13Cu + i * 16), g_mem[0xBB4F60u + 0x330u + i]);
                 }
                 memcpy(last, sl, sizeof last);
+            }
+        }
+        {   /* GT_TURBOLOG=1: player 0 turbo meter (+0x98C) and the value its meter shows (+0x990) every 0.25 s, with
+             * the buttons held (proof that a turbo attack empties the HUD arc) */
+            static int on = -1; static uint64_t next;
+            if (on < 0) on = getenv("GT_TURBOLOG") != NULL;
+            uint64_t now = sched_now_100ns();
+            if (on && (h & 3) == 0 && now > next) {
+                next = now + 2500000;
+                uint32_t a = RD32(0xBB4F60u + 0x98C), b = RD32(0xBB4F60u + 0x990); float fa, fb;
+                memcpy(&fa, &a, 4); memcpy(&fb, &b, 4);
+                uint32_t st = ARG(1);
+                LOG("[turbo] t=%.2f meter %.1f shown %.1f buttons %04X analog %02X %02X %02X %02X %02X %02X %02X %02X\n",
+                    now / 1e7, fa, fb, RD16(st + 4), g_mem[st + 6], g_mem[st + 7], g_mem[st + 8], g_mem[st + 9],
+                    g_mem[st + 10], g_mem[st + 11], g_mem[st + 12], g_mem[st + 13]);   /* XINPUT_GAMEPAD at +4 */
             }
         }
         {   /* GT_POSLOG=1: player 0 position (parent-relative floats at +0x44) every 0.5 s (frame-rate research) */

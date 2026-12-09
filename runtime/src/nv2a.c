@@ -388,6 +388,9 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
     }
 }
 
+/* Overlay pictures queued since boot (hdmovie.c: the count at the time a movie file opens is its picture 0). */
+uint32_t nv2a_overlay_count(void) { return ov_frames; }
+
 /* PVIDEO overlay state for the renderer (registers at 0x8900+, two buffers). */
 int nv2a_overlay(NvOverlay *o) {
     if (!ov_frames || (*reg(0x008704) & 1)) return 0;     /* nothing queued yet, or PVIDEO_STOP */

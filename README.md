@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/icon.png" width="160" alt="Project Gauntlet icon">
+
 # Project Gauntlet
 
 **Gauntlet: Dark Legacy (Xbox) rebuilt as a native game for Windows, Linux and Android.**

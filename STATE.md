@@ -1394,3 +1394,7 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - Launcher reskin (installer/setup.cpp): portal art res/portal.jpg (C2PA chunk stripped), GDI+ (gdiplus lib), painted
   main menu PLAY GAME / RECOMP SETTINGS / UPDATE(if any) / EXIT, hub DISPLAY GRAPHICS GAMEPLAY HD TEXTURES CONTROLS
   CHEATS TOOLS BACK, embers always on, footer 8GRAM LABS. Previews: scratchpad preview3.ps1 -Keys "40,13".
+- 2026-12-09 GitHub #6 (LoudSwordfish): HD shop invisible after a level exit (Tower shop fine; A went past it).
+  Cause: shop_active() wanted player status word (+0xE8) == 1; after a level exit it is 5. Now != 0. Verified with
+  out/input_issue6.txt (existing save: Tower, exit cheat into A1, cheat exit, A taps) + GT_GOLD=1: HD shop drawn and
+  driven at the level-end shop (log "[shop] P1 table ... mode 0"). Uncommitted; issue not answered yet.

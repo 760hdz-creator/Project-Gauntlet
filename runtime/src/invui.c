@@ -2043,7 +2043,8 @@ static int shop_active(int port) {
     if (!invui_enabled() || port < 0 || port > 3) return 0;
     if (RD32(VA_GAME_MODE) != 0x4012u || RD32(VA_SHOP_MODE) == 2u || shop_count() == 0) return 0;
     uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
-    return RD32(pl + OFF_PL_JOINED) == 1u && RD32(pl + OFF_PL_SHOP_STATE) == 7u;
+    /* the status word is 1 in the Tower but 5 after a level exit (GitHub issue #6): any non-zero is a player */
+    return RD32(pl + OFF_PL_JOINED) != 0u && RD32(pl + OFF_PL_SHOP_STATE) == 7u;
 }
 
 static void shop_row_text(int row, char *out, size_t cap) {

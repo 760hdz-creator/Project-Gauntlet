@@ -3284,60 +3284,175 @@ static void draw_hud(void) {
 }
 
 /* =========================================================================
- * RECOMP SETTINGS page: the recomp's own options, changed while the game runs (rsettings.c saves them to
- * settings.ini, where the launcher reads them too). Opened with F1 (player 1) or from a player's pause menu; that
- * player's pad drives it: d-pad / stick up and down pick a row, left / right or A change it, B or START closes.
- * While it is open no player's input reaches the game.
- * Only settings that apply at once are here; resolution, MSAA, fullscreen, 60 fps and the HD folder stay in the
- * launcher (they need a restart).
+ * RECOMP SETTINGS page: every launcher setting, in game (rsettings.c saves them to settings.ini, where the launcher
+ * reads them too). Opened with F1 or from the pause menu ("Recomp Settings"). Every player's pad drives it (the
+ * pause menu's [1368F4] is the menu row, not the player). The first view lists the sections (Display, Graphics,
+ * Gameplay, HD Textures, Controls, Cheats); A opens one, B goes back, B or START on the first view closes the page.
+ * In a section: up / down pick a row, left / right or A change it. Rows marked RS_RESTART are read once at start
+ * (window, renderer, players): the page says so. While the page is open no player's input reaches the game.
+ * Keyboard keys and the HD pack folder are only in the launcher (they need a key capture / a folder picker).
  * ========================================================================= */
-typedef struct { const char *label, *key, *help; int n; const char *names[4], *vals[4]; int def; } RsRow;
-static const RsRow kRsRows[] = {
-    { "Radar", "GT_RADAR", "A small radar in the middle of the HUD bar", 2, { "Off", "On" }, { "", "1" }, 0 },
-    { "Gore", "GT_GORE", "More blood, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },
-    { "Hit flash", "GT_HITFLASH", "How bright characters flash when hit", 3, { "Off", "Soft", "Full" }, { "0", "", "100" }, 1 },
-    { "HUD in your colour", "GT_HUDTINT", "Your HUD panel takes your character's colour", 2, { "Off", "On" }, { "0", "" }, 1 },
-    { "Cinematic black bars", "GT_LETTERBOX", "The black bars the game puts over some scenes", 2, { "Off", "On" }, { "", "1" }, 0 },
-    { "Sharpening", "GT_SHARPEN", "Sharper picture", 4, { "Off", "Low", "Medium", "High" }, { "", "30", "60", "100" }, 0 },
+enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX };
+#define RS_RESTART 1
+typedef struct { const char *label, *key, *help; int n; const char *names[6], *vals[6]; int def, flags, type, idx; } RsRow;
+typedef struct { const char *title; const RsRow *rows; int n; } RsMenu;
+
+static const RsRow kRsDisplay[] = {
+    { "Fullscreen", "GT_FULLSCREEN", "Fill the screen (F11 or Alt+Enter also switch)", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Widescreen", "GT_WIDESCREEN", "16:9 picture instead of 4:3", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART },
+    { "60 fps", "GT_FPS", "60 frames a second (off: the original 30)", 2, { "Off", "On" }, { "30", "" }, 1, RS_RESTART },
+    { "Monitor", "GT_MONITOR", "The monitor the game opens on", 5, { "Main", "1", "2", "3", "4" }, { "", "0", "1", "2", "3" }, 0, RS_RESTART },
+    { "Resolution", "GT_SCALE", "Rendering resolution (Auto fits your screen)", 6, { "Auto", "2x", "3x", "4x", "5x", "6x" },
+      { "", "2", "3", "4", "5", "6" }, 0, RS_RESTART },
+    { "Draw distance", "GT_DRAWDIST", "How far the world is drawn", 4, { "Normal", "Far", "Very far", "Max" },
+      { "", "150", "200", "300" }, 0, RS_RESTART },
+    { "Anti-aliasing", "GT_MSAA", "Smooth edges (MSAA)", 4, { "Off", "2x", "4x", "8x" }, { "1", "2", "", "8" }, 2, RS_RESTART },
+    { "Texture filtering", "GT_ANISO", "Sharper textures at an angle", 5, { "Trilinear", "2x", "4x", "8x", "16x" },
+      { "1", "2", "4", "8", "" }, 4, RS_RESTART },
+};
+static const RsRow kRsGraphics[] = {
     { "FXAA", "GT_FXAA", "Smooths edges (on top of MSAA)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "CRT scanlines", "GT_CRT", "An old TV look", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Sharpening", "GT_SHARPEN", "Sharper picture", 4, { "Off", "Low", "Medium", "High" }, { "", "30", "60", "100" }, 0 },
+    { "Hit flash", "GT_HITFLASH", "How bright characters flash when hit", 3, { "Off", "Soft", "Full" }, { "0", "", "100" }, 1 },
 };
-#define RS_ROWS ((int)(sizeof kRsRows / sizeof kRsRows[0]))
-static struct { int open, sel, owner; float anim; uint16_t prev; int prev_a, prev_b; } g_rs;
+static const RsRow kRsGameplay[] = {
+    { "Radar", "GT_RADAR", "A small radar in the middle of the HUD bar", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Gore", "GT_GORE", "More blood, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },
+    { "HUD in your colour", "GT_HUDTINT", "Your HUD panel takes your character's colour", 2, { "Off", "On" }, { "0", "" }, 1 },
+    { "Classic inventory", "GT_INVUI", "The original inventory and shop instead of the HD ones", 2, { "Off", "On" }, { "", "0" }, 0, RS_RESTART },
+};
+static const RsRow kRsHd[] = {
+    { "HD textures", "GT_HDTEX", "The HD texture pack (its folder is set in the launcher)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART, RS_HDTEX },
+};
+#define PADROW(lbl, i) { lbl, "GT_PADMAP", "The button on your controller for this game button", 0, {0}, {0}, 0, 0, RS_PADMAP, i }
+static const RsRow kRsControls[] = {
+    PADROW("Game A", 6), PADROW("Game B", 7), PADROW("Game X", 8), PADROW("Game Y", 9), PADROW("Game Black", 10),
+    PADROW("Game White", 11), PADROW("Game left trigger", 12), PADROW("Game right trigger", 13), PADROW("Game START", 4),
+    PADROW("Game BACK", 5), PADROW("Game d-pad up", 0), PADROW("Game d-pad down", 1), PADROW("Game d-pad left", 2),
+    PADROW("Game d-pad right", 3),
+    { "Reset controller buttons", "GT_PADMAP", "Back to the default buttons (keyboard keys: in the launcher)", 0, {0}, {0}, 0, 0, RS_PADRESET },
+};
+static const RsRow kRsCheats[] = {
+    { "God mode", "GT_GOD", "Health always full", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Max level", "GT_MAXLEVEL", "Level 99", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Max gold", "GT_GOLD", "99,999 gold", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Open all Tower gates", "GT_CRYSTALS", "All crystals", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "All shards and runes", "GT_SHARDS", "Unlocks the final worlds", 2, { "Off", "On" }, { "", "7FE" }, 0 },
+};
+#define RS_N(a) ((int)(sizeof a / sizeof a[0]))
+static const RsMenu kRsMenus[] = {
+    { "DISPLAY", kRsDisplay, RS_N(kRsDisplay) }, { "GRAPHICS", kRsGraphics, RS_N(kRsGraphics) },
+    { "GAMEPLAY", kRsGameplay, RS_N(kRsGameplay) }, { "HD TEXTURES", kRsHd, RS_N(kRsHd) },
+    { "CONTROLS", kRsControls, RS_N(kRsControls) }, { "CHEATS", kRsCheats, RS_N(kRsCheats) },
+};
+#define RS_MENUS RS_N(kRsMenus)
+#define RS_VISIBLE 9
+static struct {
+    int open, menu, sel, top, menu_sel, port;   /* menu -1 = the section list */
+    float anim; uint16_t prev[4]; int prev_a[4], prev_b[4];
+} g_rs = { .menu = -1 };
+
+/* Controller remap (GT_PADMAP: 14 sources for the game's d-pad, START, BACK, A B X Y Black White LT RT, as the
+ * launcher). Sources: XInput button bits 0..9 and 12..15, 16 = LT, 17 = RT, 18 = none. */
+static const int kPadDef[14] = { 0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 9, 8, 16, 17 };
+static const int kPadSrc[17] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 17, 18 };
+static void rs_padmap(int m[14]) {
+    memcpy(m, kPadDef, sizeof kPadDef);
+    const char *e = rs_get("GT_PADMAP");
+    int v[14], k = 0;
+    for (const char *p = e; *p && k < 14;) {
+        char *end; long x = strtol(p, &end, 10);
+        if (end == p || x < 0 || x > 18) return;
+        v[k++] = (int)x;
+        if (*end != ',') break;
+        p = end + 1;
+    }
+    if (k == 14) memcpy(m, v, sizeof v);
+}
+static void rs_padmap_set(const int m[14]) {
+    if (!memcmp(m, kPadDef, sizeof kPadDef)) { rs_set("GT_PADMAP", ""); return; }
+    char s[96]; int o = 0;
+    for (int i = 0; i < 14; i++) o += snprintf(s + o, sizeof s - (size_t)o, i ? ",%d" : "%d", m[i]);
+    rs_set("GT_PADMAP", s);
+}
+/* The name of a host source in the style of the pad on `port` */
+static const char *rs_src_name(int port, int src) {
+    static const char *xb[19] = { "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Start", "Back", "Left stick click",
+        "Right stick click", "LB", "RB", "", "", "A", "B", "X", "Y", "LT", "RT", "None" };
+    static const char *ps[19] = { "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Options", "Share", "L3", "R3",
+        "L1", "R1", "", "", "Cross", "Circle", "Square", "Triangle", "L2", "R2", "None" };
+    static const char *nin[19] = { "D-pad up", "D-pad down", "D-pad left", "D-pad right", "+", "-", "Left stick click",
+        "Right stick click", "L", "R", "", "", "B", "A", "Y", "X", "ZL", "ZR", "None" };
+    uint8_t face[4];
+    int st = pad_sdl_style((uint32_t)port, face);
+    if (src < 0 || src > 18) return "?";
+    return st == PAD_STYLE_PS ? ps[src] : st == PAD_STYLE_NINTENDO ? nin[src] : xb[src];
+}
 
 static int rs_index(const RsRow *r) {   /* the choice the current value matches (default when unset / unknown) */
     const char *v = rs_get(r->key);
+    if (r->type == RS_HDTEX) return strcmp(v, "0") ? 1 : 0;
     for (int i = 0; i < r->n; i++) if (!strcmp(v, r->vals[i])) return i;
     if (!v[0]) return r->def;
     for (int i = 0; i < r->n; i++) if (r->vals[i][0] && atoi(v) == atoi(r->vals[i])) return i;   /* "3" vs "03" */
     return r->def;
 }
 
+static void rs_change(const RsRow *r, int step) {
+    if (r->type == RS_PADRESET) { rs_set("GT_PADMAP", ""); return; }
+    if (r->type == RS_PADMAP) {
+        int m[14], k = 0;
+        rs_padmap(m);
+        for (int i = 0; i < 17; i++) if (kPadSrc[i] == m[r->idx]) k = i;
+        m[r->idx] = kPadSrc[(k + step + 17) % 17];
+        rs_padmap_set(m);
+        return;
+    }
+    int i = (rs_index(r) + step + r->n) % r->n;
+    if (r->type == RS_HDTEX) {
+        char folder[512];
+        rs_ini_get("launcher", "HdFolder", folder, sizeof folder);   /* "" = the default "textures" folder */
+        rs_set(r->key, i ? folder : "0");
+        return;
+    }
+    rs_set(r->key, r->vals[i]);
+    if (!strcmp(r->key, "GT_SHARDS")) rs_set("GT_RUNES", i ? "FFFF" : "");   /* the launcher's cheat sets both */
+}
+
 void invui_rs_toggle(int port) {
-    g_rs.open = !g_rs.open; g_rs.owner = port >= 0 && port < 4 ? port : 0;
-    g_rs.prev = 0xFFFF; g_rs.prev_a = g_rs.prev_b = 1;   /* the press that opened it does not count */
-    LOG("[rs] page %s (player %d)\n", g_rs.open ? "open" : "closed", g_rs.owner + 1);
+    g_rs.open = !g_rs.open;
+    g_rs.menu = -1; g_rs.sel = g_rs.top = 0;
+    g_rs.port = port >= 0 && port < 4 ? port : 0;
+    for (int i = 0; i < 4; i++) { g_rs.prev[i] = 0xFFFF; g_rs.prev_a[i] = g_rs.prev_b[i] = 1; }   /* the press that opened it does not count */
+    LOG("[rs] page %s\n", g_rs.open ? "open" : "closed");
 }
 int invui_rs_open(void) { return g_rs.open; }
 
 /* buttons: bit 0..5 = d-pad up / down / left / right, START, BACK; analog[0] = A, [1] = B */
 int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx, int16_t ly) {
     if (!g_rs.open) return 0;
-    if (port != g_rs.owner) return 1;                           /* the player who opened it drives it; the others wait */
+    if (port < 0 || port > 3) return 1;
     uint16_t b = buttons;
     if (ly > 20000) b |= 1; if (ly < -20000) b |= 2; if (lx < -20000) b |= 4; if (lx > 20000) b |= 8;
-    uint16_t edge = (uint16_t)(b & ~g_rs.prev);
-    int a = analog[0] > 30, bb = analog[1] > 30, a_edge = a && !g_rs.prev_a, b_edge = bb && !g_rs.prev_b;
-    g_rs.prev = b; g_rs.prev_a = a; g_rs.prev_b = bb;
-    if (edge & 1) g_rs.sel = (g_rs.sel + RS_ROWS - 1) % RS_ROWS;
-    if (edge & 2) g_rs.sel = (g_rs.sel + 1) % RS_ROWS;
-    int step = (edge & 8) || a_edge ? 1 : (edge & 4) ? -1 : 0;
-    if (step) {
-        const RsRow *r = &kRsRows[g_rs.sel];
-        int i = (rs_index(r) + step + r->n) % r->n;
-        rs_set(r->key, r->vals[i]);
+    uint16_t edge = (uint16_t)(b & ~g_rs.prev[port]);
+    int a = analog[0] > 30, bb = analog[1] > 30, a_edge = a && !g_rs.prev_a[port], b_edge = bb && !g_rs.prev_b[port];
+    g_rs.prev[port] = b; g_rs.prev_a[port] = a; g_rs.prev_b[port] = bb;
+    if (edge || a_edge || b_edge) g_rs.port = port;   /* prompts follow the pad in use */
+    int n = g_rs.menu < 0 ? RS_MENUS : kRsMenus[g_rs.menu].n;
+    if (edge & 1) g_rs.sel = (g_rs.sel + n - 1) % n;
+    if (edge & 2) g_rs.sel = (g_rs.sel + 1) % n;
+    if (g_rs.sel < g_rs.top) g_rs.top = g_rs.sel;
+    if (g_rs.sel >= g_rs.top + RS_VISIBLE) g_rs.top = g_rs.sel - RS_VISIBLE + 1;
+    if (g_rs.menu < 0) {
+        if (a_edge || (edge & 8)) { g_rs.menu_sel = g_rs.sel; g_rs.menu = g_rs.sel; g_rs.sel = g_rs.top = 0; }
+        else if (b_edge || (edge & 0x10)) { g_rs.open = 0; LOG("[rs] page closed\n"); }
+        return 1;
     }
-    if (b_edge || (edge & 0x10)) { g_rs.open = 0; LOG("[rs] page closed\n"); }
+    int step = (edge & 8) || a_edge ? 1 : (edge & 4) ? -1 : 0;
+    if (step) rs_change(&kRsMenus[g_rs.menu].rows[g_rs.sel], step);
+    if (b_edge) { g_rs.menu = -1; g_rs.sel = g_rs.menu_sel; g_rs.top = 0; }
+    else if (edge & 0x10) { g_rs.open = 0; LOG("[rs] page closed\n"); }
     return 1;
 }
 
@@ -3346,23 +3461,64 @@ static void draw_rs_page(float dt) {
     if (g_rs.anim < 0) g_rs.anim = 0; if (g_rs.anim > 1) g_rs.anim = 1;
     float a = g_rs.anim;
     if (a <= 0.0f) return;
+    int menu = g_rs.menu, sel = g_rs.sel, top = g_rs.top, port = g_rs.port;
+    const RsMenu *m = menu >= 0 && menu < RS_MENUS ? &kRsMenus[menu] : NULL;
+    int n = m ? m->n : RS_MENUS;
+    if (sel >= n) sel = 0;
+    int vis = n < RS_VISIBLE ? n : RS_VISIBLE;
     float lx = -(g_ui.ox / g_ui.scale), lw = g_ui.bb_w / g_ui.scale;   /* the whole window in logical units */
     draw_round_rect(lx, -g_ui.oy / g_ui.scale, lw, g_ui.bb_h / g_ui.scale, 0.0f, 0.0f, 0.0f, 0.0f, 0.62f * a);
-    float w = 380.0f, h = 70.0f + RS_ROWS * 30.0f + 54.0f, x = 320.0f - w * 0.5f, y = 240.0f - h * 0.5f;
+    const float rh = 28.0f, w = 470.0f;
+    float h = 64.0f + RS_VISIBLE * rh + 62.0f, x = 320.0f - w * 0.5f, y = 240.0f - h * 0.5f;
     draw_round_rect(x, y, w, h, 10.0f, 0.07f, 0.05f, 0.09f, 0.94f * a);
     draw_round_border(x, y, w, h, 10.0f, 2.0f, 0.78f, 0.78f, 0.84f, a);
-    draw_text("RECOMP SETTINGS", 320.0f, y + 16.0f, 22.0f, 1, 1.00f, 0.88f, 0.66f, a);
-    float ry = y + 58.0f;
-    for (int i = 0; i < RS_ROWS; i++, ry += 30.0f) {
-        const RsRow *r = &kRsRows[i];
-        int on = i == g_rs.sel, ci = rs_index(r);
-        if (on) draw_round_rect(x + 12.0f, ry - 4.0f, w - 24.0f, 27.0f, 6.0f, 0.36f, 0.16f, 0.48f, 0.85f * a);   /* menu purple */
-        draw_text(r->label, x + 26.0f, ry, 15.0f, 0, on ? 1.0f : 0.86f, on ? 0.96f : 0.80f, on ? 0.88f : 0.70f, a);
-        char v[32]; snprintf(v, sizeof v, on ? "<  %s  >" : "%s", r->names[ci]);
-        draw_text(v, x + w - 26.0f, ry, 15.0f, 2, 1.00f, ci == r->def ? 0.88f : 0.98f, ci == r->def ? 0.66f : 0.40f, a);
+    char title[64];
+    snprintf(title, sizeof title, m ? "RECOMP SETTINGS  -  %s" : "RECOMP SETTINGS", m ? m->title : "");
+    draw_text_fit(title, 320.0f, y + 14.0f, 21.0f, w - 30.0f, 1, 1.00f, 0.88f, 0.66f, a);
+    float ry = y + 54.0f;
+    for (int k = 0; k < vis; k++, ry += rh) {
+        int i = top + k;
+        if (i >= n) break;
+        int on = i == sel;
+        if (on) draw_round_rect(x + 12.0f, ry - 4.0f, w - 24.0f, rh - 2.0f, 6.0f, 0.36f, 0.16f, 0.48f, 0.85f * a);   /* menu purple */
+        float tr = on ? 1.0f : 0.86f, tg = on ? 0.96f : 0.80f, tb = on ? 0.88f : 0.70f;
+        if (!m) {
+            draw_text(kRsMenus[i].title, 320.0f, ry, 15.0f, 1, tr, tg, tb, a);
+            continue;
+        }
+        const RsRow *r = &m->rows[i];
+        draw_text_fit(r->label, x + 26.0f, ry, 15.0f, w * 0.5f - 30.0f, 0, tr, tg, tb, a);
+        char v[48]; const char *val = ""; int is_def = 1;
+        if (r->type == RS_PADMAP) {
+            int pm[14]; rs_padmap(pm);
+            val = rs_src_name(port, pm[r->idx]); is_def = pm[r->idx] == kPadDef[r->idx];
+        } else if (r->type == RS_PADRESET) {
+            val = on ? "Press A" : "";
+        } else {
+            int ci = rs_index(r); val = r->names[ci]; is_def = ci == r->def;
+        }
+        if (r->type == RS_PADRESET) snprintf(v, sizeof v, "%s", val);
+        else snprintf(v, sizeof v, on ? "<  %s  >" : "%s", val);
+        draw_text_fit(v, x + w - 26.0f, ry, 15.0f, w * 0.5f - 30.0f, 2, 1.00f, is_def ? 0.88f : 0.98f, is_def ? 0.66f : 0.40f, a);
     }
-    draw_text(kRsRows[g_rs.sel].help, 320.0f, ry + 6.0f, 12.0f, 1, 0.80f, 0.78f, 0.74f, a);
-    draw_text("Saved for next time too.   B / START: back", 320.0f, ry + 26.0f, 11.0f, 1, 0.62f, 0.60f, 0.58f, a);
+    if (n > vis) {   /* scroll marks */
+        if (top > 0) draw_text("^", x + w - 14.0f, y + 50.0f, 11.0f, 1, 0.80f, 0.78f, 0.74f, a);
+        if (top + vis < n) draw_text("v", x + w - 14.0f, y + 54.0f + RS_VISIBLE * rh - 14.0f, 11.0f, 1, 0.80f, 0.78f, 0.74f, a);
+    }
+    float hy = y + 54.0f + RS_VISIBLE * rh + 4.0f;
+    if (m) {
+        const RsRow *r = &m->rows[sel];
+        char help[160];
+        snprintf(help, sizeof help, "%s%s", r->help, r->flags & RS_RESTART ? "  (next start)" : "");
+        draw_text_fit(help, 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
+    } else {
+        draw_text_fit("Saved for next time too, and shown in the launcher", 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
+    }
+    /* button prompts in the style of the pad in use (Xbox / PlayStation / Nintendo / keyboard) */
+    static const int gb[2] = { 0, 1 };
+    const char *lb[2] = { m ? "Change" : "Open", m ? "Back" : "Close" };
+    float ps = 12.0f, pw = prompts_width(port, gb, lb, 2, ps), px = 320.0f - pw * 0.5f, py = hy + 24.0f;
+    for (int i = 0; i < 2; i++) px = draw_prompt(port, gb[i], lb[i], px, py, ps, 1, a);
 }
 
 /* =========================================================================

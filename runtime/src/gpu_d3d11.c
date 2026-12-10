@@ -2469,6 +2469,19 @@ static void flip_impl(uint32_t addr) {
         static int warned;
         if (warned++ < 4) LOG("[gpu] flip: no surface at %08X\n", addr);
     }
+    {   /* RECOMP SETTINGS > Display > Fullscreen: switch now when the setting changes (F11 stays free in between) */
+        static int fgen = -1, fwant = -1; extern int g_rs_gen;
+        if (fgen != g_rs_gen) {
+            fgen = g_rs_gen;
+            const char *e = getenv("GT_FULLSCREEN");
+            int want = e && *e == '1';
+            if (fwant >= 0 && want != fwant && g_hwnd) {
+                int is = !(GetWindowLongW(g_hwnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW);
+                if (want != is) PostMessageW(g_hwnd, WM_KEYDOWN, VK_F11, 0);
+            }
+            fwant = want;
+        }
+    }
     if (s) invui_draw(dev, ctx, bb_rtv, bb_w, bb_h, s->k, 1, compile);   /* GT_INVUI=1: HD inventory (invui.c) */
     if (s && shot_bb && shot_every > 0 && frame_no % shot_every == 0 && (int)frame_no >= shot_from) {
         ID3D11Texture2D *bb = NULL;

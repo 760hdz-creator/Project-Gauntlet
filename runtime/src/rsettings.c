@@ -71,3 +71,24 @@ void rs_set(const char *key, const char *val) {
     g_rs_gen++;
     LOG("[rs] %s=%s\n", key, val);
 }
+
+/* settings.ini value of `key` in [section] (the launcher's own keys, e.g. [launcher] HdFolder); "" when missing */
+void rs_ini_get(const char *section, const char *key, char *out, size_t cap) {
+    out[0] = 0;
+    FILE *f = fopen("settings.ini", "rb");
+    if (!f) return;
+    char line[1024], want[64];
+    snprintf(want, sizeof want, "[%s]", section);
+    int in = 0; size_t klen = strlen(key);
+    while (fgets(line, sizeof line, f)) {
+        char *q = line; while (*q == ' ' || *q == '\t') q++;
+        if (*q == '[') { in = !strncmp(q, want, strlen(want)); continue; }
+        if (in && !strncmp(q, key, klen) && q[klen] == '=') {
+            char *v = q + klen + 1; size_t n = strcspn(v, "\r\n");
+            if (n >= cap) n = cap - 1;
+            memcpy(out, v, n); out[n] = 0;
+            break;
+        }
+    }
+    fclose(f);
+}

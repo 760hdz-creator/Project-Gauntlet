@@ -23,6 +23,7 @@ static uint32_t (*host_xinput_set_state)(uint32_t, uint16_t *);   /* XINPUT_VIBR
 static void host_xinput_init(void) {
     static int done;
     if (done++) return;
+    { const char *e = getenv("GT_NOHOSTPAD"); if (e && *e == '1') return; }   /* test aid: scripted input only */
     if (pad_sdl_init()) {
         host_xinput_get_state = pad_sdl_get_state;
         host_xinput_set_state = pad_sdl_set_state;
@@ -301,8 +302,10 @@ void x86_hook(X86Context *c, uint32_t va) {
                             * +0x366E for the current game). Worlds 5..13 are gated by 86D40: world 5 needs shards
                             * 0x1FE (the eight realm shards, bits 1..8), world 6 shards 0x3FE and runes 0xFFF,
                             * world 8 shards 0x7FE. GT_SHARDS=<hex> / GT_RUNES=<hex> (test cheats) OR those bits in. */
-        static int sh = -2, ru = -2;
-        if (sh == -2) {
+        static int sh = -2, ru = -2, cgen;
+        extern int g_rs_gen;
+        if (sh == -2 || cgen != g_rs_gen) {   /* RECOMP SETTINGS > Cheats changes them live */
+            cgen = g_rs_gen;
             const char *e = getenv("GT_SHARDS"); sh = e ? (int)strtol(e, NULL, 16) : 0;
             e = getenv("GT_RUNES"); ru = e ? (int)strtol(e, NULL, 16) : 0;
         }
@@ -510,10 +513,14 @@ static void parse_map(const char *name, int *dst, int n, int max) {
     memcpy(dst, v, sizeof *dst * n);
     LOG("[input] %s applied\n", name);
 }
-static void maps_init(void) {
-    static int done;
-    if (done) return;
-    done = 1;
+static void maps_init(void) {   /* again when RECOMP SETTINGS > Controls changes GT_PADMAP (g_rs_gen) */
+    static int gen = -1, kb_def[18], pad_def[14];
+    extern int g_rs_gen;
+    if (gen == g_rs_gen) return;
+    if (gen < 0) { memcpy(kb_def, kb_map, sizeof kb_def); memcpy(pad_def, pad_map, sizeof pad_def); }
+    gen = g_rs_gen;
+    memcpy(kb_map, kb_def, sizeof kb_def);
+    memcpy(pad_map, pad_def, sizeof pad_def);
     parse_map("GT_KEYS", kb_map, 18, 255);
     parse_map("GT_PADMAP", pad_map, 14, 18);
 }
@@ -562,6 +569,9 @@ static void rs_menu_add(uint32_t hdr) {
     WR32(mem + 0x24, mem + sz);
     WR32(mem + 0x28, RS_ACTION);
     WR32(hdr + 0x1C, mem);
+    if (n >= 5) {   /* header +0x34 = item text scale (1.0): six rows at 1.0 run into the title, 0.8 fits the scroll */
+        float f = 0.8f; uint32_t u; memcpy(&u, &f, 4); WR32(hdr + 0x34, u);
+    }
     LOG("[rs] menu %06X: %d items + Recomp Settings at %08X\n", hdr, n, mem);
 }
 static void rs_menu_install(void) {
@@ -736,18 +746,33 @@ static int exit_cheat(void) {
     return 0;
 }
 
-static int pad_reported;   /* insertions reported by XGetDeviceChanges */
+static uint32_t pad_reported;   /* the ports XGetDeviceChanges last reported as inserted */
 
-/* GT_PADS=N: gamepads on ports 0..N-1 (1..4, default 1) */
+/* The game's ports with a controller: port 0 always (keyboard, touch), ports 1..3 while a host pad is connected
+ * there, checked once a second, so a second player's pad shows up (and can join) as on the console.
+ * GT_PADS=N (test aid, the launcher no longer sets it): ports 0..N-1, fixed. */
 static uint32_t pad_mask(void) {
     static int n = -1;
     if (n < 0) {
         const char *e = getenv("GT_PADS");
-        n = e ? atoi(e) : 1;
-        if (n < 1) n = 1;
+        n = e && *e ? atoi(e) : 0;
         if (n > 4) n = 4;
     }
-    return (1u << n) - 1;
+    if (n > 0) return (1u << n) - 1;
+    static uint32_t m = 1; static uint64_t next;
+    uint64_t now = sched_now_100ns();
+    if (now >= next) {
+        next = now + 10000000;
+        host_xinput_init();
+        uint32_t k = 1;
+        for (uint32_t p = 1; p < 4; p++) {
+            HostState h;
+            if (host_xinput_get_state && host_xinput_get_state(p, &h) == 0) k |= 1u << p;
+        }
+        if (k != m) LOG("[pad] controllers on ports %X (was %X)\n", k, m);
+        m = k;
+    }
+    return m;
 }
 static int pad_ok(uint32_t h) { return (h & ~3u) == PAD_HANDLE && (pad_mask() >> (h & 3) & 1); }
 
@@ -1006,8 +1031,8 @@ void x86_hle(X86Context *c, uint32_t va) {
                      * + type; a negative count means "has all" (the per-type maximum at 0x129B0C).
                      * GT_CRYSTALS=1 (test cheat) sets each queried count to the maximum, which opens the Tower gates
                      * (PlayerHasAllCrystals 863D0 reads the same words). */
-        static int cheat = -1;
-        if (cheat < 0) { const char *e = getenv("GT_CRYSTALS"); cheat = e ? atoi(e) : 0; }
+        static int cheat = -1, cgen; extern int g_rs_gen;
+        if (cheat < 0 || cgen != g_rs_gen) { cgen = g_rs_gen; const char *e = getenv("GT_CRYSTALS"); cheat = e ? atoi(e) : 0; }
         uint32_t p = 0xBB4F60 + ARG(0) * 0x6140, type = ARG(1);
         uint32_t w = p + 0xF52 + (RD32(p + 0xC) * 0x12A + type) * 2;
         int max = (int)RD32(0x129B0C + type * 4);
@@ -1120,11 +1145,11 @@ void x86_hle(X86Context *c, uint32_t va) {
         return;
     case 0x10F4C6: { /* BOOL XGetDeviceChanges(type, PDWORD inserted, PDWORD removed) */
         uint32_t ins = ARG(1), rem = ARG(2);
-        int changed = !pad_reported;
-        if (ins) WR32(ins, changed ? pad_mask() : 0);
-        if (rem) WR32(rem, 0);
-        pad_reported = 1;
-        ret_std(c, 3, changed);
+        uint32_t cur = pad_mask(), in = cur & ~pad_reported, out = pad_reported & ~cur;
+        if (ins) WR32(ins, in);
+        if (rem) WR32(rem, out);
+        pad_reported = cur;
+        ret_std(c, 3, (in | out) != 0);
         return;
     }
     case 0x10F447: { /* DWORD XInputSetState(HANDLE, PXINPUT_FEEDBACK): rumble. XINPUT_FEEDBACK_HEADER = dwStatus,
@@ -1230,8 +1255,8 @@ void x86_hle(X86Context *c, uint32_t va) {
         {   /* GT_GOD=1 (test cheat): keep every living player at full health. Health = float at player + 0x3658
              * (players 0xBB4F60, stride 0x6140); max as player_max_health (66EC0): (level - 1) * [1149A8] +
              * [114C50], capped at [114C48], level = player + 0x6108. */
-            static int god = -1;
-            if (god < 0) { const char *e = getenv("GT_GOD"); god = e ? atoi(e) : 0; }
+            static int god = -1, ggen; extern int g_rs_gen;
+            if (god < 0 || ggen != g_rs_gen) { ggen = g_rs_gen; const char *e = getenv("GT_GOD"); god = e ? atoi(e) : 0; }
             if (god) {
                 double k, b; float cap;
                 uint64_t kb = RD64(0x1149A8), bb = RD64(0x114C50); uint32_t cb = RD32(0x114C48);
@@ -1250,7 +1275,8 @@ void x86_hle(X86Context *c, uint32_t va) {
              * GT_GOLD=1: gold (+0x3668, the game caps it at 99999) kept at 99999.
              * GT_MAXLEVEL=1: level (+0x6108) set to 99 with its experience (+0x3664, threshold as ModifyExp 67A30:
              * level n needs n*0x11F8 - 0x1B0D0 above level 60), then PlayerUpdateAtts (61F20) recomputes the stats. */
-            static int gold = -1, maxlv = -1;
+            static int gold = -1, maxlv = -1, mgen; extern int g_rs_gen;
+            if (mgen != g_rs_gen) { mgen = g_rs_gen; gold = maxlv = -1; }
             if (gold < 0) { const char *e = getenv("GT_GOLD"); gold = e && *e == '1'; }
             if (maxlv < 0) { const char *e = getenv("GT_MAXLEVEL"); maxlv = e && *e == '1'; }
             if (gold || maxlv)

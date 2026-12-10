@@ -1401,3 +1401,12 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - RELEASED v0.2.9 (2026-12-09, GitLab + forge + GitHub; setup, Windows zip, Linux package from the tag in WSL ~/gt/rel029):
   new launcher, in-game Recomp Settings, rune/shard counter, #6 fix. #6 comment edited with the release link, closed.
   Pause-menu "Recomp Settings" item: selecting it still not run-tested (F1 path tested).
+- 2026-12-10 v0.2.10: in-game RECOMP SETTINGS = every launcher setting in sections (Display, Graphics, Gameplay, HD
+  Textures, Controls = pad remap GT_PADMAP + reset, Cheats); RS_RESTART rows say "(next start)"; any port drives the
+  page ([1368F4] is the pause menu ROW, not the player); prompts via draw_prompt / input_glyph; pad source names by
+  pad_sdl_style. Live: GT_PADMAP (maps_init re-parses on g_rs_gen), cheats (GOD, GOLD, MAXLEVEL, CRYSTALS,
+  SHARDS/RUNES), GT_FULLSCREEN (flip_impl posts F11 when the value changes). Black bars option removed everywhere.
+  Tower Menu header +0x34 (item text scale) set to 0.8 so six rows fit. pad_mask: port 0 + host pads on 1..3, checked
+  once a second; XGetDeviceChanges reports inserted / removed deltas; GT_PADS now only a test override, launcher
+  option removed (save clears GT_PADS). GT_NOHOSTPAD=1 test aid (scripted input only; the desk DualSense otherwise
+  drives test runs). Not tested: a real second pad, the fullscreen switch from the page.

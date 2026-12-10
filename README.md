@@ -216,8 +216,9 @@ with the HD movies, is coming.
 | START / BACK | Enter / Backspace |
 | | F11 or Alt+Enter: fullscreen |
 
-Xbox, PlayStation, Switch Pro, 8BitDo and most other controllers work. Change the number of players and remap
-buttons in the launcher under **Recomp Settings > Controls**.
+Xbox, PlayStation, Switch Pro, 8BitDo and most other controllers work. Every connected controller is found
+automatically, so more players can join. Remap buttons in the launcher under **Recomp Settings > Controls**, or in
+game (pause, **Recomp Settings > Controls**).
 
 ![Launcher controls page](docs/images/launcher_controls.jpg)
 
@@ -271,8 +272,9 @@ Each player gets their own shop, so up to 4 players can shop at once.
 ## Settings
 
 Open the launcher and choose **Recomp Settings** (Display, Graphics, Gameplay, HD Textures, Controls, Cheats, Tools).
-Many settings also change while you play: pause, then **Recomp Settings** (or press F1). Everything is saved in
-`settings.ini` in the game folder. The launcher window can be resized.
+The same settings are in the game too: pause, then **Recomp Settings** (or press F1), and use your controller or
+keyboard. Most change at once; window and renderer settings (resolution, widescreen, 60 fps, anti-aliasing and
+similar) say "next start". Everything is saved in `settings.ini` in the game folder. The launcher window can be resized.
 
 | Setting | What it does |
 |---|---|
@@ -285,10 +287,9 @@ Many settings also change while you play: pause, then **Recomp Settings** (or pr
 | Gore | More blood, stains on the floor |
 | Radar | A small radar in the middle of the HUD bar (off by default) |
 | HUD in your colour | Your HUD panel takes your hero's colour |
-| Cinematic black bars | The black bars the game puts over some scenes |
 | Classic inventory | The game's original inventory and shop |
 | HD textures | Pick a texture pack folder |
-| Controls | Players, keys and buttons |
+| Controls | Remap controller buttons (keyboard keys in the launcher). Every connected controller is found automatically |
 
 ![Launcher](docs/images/launcher.jpg)
 

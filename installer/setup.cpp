@@ -565,7 +565,7 @@ static BOOL CALLBACK MonEnum(HMONITOR m, HDC, LPRECT, LPARAM) {
 }
 struct ComboSetting { int id; const wchar_t* key; const Choice* c; int n; };
 static ComboSetting kCombos[] = {{ID_SCALE, L"GT_SCALE", kScale, 6}, {ID_MSAA, L"GT_MSAA", kMsaa, 4},
-                                       {ID_ANISO, L"GT_ANISO", kAniso, 5}, {ID_PADS, L"GT_PADS", kPads, 4},
+                                       {ID_ANISO, L"GT_ANISO", kAniso, 5},
                                        {ID_SHARPEN, L"GT_SHARPEN", kSharpen, 4},
                                        {ID_HITFLASH, L"GT_HITFLASH", kHitFlash, 3},
                                        {ID_MONITOR, L"GT_MONITOR", kMonitor, 1},
@@ -618,7 +618,6 @@ static void LoadSettings() {
     SetOn(ID_RADAR, IniGet(g_instDir, L"settings", L"GT_RADAR") == L"1");
     SetOn(ID_GORE, !IniGet(g_instDir, L"settings", L"GT_GORE").empty() && IniGet(g_instDir, L"settings", L"GT_GORE") != L"0");
     SetOn(ID_HUDTINT, IniGet(g_instDir, L"settings", L"GT_HUDTINT") != L"0");   // the HUD in the player's colour is the default
-    SetOn(ID_LETTERBOX, IniGet(g_instDir, L"settings", L"GT_LETTERBOX") == L"1");
     for (int i = 0; i < kNumCheats; i++) SetOn(ID_CH0 + i, !IniGet(g_instDir, L"settings", kCheats[i].key1).empty());
     std::wstring tex = IniGet(g_instDir, L"settings", L"GT_HDTEX"), folder = IniGet(g_instDir, L"launcher", L"HdFolder");
     if (folder.empty() && tex != L"0") folder = tex;
@@ -638,9 +637,9 @@ static void SaveSettings() {
     IniSet(g_instDir, L"settings", L"GT_FPS", IsOn(ID_FPS60) ? L"" : L"30");
     IniSet(g_instDir, L"settings", L"GT_INVUI", IsOn(ID_CLASSICINV) ? L"0" : L"");
     IniSet(g_instDir, L"settings", L"GT_GORE", IsOn(ID_GORE) ? L"3" : L"");
+    IniSet(g_instDir, L"settings", L"GT_PADS", L"");   // the game finds the controllers itself now (old setting removed)
     IniSet(g_instDir, L"settings", L"GT_RADAR", IsOn(ID_RADAR) ? L"1" : L"");   // radar in the HUD bar
     IniSet(g_instDir, L"settings", L"GT_HUDTINT", IsOn(ID_HUDTINT) ? L"" : L"0");
-    IniSet(g_instDir, L"settings", L"GT_LETTERBOX", IsOn(ID_LETTERBOX) ? L"1" : L"");
     for (int i = 0; i < kNumCheats; i++) {
         bool on = IsOn(ID_CH0 + i);
         IniSet(g_instDir, L"settings", kCheats[i].key1, on ? kCheats[i].val1 : L"");
@@ -995,7 +994,7 @@ static void BuildArt(int w, int h) {
     if (g_launcher && g_page == PG_GAMEPLAY) {
         text(x, t + 24, g_titleFont, kAccent, L"Gameplay");
         text(x, t + 84, g_smallFont, kDim, L"Off: the HD item wheel and shop. On: the game's own item menus.");
-        rows({{200, L"Players (gamepads)"}});
+        text(x, t + 200, g_smallFont, kDim, L"Players: every connected controller can join (press START).");
         return;
     }
     if (g_launcher && g_page == PG_HD) {
@@ -1510,13 +1509,11 @@ static void CreateLauncherControls() {
     MakeCheck(L"Gore", ID_GORE, x, t + 180, 310);           // GT_GORE=3: more blood on kills, stains on the floor
     MakeCheck(L"Radar", ID_RADAR, x + 330, t + 180, 310);   // GT_RADAR=1: radar in the HUD bar's centre section
     MakeCheck(L"HUD in your colour", ID_HUDTINT, x, t + 230, 320);
-    MakeCheck(L"Cinematic black bars", ID_LETTERBOX, x + 330, t + 230, 320);
     MakeCombo(ID_SHARPEN, kSharpen, 4, cx, t + 300, cw);
     MakeCombo(ID_HITFLASH, kHitFlash, 3, cx, t + 350, cw);
     back(PG_GRAPHICS);
     // Gameplay
     MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel
-    MakeCombo(ID_PADS, kPads, 4, cx, t + 195, cw);
     back(PG_GAMEPLAY);
     // HD textures
     g_hdUse = MakeCheck(L"Use the HD texture pack", ID_HD_USE, x, t + 130, 400);

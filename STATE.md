@@ -1412,3 +1412,13 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   drives test runs). Not tested: a real second pad, the fullscreen switch from the page.
 - RELEASED v0.2.10 (2026-12-10, GitLab + forge + GitHub). Tag v0.2.10 = a669b10 (Windows setup/zip built there); the
   Linux tarball is from d06f99c (gpu_d3d11.c fullscreen switch wrapped in _WIN32: the tag did not build on Linux).
+- 2026-12-10 1:10 AM PAUSED (user: "pause for tonight"). World texture bulk run at 4940 / 5969 (01:11 AM) (out/world_redraw.log,
+  ~4.2 s each on the RTX 4080 Super, GPU 100 %, 15.4 / 16 GB). It skips files that exist (no --force), so resume with:
+  cd tools/hdtex && HF_HUB_OFFLINE=1 "$USERPROFILE/Projects/gt-hd/.venv/Scripts/python.exe" redraw.py ../../out/hdsrc
+  ../../out/hdpack_gen --base ../../out/hdpack --only ../../out/world_levels.txt --strength 0.5 --cn 0.65 --correct 0.8
+  --cfg 6 --steps 30 --prompt "highly detailed dark fantasy game texture, weathered stone, aged wood, worn metal,
+  realistic materials, hand-painted, sharp focus, crisp detail" >> ../../out/world_redraw.log 2>&1
+  NEXT: (1) finish/verify the run (log errors, count); (2) check the new textures in game (GT_HDTEX=out/hdpack_gen;
+  out/hdpack), MAPS light vs medium; (3) shareable pack (hdpack + hdpack_gen + hdpack_fx + HD movies, ATTRIBUTION.md),
+  ask the user about hosting; (4) still open: 8gramlabs.com homepage card update? (5) v0.2.10 untested: real second pad
+  (hot-plug join), Fullscreen row in the in-game page; remove the [rs] "menu item chosen" debug LOG in hle.c.

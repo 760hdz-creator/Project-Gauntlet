@@ -27,7 +27,7 @@ This project is free, and it stays free. I work on it in my free time. If you'd 
 
 You need your own Xbox copy of the game (a disc image). The installer turns it into a normal PC game. No emulator.
 
-![The game with the new HUD](docs/images/widescreen.jpg)
+![Original textures vs our HD pack: the Desert world](docs/images/game_desert.jpg)
 
 </div>
 
@@ -75,55 +75,65 @@ Everything here is optional or can be switched off in the launcher.
 - **Gore (optional).** More blood, and it stays on the floor.
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
 - **HD texture packs.** Optional; see [HD textures](#hd-textures-optional).
-- **New HUD (coming).** A new bar in your character's colour. It's in the pictures, but not in a release yet The middle box shows the level name and the runestones and shards your group has found, and a boss's health in boss fights.
+- **New HUD (coming).** A new bar in your character's colour. Not in a release yet. The middle box shows the level name and the runestones and shards your group has found, and a boss's health in boss fights.
 - **HD movies (coming).** All 37 movies, 4 times sharper. Not in a release yet.
 - **Updates itself.** The launcher downloads new versions for you.
 
 ## Before and after
 
-Left: the original. Right: Project Gauntlet. Yellow boxes show what changed.
+Left: the original. Right: our HD pack. Yellow boxes show the spot that is zoomed in, and what changed. The HD textures and
+HD movies in these pictures are our own and are not in a release yet.
 
-**New HUD**
+**In the game**
 
-![Original HUD vs new HUD](docs/images/cmp_hud.jpg)
-
-**No more black bars**
-
-![Black bars removed](docs/images/cmp_letterbox.jpg)
-
-**HD movies** (top: the whole picture, bottom: the yellow box zoomed in)
-
-![Original movie vs HD movie](docs/images/cmp_movie_garm.jpg)
+![Mountain: original vs HD](docs/images/game_mountain.jpg)
+![Forest: original vs HD](docs/images/game_forest.jpg)
 
 <details>
-<summary><b>More movie comparisons</b></summary>
+<summary><b>More worlds</b> (castle, ice, temple, province, underworld, battlefield, carnival, sky)</summary>
 
-![Original movie vs HD movie](docs/images/cmp_movie_victory.jpg)
+![Castle: original vs HD](docs/images/game_castle.jpg)
+![Ice: original vs HD](docs/images/game_ice.jpg)
+![Temple: original vs HD](docs/images/game_temple.jpg)
+![Province: original vs HD](docs/images/game_province.jpg)
+![Underworld: original vs HD](docs/images/game_underworld.jpg)
+![Battlefield: original vs HD](docs/images/game_battlefield.jpg)
+![Carnival: original vs HD](docs/images/game_carnival.jpg)
+![Sky: original vs HD](docs/images/game_sky.jpg)
 
 </details>
 
-**HD textures** (left: original, right: HD pack; the yellow box is zoomed in below each picture)
+**Textures up close**
 
-![Courtyard](docs/images/hd_courtyard.jpg)
+![Walls and doors: original vs HD](docs/images/tex_walls.jpg)
 
 <details>
-<summary><b>More texture comparisons</b> (docks, forest, carnival, spire, town, combat, realm map)</summary>
+<summary><b>More textures</b> (ground, wood, plants, metal)</summary>
 
-![Docks](docs/images/hd_docks.jpg)
-![Forest](docs/images/hd_forest.jpg)
-![Carnival](docs/images/hd_carnival.jpg)
-![Spire](docs/images/hd_spire.jpg)
-![Town](docs/images/hd_town.jpg)
-![Combat](docs/images/hd_combat.jpg)
-![Castle map](docs/images/hd_castle_map.jpg)
+![Ground, wood and plants: original vs HD](docs/images/tex_ground.jpg)
+![Brick, leather, metal and fire: original vs HD](docs/images/tex_details.jpg)
 
 </details>
 
-**New features**
+**Portal intro movies**
 
-![Item wheel](docs/images/feat_wheel.jpg)
-![Shop with the Stats tab](docs/images/feat_shop.jpg)
-![Gore option](docs/images/feat_gore.jpg)
+![Graveyard intro: original vs HD](docs/images/movie_graveyard.jpg)
+
+<details>
+<summary><b>More movies</b> (mountain, desert, temple, forest, battlefield, ice, carnival, sky, castle, dwarf)</summary>
+
+![Mountain intro: original vs HD](docs/images/movie_mountain.jpg)
+![Desert intro: original vs HD](docs/images/movie_desert.jpg)
+![Temple intro: original vs HD](docs/images/movie_temple.jpg)
+![Forest intro: original vs HD](docs/images/movie_forest.jpg)
+![Battlefield intro: original vs HD](docs/images/movie_battlefield.jpg)
+![Ice intro: original vs HD](docs/images/movie_ice.jpg)
+![Carnival intro: original vs HD](docs/images/movie_carnival.jpg)
+![Sky intro: original vs HD](docs/images/movie_sky.jpg)
+![Castle intro: original vs HD](docs/images/movie_castle.jpg)
+![Dwarf intro: original vs HD](docs/images/movie_dwarf.jpg)
+
+</details>
 
 ## Install
 
@@ -171,8 +181,6 @@ package.
 </details>
 
 ### Android
-
-![Android: the Tower with the on-screen controls](docs/images/android.jpg)
 
 1. Install the game on your PC first (above).
 2. In the launcher, click **Android...** The first time takes 10 to 20 minutes.

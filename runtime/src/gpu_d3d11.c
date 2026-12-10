@@ -2469,6 +2469,7 @@ static void flip_impl(uint32_t addr) {
         static int warned;
         if (warned++ < 4) LOG("[gpu] flip: no surface at %08X\n", addr);
     }
+#ifdef _WIN32   /* Linux: the SDL window keeps its F11 */
     {   /* RECOMP SETTINGS > Display > Fullscreen: switch now when the setting changes (F11 stays free in between) */
         static int fgen = -1, fwant = -1; extern int g_rs_gen;
         if (fgen != g_rs_gen) {
@@ -2482,6 +2483,7 @@ static void flip_impl(uint32_t addr) {
             fwant = want;
         }
     }
+#endif
     if (s) invui_draw(dev, ctx, bb_rtv, bb_w, bb_h, s->k, 1, compile);   /* GT_INVUI=1: HD inventory (invui.c) */
     if (s && shot_bb && shot_every > 0 && frame_no % shot_every == 0 && (int)frame_no >= shot_from) {
         ID3D11Texture2D *bb = NULL;

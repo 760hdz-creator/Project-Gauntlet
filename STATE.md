@@ -1356,17 +1356,17 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   format 92, sorted by realm) -> out\hdpack_gen, log out\world_redraw.log. Resumable (re-run skips done files).
   MAPS (610, lettering) not started: check a light vs medium sample first (text may smear).
 
-## 2026-12-09 (evening) FIRE / FLAMES (in progress, uncommitted)
-- GT_FIRELOG=1 (gpu_d3d11.c): each additive 3D texture once, with frame, screen position (guest px), HD file.
-  hdtex.c hdtex_path(id); TexEntry.hd_id keeps the entry after swap-in.
-- Hub brazier (screen ~165,70 in the intro): a fire MESH (nv 11) scrolling POWERUPS 32x32 8fef73ef... (the cracked
-  orange pattern = the coals/flame body), glow ball 8c616b11... (64x64, yellow), plus 7977d59c (nv 10). The orange
-  "burst" frames (cdf6.., c259.., bc63.., 1603.., one new texture per frame) sit at the same spot but are the CRYSTAL
-  halos, not flame.
-- 44% of a flame's lit pixels clip at 255 (flat yellow-white): texture changes barely show. tools/hdtex/fire_tex.py
-  (new, procedural seamless fire for 8fef, our own art) -> out/hdpack_fx: no visible change because of the clipping.
-- GT_FIREGAIN=percent scales vertex colour of warm additive draws: also dims the crystal halos (rule too wide).
-  GT_SKIPTEX=prefix,... (debug) skips draws by HD file name: started to find which layer clips, NOT finished:
-  with the SDXL run on the GPU the game runs ~10 fps and frame numbers drift, so frame-matched shots fail.
-- NEXT (GPU free): skip tests 8c61 / 8fef / 7977 at a frame where the brazier shows; limit the gain to the flame
-  layers; then decide: new flame art vs a shader flame. Remove or gate GT_SKIPTEX before commit.
+## 2026-12-09 (evening) FIRE / FLAMES (first fix working, uncommitted)
+- THE FLAME BODY = a895c6f2377f4c19-ee14939c0156bf04-00001993 (64x64 soft puff, additive 302/1), drawn ~10x per
+  brazier in a rising column. Ten round blobs add up to the flat white teardrop. Skip test (GT_SKIPTEX=a895): only
+  coals + glow remain. Other layers: 8c61 = yellow glow ball (every candle/light), 7977 = small tip layer,
+  8fef = coal mesh (no HD in the community pack), bb1a = crystal body, cdf6/c259/bc63/1603 = crystal glow (NOT flame).
+- Fix: tools/hdtex/fire_tex.py sprite(): our own procedural flame tongue (wide base, pointed tip, noisy licks, red
+  edge, yellow core) at 1.1x the original's light (--flame-energy), body 0.56 wide -> out/hdpack_fx. Run with
+  GT_HDTEX="G:/Project Gauntlet/out/hdpack_fx;<community pack>" (first folder wins). Compare: out/hdreview/fire_cmp.png.
+  Result: flame shows tongues and flicker at the tip, less white-out; slightly narrower than the original, owner asked wider+brighter (done 2026-12-09).
+- Debug kept (all off by default): GT_FIRELOG=1 additive 3D once per texture, =2 any blend, =3 also 2D,
+  =4 every textured draw in frame GT_FIREFRAME (no dedupe). Lines print the pack key (TexEntry.key, from
+  hdtex_last_key). Screen "at" = guest px, 640x480 (full 1920x1080 / 3, / 2.25). GT_SKIPTEX now matches pack keys.
+  GT_FIREGAIN (warm additive vertex scale) is no longer needed: remove or leave off.
+- World redraw bulk run paused for the fire tests (~690 done), resumed 7:22 PM (task b8exfv1gd), ETA ~3:00 AM.

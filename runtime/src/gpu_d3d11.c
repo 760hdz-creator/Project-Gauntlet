@@ -1168,7 +1168,8 @@ typedef struct {
     uint32_t last_frame;
     int w, h;
     int hd;   /* HD replacement entry still loading (hdtex.c), or -1 */
-    int hd_id;   /* HD replacement entry (kept after the swap-in), or -1 */
+    int hd_id;
+    char key[48];   /* pack key (logs) */   /* HD replacement entry (kept after the swap-in), or -1 */
     uint32_t made_frame;   /* frame the entry was created (GT_HDLAT: HD swap-in latency) */
     float mean[3]; int has_mean;   /* mean colour * alpha (palettized textures): the colour of the light it emits */
     ID3D11Texture2D *tex; ID3D11ShaderResourceView *srv;
@@ -1468,7 +1469,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         }
     }
     v->addr = addr; v->fmt = fmtw; v->pitch = pitch; v->w = w; v->h = h; v->pal_addr = pal_addr; v->pal_len = pal_len;
-    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->made_frame = frame_no;
+    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no;
     v->has_mean = 0;
     if (f.kind == TF_I8 && pal_len && addr + (uint32_t)w * h <= RAM_SIZE) {   /* texel order does not matter for a mean */
         uint32_t hist[256] = {0};
@@ -1498,6 +1499,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
             for (int x = 0; x < w; x++) lin[y * w + x] = g_mem[addr + (xs[x] | ys[y])];
         v->hd = hdtex_find(lin, w, h, (const uint32_t *)(g_mem + pal_addr), pal_len);
         v->hd_id = v->hd;
+        { extern char hdtex_last_key[48]; snprintf(v->key, sizeof v->key, "%s", hdtex_last_key); }
         free(lin); free(xs); free(ys);
     }
     if (f.kind == TF_I8 && f.swizzled) {   /* GT_TEXRAW=1: dump palettized textures (texture-pack research) */
@@ -2031,13 +2033,12 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         pc.tsz[t][0] = 1.0f / tw; pc.tsz[t][1] = 1.0f / th;
     }
     fx_light_draw(v, nv, srvs[0] && tex_last[0] && tex_last[0]->has_mean ? tex_last[0]->mean : NULL);
-    {   /* GT_SKIPTEX=prefix,prefix (debug): skip draws whose HD replacement file name starts with one of them */
+    {   /* GT_SKIPTEX=prefix,prefix (debug): skip draws whose pack key starts with one of them */
         static char list[256]; static int init;
         if (!init) { init = 1; const char *e = getenv("GT_SKIPTEX"); if (e) snprintf(list, sizeof list, "%s", e); }
         TexEntry *t = srvs[0] ? tex_last[0] : NULL;
-        if (list[0] && t && t->hd_id >= 0) {
-            const char *pth = hdtex_path(t->hd_id), *b = strrchr(pth, '\\'), *b2 = strrchr(pth, '/');
-            b = b2 > b ? b2 : b; b = b ? b + 1 : pth;
+        if (list[0] && t && t->key[0]) {
+            const char *b = t->key;
             for (const char *q = list; *q; ) {
                 const char *c = strchr(q, ','); size_t L = c ? (size_t)(c - q) : strlen(q);
                 if (L && !strncmp(b, q, L)) return;
@@ -2059,12 +2060,14 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     }
     {   /* GT_FIRELOG=1 (debug): each texture drawn additively in 3D, once: its HD file, size and mean colour */
         static int on = -1, n; static uint64_t seen[256];
-        if (on < 0) on = getenv("GT_FIRELOG") != NULL;
-        if (on && n < 256 && tex_last[0] && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1 && kf(K_COMPOSITE + 56) != 0.0f) {
+        if (on < 0) { const char *e = getenv("GT_FIRELOG"); on = e ? atoi(e) : 0; }   /* 2: any blend mode */
+        if (on && n < 256 && tex_last[0] && (on == 4 || (KREG(K_BLEND_EN) & 1)) && (on >= 2 || KREG(K_BLEND_DFACTOR) == 1) && (on == 3 || kf(K_COMPOSITE + 56) != 0.0f)) {   /* 3: 2D too */
             TexEntry *t = tex_last[0]; int dup = 0;
+            static int ff = -2; if (ff == -2) { const char *e = getenv("GT_FIREFRAME"); ff = e ? atoi(e) : -1; }
+            if (on == 4) dup = (int)frame_no != ff; else
             for (int i = 0; i < n; i++) if (seen[i] == t->hash) { dup = 1; break; }
             if (!dup) {
-                seen[n++] = t->hash;
+                if (on != 4) seen[n++] = t->hash;
                 float sx = 0, sy = 0; int m = 0;   /* screen centre of the draw (NDC) */
                 for (uint32_t i = 0; i < nv; i++) {
                     const float *q = v[i].a[0];
@@ -2074,8 +2077,8 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
                     sy += (kf(K_COMPOSITE + 16) * q[0] + kf(K_COMPOSITE + 20) * q[1] + kf(K_COMPOSITE + 24) * q[2] + kf(K_COMPOSITE + 28)) / w;
                     m++;
                 }
-                LOG("[fire] f%u tex %08X %dx%d fmt %X mean %.2f %.2f %.2f nv %u at %.0f %.0f file %s\n", frame_no, t->addr, t->w, t->h, t->fmt,
-                    t->mean[0], t->mean[1], t->mean[2], nv, m ? sx / m : -1, m ? sy / m : -1, t->hd_id >= 0 ? hdtex_path(t->hd_id) : "-");
+                LOG("[fire] f%u tex %08X %dx%d fmt %X mean %.2f %.2f %.2f nv %u %s at %.0f %.0f blend %u %X/%X key %s file %s\n", frame_no, t->addr, t->w, t->h, t->fmt,
+                    t->mean[0], t->mean[1], t->mean[2], nv, kf(K_COMPOSITE + 56) != 0.0f ? "3d" : "2d", m ? sx / m : -1, m ? sy / m : -1, KREG(K_BLEND_EN) & 1, KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), t->key[0] ? t->key : "-", t->hd_id >= 0 ? hdtex_path(t->hd_id) : "-");
             }
         }
     }

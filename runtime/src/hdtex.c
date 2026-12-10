@@ -381,6 +381,8 @@ static uint64_t tex_hash(const uint8_t *idx, int w, int h, int psmt4) {
 
 static int log2i(int v) { int n = 0; while ((1 << n) < v) n++; return n; }
 
+char hdtex_last_key[48];   /* pack key of the last hdtex_find (t8-c8-bits, or t4-c4-bits for 16-colour indices) */
+
 int hdtex_find(const uint8_t *idx, int w, int h, const uint32_t *pal, uint32_t pal_len) {
     if (!hdtex_enabled()) return -1;
     uint32_t gs[256] = {0};
@@ -396,6 +398,8 @@ int hdtex_find(const uint8_t *idx, int w, int h, const uint32_t *pal, uint32_t p
     uint64_t t8 = tex_hash(idx, w, h, 0), t4 = 0, c8 = XXH3_64bits(gs, (size_t)(pal_len < 256 ? pal_len : 256) * 4),
              c4 = XXH3_64bits(gs, 16 * 4);
     if (mx < 16) t4 = tex_hash(idx, w, h, 1);
+    snprintf(hdtex_last_key, sizeof hdtex_last_key, "%llx-%llx-%08x", (unsigned long long)(mx < 16 ? t4 : t8),
+             (unsigned long long)(mx < 16 ? c4 : c8), size_bits | (mx < 16 ? 0x14u : 0x13u));
     struct { uint64_t t, c; uint32_t psm; } tries[4] = {{t8, c8, 0x13}, {t4, c4, 0x14}, {t4, c8, 0x14}, {t8, c4, 0x13}};
     for (int k = 0; k < 4 && id < 0; k++) {
         if (tries[k].psm == 0x14 && mx >= 16) continue;

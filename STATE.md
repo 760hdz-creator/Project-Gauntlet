@@ -1410,3 +1410,5 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   once a second; XGetDeviceChanges reports inserted / removed deltas; GT_PADS now only a test override, launcher
   option removed (save clears GT_PADS). GT_NOHOSTPAD=1 test aid (scripted input only; the desk DualSense otherwise
   drives test runs). Not tested: a real second pad, the fullscreen switch from the page.
+- RELEASED v0.2.10 (2026-12-10, GitLab + forge + GitHub). Tag v0.2.10 = a669b10 (Windows setup/zip built there); the
+  Linux tarball is from d06f99c (gpu_d3d11.c fullscreen switch wrapped in _WIN32: the tag did not build on Linux).

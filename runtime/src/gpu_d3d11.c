@@ -1878,8 +1878,8 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
          * textured quad, all four vertices black (<= 0.02), spanning the full width and touching exactly one of the top or
          * bottom edges (a full-screen black fade touches both and stays), and only after a 3D scene (300+ 3D draws
          * so far this frame): 2D screens such as name entry keep their black boxes. GT_LETTERBOX=1 keeps them all. */
-        static int keep = -1;
-        if (keep < 0) { const char *e = getenv("GT_LETTERBOX"); keep = e && atoi(e) ? 1 : 0; }
+        static int keep = -1, keep_gen; extern int g_rs_gen;
+        if (keep < 0 || keep_gen != g_rs_gen) { keep_gen = g_rs_gen; const char *e = getenv("GT_LETTERBOX"); keep = e && atoi(e) ? 1 : 0; }
         if (!keep && scene_cnt >= 300 && nv == 4 && kf(K_COMPOSITE + 56) == 0.0f && kf(K_COMPOSITE + 48) == 0.0f && kf(K_COMPOSITE + 52) == 0.0f) {
             float x0 = 9, x1 = -9, y0 = 9, y1 = -9; int black = 1;
             for (int k = 0; k < 4; k++) {
@@ -2094,8 +2094,8 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
          * (x2), which clamps to flat white and stays up to ~1 s on knockback/death. GT_HITFLASH=0..100 scales that
          * overlay's opacity (default 35; 100 = as the game draws it, 0 = no flash). The flash texture is a solid 8x8;
          * the death dissolve and spawn effects use the same combiner with 16x16+ noise textures and are left alone. */
-        static int hf = -1;
-        if (hf < 0) { const char *e = getenv("GT_HITFLASH"); hf = e ? atoi(e) : 35; if (hf < 0) hf = 0; if (hf > 100) hf = 100; }
+        static int hf = -1, hf_gen; extern int g_rs_gen;
+        if (hf < 0 || hf_gen != g_rs_gen) { hf_gen = g_rs_gen; const char *e = getenv("GT_HITFLASH"); hf = e ? atoi(e) : 35; if (hf < 0) hf = 0; if (hf > 100) hf = 100; }
         if (hf < 100 && (KREG(K_COMB_CONTROL) & 0xFF) >= 2 && KREG(K_COMB_COLOR_ICW + 4) == 0x09040000 &&
             KREG(K_COMB_ALPHA_ICW + 4) == 0x191C0000 && v[0].a[3][0] > 0.99f && v[0].a[3][1] > 0.99f && v[0].a[3][2] > 0.99f &&
             ((KREG(K_TEX_FORMAT(1)) >> 20) & 0xF) <= 3 && ((KREG(K_TEX_FORMAT(1)) >> 24) & 0xF) <= 3) {
@@ -2277,6 +2277,20 @@ static void present_srv(ID3D11ShaderResourceView *srv, float x, float y, float d
     ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
     ID3D11DeviceContext_PSSetShader(ctx, blit_ps, NULL, 0);
     ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &blit_sampler);
+    {   /* Sharpening / FXAA / CRT can change in game (RECOMP SETTINGS, rsettings.c) */
+        static int pp_gen = -1; extern int g_rs_gen;
+        if (pp_gen != g_rs_gen) {
+            if (pp_gen >= 0) {
+                const char *e;
+                post_pp[0] = (e = getenv("GT_SHARPEN")) ? (float)atoi(e) / 100.f : 0.f;
+                if (post_pp[0] > 1) post_pp[0] = 1;
+                post_pp[1] = (e = getenv("GT_FXAA")) && *e == '1';
+                post_pp[2] = (e = getenv("GT_CRT")) && *e == '1';
+                ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)post_cb, 0, NULL, post_pp, 0, 0);
+            }
+            pp_gen = g_rs_gen;
+        }
+    }
     ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &post_cb);
     if (!srv) return;
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);

@@ -1370,3 +1370,27 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   hdtex_last_key). Screen "at" = guest px, 640x480 (full 1920x1080 / 3, / 2.25). GT_SKIPTEX now matches pack keys.
   GT_FIREGAIN (warm additive vertex scale) is no longer needed: remove or leave off.
 - World redraw bulk run paused for the fire tests (~690 done), resumed 7:22 PM (task b8exfv1gd), ETA ~3:00 AM.
+
+## 2026-12-09 (night) MINIMAP / RADAR (built, uncommitted)
+- invui.c hud_radar(): radar in the bar's centre section (stone under the skull; art u 802, v 176, radius 70 art
+  px). Turned like the screen: right = camera 0 right row (0xBEB5E4), up = forward row (0xBEB604) projected on x/z
+  (same camera as the gore stains). Centre = average of the joined players. Range GT_RADARRANGE (world units to the
+  rim, default 40). GT_RADAR=0 off. GT_RADARLOG=1 dumps the enemy slots and exits every 300 frames.
+- Players: dots in the character colour (hud_player_tint), white edge. Enemies: red dots, in range only; slot in
+  play = +0xB4 in 1..7 (0 = left over from the last level: the hub showed ghosts before this check; 8 = dying;
+  0xFFFFFFFF = never used). Exits: gold pulsing dots, pinned to the rim when far; pads with c4 bit 15 (8000 locked,
+  C000 hidden) skipped, so the hub shows only the open realm pads (8).
+- Tested: hub + A1 (input_char-1_60b.txt), 0 FATAL. Sheet out/hdreview/radar.png. Not yet: 2-4 players, bosses,
+  fog-of-war floor map (idea: floor function 6BBA0).
+
+## 2026-12-09 (late) IN-GAME RECOMP SETTINGS + NEW LAUNCHER
+- Centre box: kills/cleared removed; shows level title (or radar if GT_RADAR=1; boss ring in boss fights).
+- rsettings.c: rs_set writes env + settings.ini, bumps g_rs_gen; radar/gore/hitflash/hudtint/letterbox/sharpen/fxaa/crt re-read live.
+- invui.c RECOMP SETTINGS page (F1, or pause menu item). Owner = player who opened it; others' input held.
+- hle.c rs_menu_add: "Recomp Settings" item (action 7E) inserted after Settings in Tower Menu (121560) and Game Menu (121880);
+  lift.py patch at 604E8 (DoOptions) -> gt_options_action. Item SHOWS in Tower Menu (verified frame). Selecting it NOT yet
+  verified: scripted input never moved the menu cursor (taps land on Settings->Audio and wreck test volumes in
+  out/hdd/.../GameOptions.opt; reset bytes 0/4 to 0x80 after each run). [1368F4] as menu player = unverified guess.
+- Launcher reskin (installer/setup.cpp): portal art res/portal.jpg (C2PA chunk stripped), GDI+ (gdiplus lib), painted
+  main menu PLAY GAME / RECOMP SETTINGS / UPDATE(if any) / EXIT, hub DISPLAY GRAPHICS GAMEPLAY HD TEXTURES CONTROLS
+  CHEATS TOOLS BACK, embers always on, footer 8GRAM LABS. Previews: scratchpad preview3.ps1 -Keys "40,13".

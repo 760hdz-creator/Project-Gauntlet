@@ -17,7 +17,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import bootstrap  # noqa: E402
 
-LIBS = ["user32", "gdi32", "comctl32", "comdlg32", "shell32", "ole32", "uuid", "winhttp", "windowscodecs",
+LIBS = ["user32", "gdi32", "comctl32", "comdlg32", "shell32", "ole32", "uuid", "winhttp", "windowscodecs", "gdiplus",
         "msimg32", "advapi32", "uxtheme"]
 
 

@@ -233,6 +233,15 @@ static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint3
     WR32(handle_out, handle_new(H_FILE, 0, f));
     iosb(io, STATUS_SUCCESS, exists ? 1 : 2); /* FILE_OPENED / FILE_CREATED */
     LOG("[fs] open %s -> %s%s\n", gpath, host, is_dir ? " (dir)" : "");
+    {   /* a level load opens levels\level??\worlds.ps2: the HUD's level info (invui.c) starts over */
+        extern char g_level_file[16]; extern int g_level_epoch;
+        const char *lv = strstr(gpath, "\\levels\\");
+        if (lv && strstr(gpath, "worlds.ps2")) {
+            lv += 8; int n = 0;
+            while (lv[n] && lv[n] != '\\' && n < 15) n++;
+            memcpy(g_level_file, lv, n); g_level_file[n] = 0; g_level_epoch++;
+        }
+    }
     script_file_event(gpath);
     if (!is_dir) hdmovie_open(gpath);
     return STATUS_SUCCESS;

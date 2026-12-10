@@ -154,6 +154,15 @@
       "defaults": { "settings/GT_GORE": "0" }
     },
     {
+      "id": "radar", "label": "Radar", "group": "Graphics",
+      "help": "A small radar in the middle of the HUD bar: you, nearby enemies and the exits.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_RADAR": "0" } },
+        { "label": "On", "set": { "settings/GT_RADAR": "1" } }
+      ],
+      "defaults": { "settings/GT_RADAR": "0" }
+    },
+    {
       "id": "pads", "label": "Players", "group": "Controls",
       "help": "Gamepads in the game. Up to four players on one screen.",
       "choices": [

@@ -20,6 +20,7 @@
 #include <shobjidl.h>
 #include <uxtheme.h>
 #include <wincodec.h>
+#include <gdiplus.h>
 #include <winhttp.h>
 #include <algorithm>
 #include <atomic>
@@ -44,7 +45,10 @@ static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100 };
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_LETTERBOX,
+       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
+// launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
+enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_COUNT };
 #define WM_APP_STATUS (WM_APP + 1)
 #define WM_APP_PROGRESS (WM_APP + 2)
 #define WM_APP_DONE (WM_APP + 3)
@@ -52,7 +56,8 @@ enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP,
 #define WM_APP_UPDATING (WM_APP + 5) // launcher: wp 1 = new setup started (close), 0 = download failed
 #define WM_APP_ANDROID (WM_APP + 6)  // launcher: Android APK build finished (wp 1 = ok; g_error / g_apk)
 
-static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_updBtn;
+static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse;
+static bool g_updAvail, g_updBusy;   // launcher: a newer version exists / it is downloading (the UPDATE menu item)
 static bool g_updating, g_running, g_ok, g_launcher;
 static bool g_portable;   // started by RecompLauncher: everything stays in its data folder (no registry, shortcuts or updates)
 static std::wstring g_instDir;   // launcher: the install folder (the exe's own folder)
@@ -610,7 +615,10 @@ static void LoadSettings() {
     SetOn(ID_CRT, IniGet(g_instDir, L"settings", L"GT_CRT") == L"1");
     SetOn(ID_FPS60, IniGet(g_instDir, L"settings", L"GT_FPS") != L"30");   // 60 fps is the default
     SetOn(ID_CLASSICINV, IniGet(g_instDir, L"settings", L"GT_INVUI") == L"0");   // the HD item wheel is the default
+    SetOn(ID_RADAR, IniGet(g_instDir, L"settings", L"GT_RADAR") == L"1");
     SetOn(ID_GORE, !IniGet(g_instDir, L"settings", L"GT_GORE").empty() && IniGet(g_instDir, L"settings", L"GT_GORE") != L"0");
+    SetOn(ID_HUDTINT, IniGet(g_instDir, L"settings", L"GT_HUDTINT") != L"0");   // the HUD in the player's colour is the default
+    SetOn(ID_LETTERBOX, IniGet(g_instDir, L"settings", L"GT_LETTERBOX") == L"1");
     for (int i = 0; i < kNumCheats; i++) SetOn(ID_CH0 + i, !IniGet(g_instDir, L"settings", kCheats[i].key1).empty());
     std::wstring tex = IniGet(g_instDir, L"settings", L"GT_HDTEX"), folder = IniGet(g_instDir, L"launcher", L"HdFolder");
     if (folder.empty() && tex != L"0") folder = tex;
@@ -629,7 +637,10 @@ static void SaveSettings() {
     IniSet(g_instDir, L"settings", L"GT_CRT", IsOn(ID_CRT) ? L"1" : L"");
     IniSet(g_instDir, L"settings", L"GT_FPS", IsOn(ID_FPS60) ? L"" : L"30");
     IniSet(g_instDir, L"settings", L"GT_INVUI", IsOn(ID_CLASSICINV) ? L"0" : L"");
-    IniSet(g_instDir, L"settings", L"GT_GORE", IsOn(ID_GORE) ? L"3" : L"");   // more blood on kills + floor stains
+    IniSet(g_instDir, L"settings", L"GT_GORE", IsOn(ID_GORE) ? L"3" : L"");
+    IniSet(g_instDir, L"settings", L"GT_RADAR", IsOn(ID_RADAR) ? L"1" : L"");   // radar in the HUD bar
+    IniSet(g_instDir, L"settings", L"GT_HUDTINT", IsOn(ID_HUDTINT) ? L"" : L"0");
+    IniSet(g_instDir, L"settings", L"GT_LETTERBOX", IsOn(ID_LETTERBOX) ? L"1" : L"");
     for (int i = 0; i < kNumCheats; i++) {
         bool on = IsOn(ID_CH0 + i);
         IniSet(g_instDir, L"settings", kCheats[i].key1, on ? kCheats[i].val1 : L"");
@@ -692,8 +703,10 @@ static HDC g_artDC;
 static HBITMAP g_artBmp;
 static HFONT g_font, g_titleFont, g_smallFont;
 static HBRUSH g_fieldBrush, g_panelBrush, g_artBrush;   // g_artBrush: the panel art, behind labels
-static const COLORREF kText = RGB(232, 240, 220), kDim = RGB(160, 180, 150), kAccent = RGB(140, 255, 60);
+// the portal art's palette: wheat text, gold accents, firebrick for the selected item
+static const COLORREF kText = RGB(245, 222, 179), kDim = RGB(200, 168, 128), kAccent = RGB(240, 192, 80);
 static int S(int v) { return (int)lround(v * g_scale); }
+static float SF(float v) { return (float)(v * g_scale); }
 
 static HBITMAP LoadArt(int w, int h) {
     HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_INSTALLER_BG), RT_RCDATA);
@@ -742,8 +755,9 @@ static const PadSrc kSrc[] = {{L"D-pad up", 0}, {L"D-pad down", 1}, {L"D-pad lef
                               {L"RT", 17}, {L"(none)", 18}};
 static const int kNumSrc = sizeof kSrc / sizeof kSrc[0];
 static int g_keys[18], g_padm[14], g_capture = -1, g_page;
-static std::vector<HWND> g_pageCtl[3];   // 0 main, 1 controls, 2 cheats
-static std::vector<bool> g_mainVis;
+static std::vector<HWND> g_pageCtl[PG_COUNT];   // each page's controls (PG_*)
+static int g_menuSel, g_tick;   // painted menus: the selected item; ember animation frame
+static bool Painted(int page) { return page == PG_MAIN || page == PG_HUB; }
 
 static std::wstring KeyName(int vk) {
     if (!vk) return L"(none)";
@@ -807,20 +821,87 @@ static void CaptureKey(int vk) {
 static void RebuildArt();
 static void ShowPage(int page) {
     if (page == g_page) return;
-    if (g_page == 0) {   // remember which main controls were visible (Update shows only when there is one)
-        g_mainVis.clear();
-        for (HWND c : g_pageCtl[0]) { g_mainVis.push_back(IsWindowVisible(c) != 0); ShowWindow(c, SW_HIDE); }
-    } else {
-        for (HWND c : g_pageCtl[g_page]) ShowWindow(c, SW_HIDE);
-    }
-    if (page == 0)
-        for (size_t i = 0; i < g_pageCtl[0].size(); i++) ShowWindow(g_pageCtl[0][i], g_mainVis[i] ? SW_SHOW : SW_HIDE);
-    else
-        for (HWND c : g_pageCtl[page]) ShowWindow(c, SW_SHOW);
+    for (HWND c : g_pageCtl[g_page]) ShowWindow(c, SW_HIDE);
+    for (HWND c : g_pageCtl[page]) ShowWindow(c, SW_SHOW);
     g_page = page;
     g_capture = -1;
+    g_menuSel = 0;
     RebuildArt();
-    SetFocus(GetDlgItem(g_wnd, page == 1 ? ID_CTL_BACK : page == 2 ? ID_CH_BACK : ID_PLAY));
+    if (Painted(page)) SetFocus(g_wnd);
+    else SetFocus(GetDlgItem(g_wnd, page == PG_CONTROLS ? ID_CTL_BACK : page == PG_CHEATS ? ID_CH_BACK : ID_BACK0 + page));
+}
+
+// GDI+ text centred on (cx, cy) in art pixels, size in art pixels (the launcher's title and menus)
+static void GpText(Gdiplus::Graphics& g, const wchar_t* s, float cx, float cy, float size, const Gdiplus::Brush& b,
+                   bool serif = true, float w = 640) {
+    Gdiplus::FontFamily ff(serif ? L"Georgia" : L"Segoe UI");
+    Gdiplus::Font f(&ff, SF(size), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::StringFormat fmt;
+    fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+    fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    g.DrawString(s, -1, &f, Gdiplus::RectF(SF(cx - w / 2), SF(cy - size), SF(w), SF(size * 2)), &fmt, &b);
+}
+static const Gdiplus::Color kWheat(245, 222, 179), kBurly(222, 184, 135), kGold(255, 215, 0), kPeru(205, 133, 63),
+    kChiffon(255, 250, 205);
+static const float kMenuCX = 337;   // centre of the menu column (the dark wall left of the portal)
+
+// The painted menus (main page, Recomp Settings)
+struct MItem { const wchar_t* text; int id; };
+static std::vector<MItem> MenuItems() {
+    if (g_page == PG_HUB)
+        return {{L"DISPLAY", ID_PG_DISPLAY}, {L"GRAPHICS", ID_PG_GRAPHICS}, {L"GAMEPLAY", ID_PG_GAMEPLAY},
+                {L"HD TEXTURES", ID_PG_HD}, {L"CONTROLS", ID_CONTROLS}, {L"CHEATS", ID_CHEATS}, {L"TOOLS", ID_PG_TOOLS},
+                {L"BACK", ID_HUB_BACK}};
+    std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"RECOMP SETTINGS", ID_SETTINGS}};
+    if (g_updAvail) v.push_back({g_updBusy ? L"DOWNLOADING..." : L"UPDATE", ID_UPDATE});
+    v.push_back({L"EXIT", ID_EXIT});
+    return v;
+}
+static void MenuGeo(float& y0, float& step, float& h) {
+    if (g_page == PG_HUB) { y0 = 214; step = 74; h = 58; }
+    else { y0 = 361; step = 85; h = 67; }
+}
+static int MenuHit(int px, int py) {   // client pixels -> item, -1 = none
+    float x = px / (float)g_scale, y = py / (float)g_scale, y0, step, h;
+    MenuGeo(y0, step, h);
+    int n = (int)MenuItems().size();
+    for (int i = 0; i < n; i++)
+        if (x >= kMenuCX - 222 && x <= kMenuCX + 222 && y >= y0 + i * step && y < y0 + i * step + h) return i;
+    return -1;
+}
+static void DrawMenu(Gdiplus::Graphics& g) {
+    auto items = MenuItems();
+    float y0, step, h;
+    MenuGeo(y0, step, h);
+    if (g_menuSel >= (int)items.size()) g_menuSel = (int)items.size() - 1;
+    for (int i = 0; i < (int)items.size(); i++) {
+        float y = y0 + i * step, l = kMenuCX - 222, r = kMenuCX + 222, k = h * 0.37f;
+        bool hot = i == g_menuSel;
+        Gdiplus::PointF pt[6] = {{SF(l), SF(y + h / 2)}, {SF(l + k), SF(y)},     {SF(r - k), SF(y)},
+                                 {SF(r), SF(y + h / 2)}, {SF(r - k), SF(y + h)}, {SF(l + k), SF(y + h)}};
+        Gdiplus::LinearGradientBrush fill(Gdiplus::PointF(0, SF(y)), Gdiplus::PointF(0, SF(y + h)),
+                                          hot ? Gdiplus::Color(178, 34, 34) : Gdiplus::Color(235, 51, 35, 43),
+                                          hot ? Gdiplus::Color(65, 11, 6) : Gdiplus::Color(235, 0, 0, 0));
+        g.FillPolygon(&fill, pt, 6);
+        Gdiplus::Pen pen(hot ? kGold : kPeru, std::max(1.0f, SF(1.6f)));
+        g.DrawPolygon(&pen, pt, 6);
+        std::wstring t = hot ? std::wstring(L"\u25C6   ") + items[i].text + L"   \u25C6" : items[i].text;
+        Gdiplus::SolidBrush tb(hot ? kChiffon : kWheat);
+        GpText(g, t.c_str(), kMenuCX, y + h / 2, h * 0.37f, tb, true, 440);
+    }
+}
+// Embers rising from the portal (always on)
+static void DrawEmbers(Gdiplus::Graphics& g) {
+    float minX = Painted(g_page) || !g_launcher ? 0 : (float)kPanel.right + 12;
+    for (int i = 0; i < 85; i++) {
+        int t = (g_tick * (1 + i % 3) + i * 79) % 480;
+        float x = (610 + (i * 103) % 660 + (float)std::sin(t * 0.025 + i) * 16) * 1.25f, y = (694 - t) * 1.25f;
+        if (x < minX) continue;
+        Gdiplus::SolidBrush b(Gdiplus::Color((BYTE)((480 - t) / 2), 255, 175, 60));
+        g.FillEllipse(&b, SF(x), SF(y), SF((i % 3 + 1) * 1.9f), SF(4.2f));
+    }
 }
 
 // The art with the darkened panel painted in (kept in g_artDC; WM_PAINT copies it).
@@ -831,17 +912,41 @@ static void BuildArt(int w, int h) {
     if (!g_artBmp) g_artBmp = CreateCompatibleBitmap(screen, w, h);
     SelectObject(g_artDC, g_artBmp);
     ReleaseDC(nullptr, screen);
+    if (g_launcher && Painted(g_page)) {   // title over the art; the menu itself is painted in WM_PAINT
+        Gdiplus::Graphics g(g_artDC);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        Gdiplus::SolidBrush burly(kBurly), wheat(kWheat), brown(Gdiplus::Color(139, 69, 19));
+        if (g_page == PG_MAIN) {
+            GpText(g, L"\u25C6    R E C O M P I L E D    \u25C6", kMenuCX, 99, 17.5f, burly, false);
+            GpText(g, L"GAUNTLET", kMenuCX, 192, 92, brown);
+            Gdiplus::LinearGradientBrush gold(Gdiplus::PointF(0, SF(140)), Gdiplus::PointF(0, SF(236)), kChiffon,
+                                              Gdiplus::Color(184, 134, 11));
+            GpText(g, L"GAUNTLET", kMenuCX, 187, 92, gold);
+            GpText(g, L"D A R K    L E G A C Y", kMenuCX, 268, 40, wheat);
+        } else {
+            GpText(g, L"RECOMP SETTINGS", kMenuCX, 112, 50, brown);
+            Gdiplus::LinearGradientBrush gold(Gdiplus::PointF(0, SF(80)), Gdiplus::PointF(0, SF(140)), kChiffon,
+                                              Gdiplus::Color(184, 134, 11));
+            GpText(g, L"RECOMP SETTINGS", kMenuCX, 109, 50, gold);
+            GpText(g, L"Saved at once. Many also change in game: pause, then Recomp Settings.", kMenuCX, 166, 16, burly,
+                   false, 700);
+        }
+        std::wstring foot = L"8GRAM LABS    /    VERSION " + std::wstring(kVersion);
+        GpText(g, foot.c_str(), kMenuCX, 852, 15, burly, false);
+        return;
+    }
     RECT p = {S(kPanel.left), S(kPanel.top), S(kPanel.right), S(kPanel.bottom)};
     HDC tmp = CreateCompatibleDC(g_artDC);
     HBITMAP b = CreateCompatibleBitmap(g_artDC, 1, 1);
     HGDIOBJ old = SelectObject(tmp, b);
-    SetPixel(tmp, 0, 0, RGB(4, 10, 6));
-    BLENDFUNCTION bf = {AC_SRC_OVER, 0, 200, 0};
+    SetPixel(tmp, 0, 0, RGB(12, 6, 10));
+    BLENDFUNCTION bf = {AC_SRC_OVER, 0, 210, 0};
     GdiAlphaBlend(g_artDC, p.left, p.top, p.right - p.left, p.bottom - p.top, tmp, 0, 0, 1, 1, bf);
     SelectObject(tmp, old);
     DeleteObject(b);
     DeleteDC(tmp);
-    HPEN pen = CreatePen(PS_SOLID, std::max(1, S(2)), RGB(70, 140, 40));
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, S(2)), RGB(205, 133, 63));
     HGDIOBJ op = SelectObject(g_artDC, pen), ob = SelectObject(g_artDC, GetStockObject(NULL_BRUSH));
     Rectangle(g_artDC, p.left, p.top, p.right, p.bottom);
     SelectObject(g_artDC, op); SelectObject(g_artDC, ob);
@@ -871,25 +976,43 @@ static void BuildArt(int w, int h) {
         }
         return;
     }
-    if (g_launcher) {
-        text(x, t + 24, g_titleFont, kAccent, L"Project Gauntlet");
-        {   // long install paths end in an ellipsis inside the panel
-            std::wstring v = L"Version " + std::wstring(kVersion) + L"   " + g_instDir;
-            SelectObject(g_artDC, g_smallFont);
-            SetTextColor(g_artDC, kDim);
-            RECT r = {S(x), S(t + 84), S(kPanel.right - 20), S(t + 120)};
-            DrawTextW(g_artDC, v.data(), (int)v.size(), &r, DT_SINGLELINE | DT_PATH_ELLIPSIS | DT_NOPREFIX);
-        }
-        text(x, t + 262, g_font, kAccent, L"Display");
-        text(x, t + 371, g_font, kText, L"Monitor");
-        text(x, t + 407, g_font, kText, L"Resolution");
-        text(x, t + 443, g_font, kText, L"Draw distance");
-        text(x, t + 479, g_font, kText, L"Anti-aliasing");
-        text(x, t + 515, g_font, kText, L"Texture filtering");
-        text(x, t + 551, g_font, kText, L"Sharpening");
-        text(x, t + 587, g_font, kText, L"Hit flash");
-        text(x, t + 623, g_font, kText, L"Players (gamepads)");
-        text(x, t + 662, g_font, kAccent, L"HD textures");
+    auto rows = [&](const std::vector<std::pair<int, const wchar_t*>>& r) {
+        for (auto& [y, l] : r) text(x, t + y, g_font, kText, l);
+    };
+    if (g_launcher && g_page == PG_DISPLAY) {
+        text(x, t + 24, g_titleFont, kAccent, L"Display");
+        text(x, t + 84, g_smallFont, kDim, L"Used when the game starts. F11 also switches fullscreen in game.");
+        rows({{200, L"Monitor"}, {250, L"Resolution"}, {300, L"Draw distance"}, {350, L"Anti-aliasing"},
+              {400, L"Texture filtering"}});
+        return;
+    }
+    if (g_launcher && g_page == PG_GRAPHICS) {
+        text(x, t + 24, g_titleFont, kAccent, L"Graphics");
+        text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
+        rows({{305, L"Sharpening"}, {355, L"Hit flash"}});
+        return;
+    }
+    if (g_launcher && g_page == PG_GAMEPLAY) {
+        text(x, t + 24, g_titleFont, kAccent, L"Gameplay");
+        text(x, t + 84, g_smallFont, kDim, L"Off: the HD item wheel and shop. On: the game's own item menus.");
+        rows({{200, L"Players (gamepads)"}});
+        return;
+    }
+    if (g_launcher && g_page == PG_HD) {
+        text(x, t + 24, g_titleFont, kAccent, L"HD Textures");
+        text(x, t + 84, g_smallFont, kDim, L"A PCSX2-format pack: pick the folder with its PNG replacements.");
+        return;
+    }
+    if (g_launcher && g_page == PG_TOOLS) {
+        text(x, t + 24, g_titleFont, kAccent, L"Tools");
+        text(x + 350, t + 165, g_smallFont, kDim, L"The game's log, for bug reports");
+        text(x + 350, t + 235, g_smallFont, kDim, L"An APK for Android phones");
+        text(x + 350, t + 305, g_smallFont, kDim, L"Removes the game from this PC");
+        SelectObject(g_artDC, g_smallFont);
+        SetTextColor(g_artDC, kDim);
+        std::wstring v = L"Version " + std::wstring(kVersion) + L"   " + g_instDir;
+        RECT r = {S(x), S(t + 400), S(kPanel.right - 20), S(t + 436)};
+        DrawTextW(g_artDC, v.data(), (int)v.size(), &r, DT_SINGLELINE | DT_PATH_ELLIPSIS | DT_NOPREFIX);
         return;
     }
     text(x, t + 24, g_titleFont, kAccent, g_updating ? L"Update Project Gauntlet" : L"Install Project Gauntlet");
@@ -899,6 +1022,16 @@ static void BuildArt(int w, int h) {
     if (!g_updating) text(x, t + 330, g_font, kText, L"HD texture pack folder (optional, PCSX2 format)");
 }
 
+// Every control's place in art pixels and its font, so a resized window can lay them out again (Relayout)
+struct Placed { HWND c; int x, y, w, h, font; };   // font: 0 g_font, 1 g_smallFont, 2 g_titleFont
+static std::vector<Placed> g_placed;
+static HFONT FontOf(int f) { return f == 1 ? g_smallFont : f == 2 ? g_titleFont : g_font; }
+static void MakeFonts() {
+    for (HFONT f : {g_font, g_smallFont, g_titleFont}) if (f) DeleteObject(f);
+    g_font = CreateFontW(-S(22), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    g_smallFont = CreateFontW(-S(18), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    g_titleFont = CreateFontW(-S(44), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+}
 static HWND Make(const wchar_t* cls, const wchar_t* text, DWORD style, int id, int x, int y, int w, int h,
                  HFONT font = nullptr) {
     LONG_PTR kind = 0;
@@ -910,6 +1043,7 @@ static HWND Make(const wchar_t* cls, const wchar_t* text, DWORD style, int id, i
                              (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
     SendMessageW(c, WM_SETFONT, (WPARAM)(font ? font : g_font), TRUE);
     if (kind) SetWindowLongPtrW(c, GWLP_USERDATA, kind);
+    g_placed.push_back({c, x, y, w, h, font == g_smallFont ? 1 : font == g_titleFont ? 2 : 0});
     return c;
 }
 // Lines the art brush up with control c, so its background is the art behind it.
@@ -931,11 +1065,11 @@ static void DrawButton(const DRAWITEMSTRUCT* di) {
     SelectObject(dc, (HFONT)SendMessageW(di->hwndItem, WM_GETFONT, 0, 0));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, dis ? kDim : kText);
-    HPEN pen = CreatePen(PS_SOLID, std::max(1, S(2)), focus ? kAccent : RGB(80, 150, 45));
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, S(2)), focus ? kAccent : RGB(205, 133, 63));
     HGDIOBJ op = SelectObject(dc, pen);
     if (kind & 2) {   // toggle: box + label
         int b = S(24), y0 = (r.top + r.bottom - b) / 2;
-        HBRUSH fill = CreateSolidBrush(RGB(18, 26, 18));
+        HBRUSH fill = CreateSolidBrush(RGB(26, 16, 22));
         HGDIOBJ ob = SelectObject(dc, fill);
         Rectangle(dc, r.left + S(2), y0, r.left + S(2) + b, y0 + b);
         SelectObject(dc, ob);
@@ -948,12 +1082,19 @@ static void DrawButton(const DRAWITEMSTRUCT* di) {
         }
         RECT tr = {r.left + b + S(14), r.top, r.right, r.bottom};
         DrawTextW(dc, text, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-    } else {          // push button
-        HBRUSH fill = CreateSolidBrush(dis ? RGB(16, 22, 16) : down ? RGB(60, 120, 35) : RGB(26, 50, 20));
-        HGDIOBJ ob = SelectObject(dc, fill);
-        RoundRect(dc, r.left + 1, r.top + 1, r.right - 1, r.bottom - 1, S(10), S(10));
-        SelectObject(dc, ob);
-        DeleteObject(fill);
+    } else {          // push button: the menu's hexagon
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        float L = r.left + 1.0f, T = r.top + 1.0f, R = r.right - 2.0f, B = r.bottom - 2.0f, M = (T + B) / 2, k = (B - T) * 0.37f;
+        Gdiplus::PointF pt[6] = {{L, M}, {L + k, T}, {R - k, T}, {R, M}, {R - k, B}, {L + k, B}};
+        bool hot = (focus || down) && !dis;
+        Gdiplus::LinearGradientBrush fill(Gdiplus::PointF(0, T), Gdiplus::PointF(0, B + 1),
+                                          dis ? Gdiplus::Color(30, 22, 26) : hot ? Gdiplus::Color(178, 34, 34) : Gdiplus::Color(51, 35, 43),
+                                          dis ? Gdiplus::Color(10, 6, 8) : hot ? Gdiplus::Color(65, 11, 6) : Gdiplus::Color(0, 0, 0));
+        g.FillPolygon(&fill, pt, 6);
+        Gdiplus::Pen p(hot ? kGold : kPeru, std::max(1.0f, SF(1.6f)));
+        g.DrawPolygon(&p, pt, 6);
+        SetTextColor(dc, dis ? kDim : hot ? RGB(255, 250, 205) : kText);
         DrawTextW(dc, text, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
     SelectObject(dc, op);
@@ -1043,10 +1184,22 @@ static bool LauncherCommand(HWND h, int id, int code) {
         if (code == CBN_SELCHANGE && sel >= 0 && sel < kNumSrc) { g_padm[id - ID_PADM0] = kSrc[sel].v; SaveMaps(); }
         return true;
     }
+    if (id >= ID_BACK0 && id < ID_BACK0 + (int)PG_COUNT) { ShowPage(PG_HUB); return true; }
     switch (id) {
-    case ID_CONTROLS: ShowPage(1); return true;
-    case ID_CTL_BACK: case ID_CH_BACK: ShowPage(0); return true;
-    case ID_CHEATS: ShowPage(2); return true;
+    case ID_SETTINGS: ShowPage(PG_HUB); return true;
+    case ID_HUB_BACK: ShowPage(PG_MAIN); return true;
+    case ID_PG_DISPLAY: ShowPage(PG_DISPLAY); return true;
+    case ID_PG_GRAPHICS: ShowPage(PG_GRAPHICS); return true;
+    case ID_PG_GAMEPLAY: ShowPage(PG_GAMEPLAY); return true;
+    case ID_PG_HD: ShowPage(PG_HD); return true;
+    case ID_PG_TOOLS: ShowPage(PG_TOOLS); return true;
+    case ID_EXIT: PostMessageW(h, WM_CLOSE, 0, 0); return true;
+    case IDCANCEL:   // Esc on a page with controls: back to Recomp Settings
+        if (!Painted(g_page)) ShowPage(PG_HUB);
+        return true;
+    case ID_CONTROLS: ShowPage(PG_CONTROLS); return true;
+    case ID_CTL_BACK: case ID_CH_BACK: ShowPage(PG_HUB); return true;
+    case ID_CHEATS: ShowPage(PG_CHEATS); return true;
     case ID_LOGS: {   // the game log (out\gauntlet.log), selected in Explorer; the folder if there is no log yet
         std::wstring log = g_instDir + L"\\out\\gauntlet.log";
         if (Exists(log)) ShellExecuteW(h, nullptr, L"explorer.exe", (L"/select,\"" + log + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
@@ -1066,8 +1219,9 @@ static bool LauncherCommand(HWND h, int id, int code) {
         else MessageBoxW(h, (L"Could not start " + g_instDir + L"\\gauntlet.exe.").c_str(), kAppName, MB_OK | MB_ICONERROR);
         return true;
     case ID_UPDATE:
-        if (g_worker.joinable()) return true;
-        EnableWindow(g_updBtn, FALSE);
+        if (g_worker.joinable() || !g_updAvail || g_updBusy) return true;
+        g_updBusy = true;
+        InvalidateRect(h, nullptr, FALSE);
         SetWindowTextW(g_status, (L"Downloading version " + Widen(g_upd.tag) + L"...").c_str());
         g_worker = std::thread(DownloadUpdate);
         return true;
@@ -1091,7 +1245,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_HD_EDIT:
         if (code == EN_KILLFOCUS) { UpdateHdStatus(); SaveSettings(); }
         return true;
-    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE:
+    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE: case ID_RADAR: case ID_HUDTINT: case ID_LETTERBOX:
     case ID_CH0: case ID_CH0 + 1: case ID_CH0 + 2: case ID_CH0 + 3: case ID_CH0 + 4:
         if (code == BN_CLICKED) SaveSettings();
         return true;
@@ -1104,20 +1258,114 @@ static bool LauncherCommand(HWND h, int id, int code) {
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
-    case WM_PAINT: {
+    case WM_PAINT: {   // the art, the painted menu (launcher main / Recomp Settings) and the embers, double-buffered
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
         RECT r;
         GetClientRect(h, &r);
-        BitBlt(dc, 0, 0, r.right, r.bottom, g_artDC, 0, 0, SRCCOPY);
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bm = CreateCompatibleBitmap(dc, r.right, r.bottom);
+        HGDIOBJ ob = SelectObject(mem, bm);
+        FillRect(mem, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));   // maximized: the client is wider or taller than the art
+        BitBlt(mem, 0, 0, S(kArtW), S(kArtH), g_artDC, 0, 0, SRCCOPY);
+        {
+            Gdiplus::Graphics g(mem);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+            if (g_launcher && Painted(g_page)) DrawMenu(g);
+            DrawEmbers(g);
+        }
+        BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
+               mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+        SelectObject(mem, ob);
+        DeleteObject(bm);
+        DeleteDC(mem);
         EndPaint(h, &ps);
         return 0;
     }
+    case WM_TIMER: {   // embers: only the area right of the menu / panel is repainted
+        g_tick++;
+        RECT r = {S(740), S(180), S(kArtW), S(kArtH)};
+        InvalidateRect(h, &r, FALSE);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        if (g_launcher && Painted(g_page)) {
+            int i = MenuHit((short)LOWORD(lp), (short)HIWORD(lp));
+            if (i >= 0 && i != g_menuSel) { g_menuSel = i; InvalidateRect(h, nullptr, FALSE); }
+        }
+        return 0;
+    case WM_SETCURSOR:
+        if (g_launcher && Painted(g_page) && (HWND)wp == h && LOWORD(lp) == HTCLIENT) {
+            POINT pt;
+            GetCursorPos(&pt);
+            ScreenToClient(h, &pt);
+            if (MenuHit(pt.x, pt.y) >= 0) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        }
+        break;
+    case WM_LBUTTONUP:
+        if (g_launcher && Painted(g_page)) {
+            int i = MenuHit((short)LOWORD(lp), (short)HIWORD(lp));
+            if (i >= 0) LauncherCommand(h, MenuItems()[i].id, BN_CLICKED);
+        }
+        return 0;
+    case WM_KEYDOWN:   // painted menus (the message loop sends these keys here, not through IsDialogMessage)
+        if (g_launcher && Painted(g_page)) {
+            int n = (int)MenuItems().size();
+            if (wp == VK_UP) g_menuSel = (g_menuSel + n - 1) % n;
+            else if (wp == VK_DOWN || wp == VK_TAB) g_menuSel = (g_menuSel + 1) % n;
+            else if (wp == VK_RETURN || wp == VK_SPACE) LauncherCommand(h, MenuItems()[g_menuSel].id, BN_CLICKED);
+            else if (wp == VK_ESCAPE) { if (g_page == PG_HUB) ShowPage(PG_MAIN); else PostMessageW(h, WM_CLOSE, 0, 0); }
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        break;
     case WM_ERASEBKGND: return 1;
+    case WM_SIZING: {   // keep the art's shape: the height follows the width (from the top / bottom edges: the other way)
+        RECT* rc = (RECT*)lp;
+        RECT fr = {0, 0, 0, 0};
+        AdjustWindowRect(&fr, (DWORD)GetWindowLongW(h, GWL_STYLE), FALSE);
+        int fw = fr.right - fr.left, fh = fr.bottom - fr.top;
+        if (wp == WMSZ_TOP || wp == WMSZ_BOTTOM)
+            rc->right = rc->left + fw + (int)lround((rc->bottom - rc->top - fh) * (double)kArtW / kArtH);
+        else if (wp == WMSZ_TOPLEFT || wp == WMSZ_TOPRIGHT)
+            rc->top = rc->bottom - fh - (int)lround((rc->right - rc->left - fw) * (double)kArtH / kArtW);
+        else
+            rc->bottom = rc->top + fh + (int)lround((rc->right - rc->left - fw) * (double)kArtH / kArtW);
+        return TRUE;
+    }
+    case WM_GETMINMAXINFO: {   // not smaller than 760 x 424 (at 96 dpi): the smallest size the text stays readable at
+        double k = GetDpiForWindow(h) / 96.0;
+        RECT fr = {0, 0, (int)(760 * k), (int)(760 * k * kArtH / kArtW)};
+        AdjustWindowRect(&fr, (DWORD)GetWindowLongW(h, GWL_STYLE), FALSE);
+        ((MINMAXINFO*)lp)->ptMinTrackSize = {fr.right - fr.left, fr.bottom - fr.top};
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        RECT* rc = (RECT*)lp;
+        SetWindowPos(h, nullptr, rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED && LOWORD(lp) > 0 && g_artDC) {
+            double k = std::min(LOWORD(lp) / (double)kArtW, HIWORD(lp) / (double)kArtH);
+            if (std::fabs(k - g_scale) > 1e-4) {
+                g_scale = k;
+                MakeFonts();
+                HDWP dw = BeginDeferWindowPos((int)g_placed.size());
+                for (auto& pc : g_placed) {
+                    SendMessageW(pc.c, WM_SETFONT, (WPARAM)FontOf(pc.font), FALSE);
+                    if (dw) dw = DeferWindowPos(dw, pc.c, nullptr, S(pc.x), S(pc.y), S(pc.w), S(pc.h), SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                if (dw) EndDeferWindowPos(dw);
+                RebuildArt();
+            }
+        }
+        return 0;
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
         SetTextColor((HDC)wp, kText);
-        SetBkColor((HDC)wp, RGB(18, 26, 18));
+        SetBkColor((HDC)wp, RGB(26, 16, 22));
         return (LRESULT)g_fieldBrush;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
@@ -1155,8 +1403,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp) {
             SetWindowTextW(g_status, (L"Version " + Widen(g_upd.tag) + L" is available (you have " + kVersion +
                                       L"). Update rebuilds the game in a few minutes; saves are kept.").c_str());
-            ShowWindow(g_updBtn, SW_SHOW);
-            EnableWindow(g_updBtn, TRUE);
+            g_updAvail = true;
+            InvalidateRect(h, nullptr, FALSE);
         } else {
             SetWindowTextW(g_status, lp ? (std::wstring(L"Up to date (version ") + kVersion + L").").c_str()
                                         : L"Could not check for updates (offline?).");
@@ -1177,7 +1425,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (g_worker.joinable()) g_worker.join();
         if (wp) { DestroyWindow(h); return 0; }
         SetWindowTextW(g_status, L"The update could not be downloaded. Try again later.");
-        EnableWindow(g_updBtn, TRUE);
+        g_updBusy = false;
+        InvalidateRect(h, nullptr, FALSE);
         return 0;
     case WM_APP_DONE:
         if (g_worker.joinable()) g_worker.join();
@@ -1226,71 +1475,79 @@ static void MakeCombo(int id, const Choice* c, int n, int x, int y, int w, HFONT
 
 static void CreateLauncherControls() {
     InitMonitors();
-    int x = kPanel.left + 30, t = kPanel.top, fw = kPanel.right - kPanel.left - 60, cx = x + 260, cw = fw - 260;
-    HWND play = Make(L"BUTTON", L"Play", BS_DEFPUSHBUTTON | WS_TABSTOP, ID_PLAY, x, t + 130, 240, 64, g_titleFont);
-    g_updBtn = Make(L"BUTTON", L"Update", BS_PUSHBUTTON | WS_TABSTOP, ID_UPDATE, x + 260, t + 130, 200, 64);
-    ShowWindow(g_updBtn, SW_HIDE);
-    // stops short of the Controls / Cheats / Android column (a full-width status repainted over the Android button)
-    g_status = Make(L"STATIC", L"Checking for updates...", SS_LEFT, ID_STATUS, x, t + 205, fw - 220, 50, g_smallFont);
-    MakeCheck(L"Fullscreen (F11 toggles)", ID_FULLSCREEN, x, t + 296, 300);
-    MakeCheck(L"Widescreen", ID_WIDESCREEN, x + 320, t + 296, 160);
-    // row 2 (labels measured in Segoe UI 22 px + 38 px box: FXAA 103, CRT scanlines 180, Classic inventory 211)
-    MakeCheck(L"FXAA", ID_FXAA, x, t + 334, 120);
-    MakeCheck(L"CRT scanlines", ID_CRT, x + 130, t + 334, 185);
-    MakeCheck(L"Classic inventory", ID_CLASSICINV, x + 320, t + 334, 215);   // off: the HD item wheel
-    MakeCheck(L"Gore", ID_GORE, x + 545, t + 334, 120);   // GT_GORE=3: more blood on kills, stains on the floor
-    MakeCheck(L"60 fps", ID_FPS60, x + 490, t + 296, 190);
-    MakeCombo(ID_MONITOR, kMonitor, g_nMonitors, cx, t + 366, cw);
-    MakeCombo(ID_SCALE, kScale, 6, cx, t + 402, cw);
-    MakeCombo(ID_DRAWDIST, kDrawDist, 4, cx, t + 438, cw);
-    MakeCombo(ID_MSAA, kMsaa, 4, cx, t + 474, cw);
-    MakeCombo(ID_ANISO, kAniso, 5, cx, t + 510, cw);
-    MakeCombo(ID_SHARPEN, kSharpen, 4, cx, t + 546, cw);
-    MakeCombo(ID_HITFLASH, kHitFlash, 3, cx, t + 582, cw);
-    MakeCombo(ID_PADS, kPads, 4, cx, t + 618, cw);
-    g_hdUse = MakeCheck(L"Use the HD texture pack", ID_HD_USE, x, t + 690, 400);
-    g_hd = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HD_EDIT, x, t + 724, fw - 130, 34);
-    Make(L"BUTTON", L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_BROWSE, x + fw - 120, t + 724, 120, 34);
-    g_hdStatus = Make(L"STATIC", L"", SS_LEFT, ID_HD_STATUS, x, t + 762, fw - 370, 36, g_smallFont);
-    Make(L"BUTTON", L"Logs", BS_PUSHBUTTON | WS_TABSTOP, ID_LOGS, x + fw - 350, t + 764, 170, 32, g_smallFont);
-    Make(L"BUTTON", L"Uninstall", BS_PUSHBUTTON | WS_TABSTOP, ID_UNINSTALL, x + fw - 170, t + 764, 170, 32, g_smallFont);
-    Make(L"BUTTON", L"Controls", BS_PUSHBUTTON | WS_TABSTOP, ID_CONTROLS, x + fw - 200, t + 130, 200, 30, g_smallFont);
-    Make(L"BUTTON", L"Cheats", BS_PUSHBUTTON | WS_TABSTOP, ID_CHEATS, x + fw - 200, t + 164, 200, 30, g_smallFont);
-    g_androidBtn = Make(L"BUTTON", L"Android...", BS_PUSHBUTTON | WS_TABSTOP, ID_ANDROID, x + fw - 200, t + 198, 200, 30,
-                        g_smallFont);
-    LoadSettings();
-    // controls page, hidden until Controls is clicked
-    auto children = [] {
+    int x = kPanel.left + 30, t = kPanel.top, fw = kPanel.right - kPanel.left - 60, cx = x + 280, cw = fw - 280;
+    std::vector<HWND> seen;
+    auto page = [&](int p) {   // the controls made since the last call belong to page p (hidden unless it is the main page)
         std::vector<HWND> v;
-        EnumChildWindows(g_wnd, [](HWND c, LPARAM p) { ((std::vector<HWND>*)p)->push_back(c); return TRUE; }, (LPARAM)&v);
-        return v;
+        EnumChildWindows(g_wnd, [](HWND c, LPARAM l) { ((std::vector<HWND>*)l)->push_back(c); return TRUE; }, (LPARAM)&v);
+        for (HWND c : v)
+            if (std::find(seen.begin(), seen.end(), c) == seen.end()) {
+                seen.push_back(c);
+                g_pageCtl[p].push_back(c);
+                if (p != PG_MAIN) ShowWindow(c, SW_HIDE);
+            }
     };
-    g_pageCtl[0] = children();
+    auto back = [&](int p) {
+        Make(L"BUTTON", L"Back", BS_PUSHBUTTON | WS_TABSTOP, ID_BACK0 + p, x + fw - 190, t + 736, 190, 50, g_smallFont);
+        page(p);
+    };
+    // main page: the painted menu (PLAY GAME, RECOMP SETTINGS, UPDATE when there is one, EXIT) and the status line
+    g_status = Make(L"STATIC", L"Checking for updates...", SS_CENTER, ID_STATUS, (int)kMenuCX - 320, 704, 640, 60, g_smallFont);
+    page(PG_MAIN);
+    // Display
+    MakeCheck(L"Fullscreen", ID_FULLSCREEN, x, t + 130, 200);   // F11 toggles it in game
+    MakeCheck(L"Widescreen", ID_WIDESCREEN, x + 220, t + 130, 200);
+    MakeCheck(L"60 fps", ID_FPS60, x + 440, t + 130, 160);
+    MakeCombo(ID_MONITOR, kMonitor, g_nMonitors, cx, t + 195, cw);
+    MakeCombo(ID_SCALE, kScale, 6, cx, t + 245, cw);
+    MakeCombo(ID_DRAWDIST, kDrawDist, 4, cx, t + 295, cw);
+    MakeCombo(ID_MSAA, kMsaa, 4, cx, t + 345, cw);
+    MakeCombo(ID_ANISO, kAniso, 5, cx, t + 395, cw);
+    back(PG_DISPLAY);
+    // Graphics (the same options as the game's own RECOMP SETTINGS page, runtime invui.c)
+    MakeCheck(L"FXAA", ID_FXAA, x, t + 130, 310);
+    MakeCheck(L"CRT scanlines", ID_CRT, x + 330, t + 130, 310);
+    MakeCheck(L"Gore", ID_GORE, x, t + 180, 310);           // GT_GORE=3: more blood on kills, stains on the floor
+    MakeCheck(L"Radar", ID_RADAR, x + 330, t + 180, 310);   // GT_RADAR=1: radar in the HUD bar's centre section
+    MakeCheck(L"HUD in your colour", ID_HUDTINT, x, t + 230, 320);
+    MakeCheck(L"Cinematic black bars", ID_LETTERBOX, x + 330, t + 230, 320);
+    MakeCombo(ID_SHARPEN, kSharpen, 4, cx, t + 300, cw);
+    MakeCombo(ID_HITFLASH, kHitFlash, 3, cx, t + 350, cw);
+    back(PG_GRAPHICS);
+    // Gameplay
+    MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel
+    MakeCombo(ID_PADS, kPads, 4, cx, t + 195, cw);
+    back(PG_GAMEPLAY);
+    // HD textures
+    g_hdUse = MakeCheck(L"Use the HD texture pack", ID_HD_USE, x, t + 130, 400);
+    g_hd = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HD_EDIT, x, t + 182, fw - 140, 36);
+    Make(L"BUTTON", L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_BROWSE, x + fw - 130, t + 178, 130, 44, g_smallFont);
+    g_hdStatus = Make(L"STATIC", L"", SS_LEFT, ID_HD_STATUS, x, t + 232, fw, 36, g_smallFont);
+    back(PG_HD);
+    // Tools
+    Make(L"BUTTON", L"Open the logs", BS_PUSHBUTTON | WS_TABSTOP, ID_LOGS, x, t + 150, 320, 52, g_smallFont);
+    g_androidBtn = Make(L"BUTTON", L"Build for Android...", BS_PUSHBUTTON | WS_TABSTOP, ID_ANDROID, x, t + 220, 320, 52,
+                        g_smallFont);
+    Make(L"BUTTON", L"Uninstall", BS_PUSHBUTTON | WS_TABSTOP, ID_UNINSTALL, x, t + 290, 320, 52, g_smallFont);
+    back(PG_TOOLS);
+    // Controls (settings.ini GT_KEYS / GT_PADMAP)
     for (int i = 0; i < 18; i++)
         Make(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, ID_KEY0 + i, x + 250, t + 164 + i * 32, 180, 30, g_smallFont);
     std::vector<Choice> src;
     for (auto& s : kSrc) src.push_back({s.label, nullptr});
     for (int i = 0; i < 14; i++) MakeCombo(ID_PADM0 + i, src.data(), kNumSrc, x + 450, t + 164 + i * 32, fw - 450, g_smallFont);
-    Make(L"BUTTON", L"Defaults", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_DEFAULTS, x, t + 745, 170, 40, g_smallFont);
-    Make(L"BUTTON", L"Back", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_BACK, x + fw - 170, t + 745, 170, 40, g_smallFont);
-    for (HWND c : children())
-        if (std::find(g_pageCtl[0].begin(), g_pageCtl[0].end(), c) == g_pageCtl[0].end()) {
-            g_pageCtl[1].push_back(c);
-            ShowWindow(c, SW_HIDE);
-        }
-    // cheats page
+    Make(L"BUTTON", L"Defaults", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_DEFAULTS, x, t + 745, 170, 44, g_smallFont);
+    Make(L"BUTTON", L"Back", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_BACK, x + fw - 170, t + 745, 170, 44, g_smallFont);
+    page(PG_CONTROLS);
+    // Cheats
     for (int i = 0; i < kNumCheats; i++) MakeCheck(kCheats[i].label, ID_CH0 + i, x, t + 150 + i * 50, fw);
-    Make(L"BUTTON", L"Back", BS_PUSHBUTTON | WS_TABSTOP, ID_CH_BACK, x + fw - 170, t + 745, 170, 40, g_smallFont);
-    for (HWND c : children())
-        if (std::find(g_pageCtl[0].begin(), g_pageCtl[0].end(), c) == g_pageCtl[0].end() &&
-            std::find(g_pageCtl[1].begin(), g_pageCtl[1].end(), c) == g_pageCtl[1].end()) {
-            g_pageCtl[2].push_back(c);
-            ShowWindow(c, SW_HIDE);
-        }
+    Make(L"BUTTON", L"Back", BS_PUSHBUTTON | WS_TABSTOP, ID_CH_BACK, x + fw - 170, t + 745, 170, 44, g_smallFont);
+    page(PG_CHEATS);
+    LoadSettings();
     for (int i = 0; i < kNumCheats; i++) SetOn(ID_CH0 + i, !IniGet(g_instDir, L"settings", kCheats[i].key1).empty());
     LoadMaps();
     RefreshMaps();
-    SetFocus(play);
+    SetFocus(g_wnd);
 }
 
 // --prepare: the setup step of RecompLauncher, without a window ("progress 0.4 Text" lines on stdout; tools\gt_build.py).
@@ -1347,6 +1604,9 @@ static int Prepare(const std::wstring& game, const std::wstring& dir) {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ULONG_PTR gdipToken = 0;
+    Gdiplus::GdiplusStartupInput gdipIn;
+    Gdiplus::GdiplusStartup(&gdipToken, &gdipIn, nullptr);
     INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
     int argc = 0;
@@ -1419,16 +1679,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     g_updating = update;
 
-    // window sized to the art, scaled to ~70% of the work area
+    // window sized to the art: 1100 px wide at 96 dpi (scaled with the display's dpi), at most 75% of the work area;
+    // the player can resize it (the shape stays) or maximize it
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    g_scale = std::min((wa.right - wa.left) * 0.7 / kArtW, (wa.bottom - wa.top) * 0.8 / kArtH);
+    g_scale = std::min({1100.0 * GetDpiForSystem() / 96.0 / kArtW, (wa.right - wa.left) * 0.75 / kArtW,
+                        (wa.bottom - wa.top) * 0.75 / kArtH});
     int w = S(kArtW), h = S(kArtH);
-    g_font = CreateFontW(-S(22), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_smallFont = CreateFontW(-S(18), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_titleFont = CreateFontW(-S(44), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
-    g_fieldBrush = CreateSolidBrush(RGB(18, 26, 18));
-    g_panelBrush = CreateSolidBrush(RGB(8, 14, 9));
+    MakeFonts();
+    g_fieldBrush = CreateSolidBrush(RGB(26, 16, 22));
+    g_panelBrush = CreateSolidBrush(RGB(12, 6, 10));
     BuildArt(w, h);
     g_artBrush = CreatePatternBrush(g_artBmp);
 
@@ -1439,11 +1699,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"ProjectGauntletSetup";
     RegisterClassW(&wc);
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     RECT r = {0, 0, w, h};
     AdjustWindowRect(&r, style, FALSE);
     g_wnd = CreateWindowW(wc.lpszClassName, launcher ? L"Project Gauntlet" : L"Project Gauntlet Setup", style,
                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
+    SetTimer(g_wnd, 1, 40, nullptr);   // embers
     if (launcher) {
         CreateLauncherControls();
         ShowWindow(g_wnd, SW_SHOW);
@@ -1475,8 +1736,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         g_install = Make(L"BUTTON", update ? L"Update" : L"Install", BS_DEFPUSHBUTTON, ID_INSTALL, x, t + 505, 200, 52);
         g_progress = Make(PROGRESS_CLASSW, L"", PBS_SMOOTH, ID_PROGRESS, x, t + 580, fw, 20);
         SendMessageW(g_progress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
-        SendMessageW(g_progress, PBM_SETBARCOLOR, 0, RGB(110, 220, 40));
-        SendMessageW(g_progress, PBM_SETBKCOLOR, 0, RGB(18, 26, 18));
+        SendMessageW(g_progress, PBM_SETBARCOLOR, 0, RGB(230, 150, 50));
+        SendMessageW(g_progress, PBM_SETBKCOLOR, 0, RGB(26, 16, 22));
         g_status = Make(L"STATIC", update ? L"Ready to update. Your game data, settings and saves are kept."
                                            : L"First install: the compiler (190 MB) is downloaded, then the game is built "
                                              L"(a few minutes).",
@@ -1492,9 +1753,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             CaptureKey((int)msg.wParam);
             continue;
         }
+        // painted menus: no control has the focus, IsDialogMessage would take the arrow / Enter / Esc keys
+        if (g_launcher && Painted(g_page) && msg.hwnd == g_wnd && msg.message == WM_KEYDOWN) { DispatchMessageW(&msg); continue; }
         if (!IsDialogMessageW(g_wnd, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
     // launcher: an update check still waiting on the network must not keep the process alive
     if (g_worker.joinable()) { if (g_launcher) g_worker.detach(); else g_worker.join(); }
+    Gdiplus::GdiplusShutdown(gdipToken);
     return 0;
 }

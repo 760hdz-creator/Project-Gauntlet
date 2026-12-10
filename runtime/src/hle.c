@@ -320,6 +320,10 @@ void x86_hook(X86Context *c, uint32_t va) {
                             * [BEB25C] (now) >= [BEAD34] (activation time, set from now when descriptor byte +0x5C
                             * is not negative) and either descriptor float +0xEC <= 0 or 35F70 (player distance)
                             * <= +0xEC. GT_BOSSLOG=1 logs this every 5 s per boss. */
+        {   /* the HUD's boss bar (invui.c) reads this boss while the game keeps calling its AI */
+            extern uint32_t g_boss_critter; extern double g_boss_seen;
+            g_boss_critter = RD32(c->esp + 4); g_boss_seen = sched_now_100ns() / 1e7;
+        }
         static int bosslog = -1;
         static double last;
         if (bosslog < 0) { const char *e = getenv("GT_BOSSLOG"); bosslog = e && *e == '1'; }
@@ -417,8 +421,10 @@ static void gt_cloud9_poll(X86Context *c) {
  * is the enemy's own (+0x23C) times GT_GORESCALE percent (default 180); the extra sprays sit up to 1.2 units apart.
  * Position = slot + 0x34 (enemy_death_fx 3DB10 measures the player distance from it). */
 static void gt_gore_poll(X86Context *c) {
-    static int n = -1, logon; static float k; static uint8_t was[64];
-    if (n < 0) {
+    static int n = -1, logon, gen; static float k; static uint8_t was[64];
+    extern int g_rs_gen;   /* rsettings.c: Gore can change in game (RECOMP SETTINGS) */
+    if (n < 0 || gen != g_rs_gen) {
+        gen = g_rs_gen;
         const char *e = getenv("GT_GORE"); n = e ? atoi(e) : 0; if (n > 8) n = 8;
         e = getenv("GT_GORESCALE"); k = (e ? (float)atof(e) : 180.0f) / 100.0f;
         logon = getenv("GT_GORELOG") != NULL;
@@ -534,6 +540,48 @@ static void key_name(int vk, char out[8]) {
     snprintf(out, 8, "#%02X", vk & 0xFF);
 }
 
+/* RECOMP SETTINGS in the game's pause menus: the Tower Menu (header 121560) and the in-level Game Menu (121880).
+ * A menu header points (+0x1C) to its item list: 0x24-byte items {text, action, ...} ending with an empty item,
+ * packed in the xbe data with no room to grow. Each list is copied once into guest memory with "Recomp Settings"
+ * (action 7E, unknown to the game) right after "Settings". DoOptions passes the chosen action to gt_options_action
+ * (lift.py SOURCE_PATCHES), which opens the page for the menu's player ([1368F4]) and tells the game it was nothing.
+ * GT_RSMENU=0: no item (F1 still opens the page). */
+#define RS_ACTION 0x7Eu
+static void rs_menu_add(uint32_t hdr) {
+    uint32_t items = RD32(hdr + 0x1C);
+    int n = 0;
+    while (n < 16 && RD32(items + (uint32_t)n * 0x24u)) n++;
+    if (n < 1 || n >= 16) { LOG("[rs] menu %06X not found (%d items)\n", hdr, n); return; }
+    static const char text[] = "Recomp Settings";
+    uint32_t sz = (uint32_t)(n + 2) * 0x24u, mem = mem_alloc(sz + sizeof text, 16);
+    if (!mem) return;
+    memset(g_mem + mem, 0, sz + sizeof text);
+    memcpy(g_mem + mem, g_mem + items, 0x24);                                  /* Settings */
+    memcpy(g_mem + mem + 0x48, g_mem + items + 0x24, (size_t)(n - 1) * 0x24u); /* the rest, after ours */
+    memcpy(g_mem + mem + sz, text, sizeof text);
+    WR32(mem + 0x24, mem + sz);
+    WR32(mem + 0x28, RS_ACTION);
+    WR32(hdr + 0x1C, mem);
+    LOG("[rs] menu %06X: %d items + Recomp Settings at %08X\n", hdr, n, mem);
+}
+static void rs_menu_install(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    const char *e = getenv("GT_RSMENU");
+    if (e && *e == '0') return;
+    rs_menu_add(0x121560u);   /* Tower Menu */
+    rs_menu_add(0x121880u);   /* Game Menu (in a level) */
+}
+
+int gt_options_action(uint32_t action) {
+    if (action != RS_ACTION) return 0;
+    uint32_t port = RD32(0x1368F4u);
+    LOG("[rs] menu item chosen: [1368F4]=%u\n", port);
+    invui_rs_toggle(port < 4 ? (int)port : 0);
+    return 1;
+}
+
 /* XINPUT_STATE: dwPacketNumber, wButtons, bAnalogButtons[8] (A B X Y BLACK WHITE LT RT), sThumbLX LY RX RY */
 static void fill_state(uint32_t dst, int port) {
     HostState h;
@@ -547,6 +595,7 @@ static void fill_state(uint32_t dst, int port) {
             kb_last = 0;
     }
     maps_init();
+    rs_menu_install();
     if (n_script < 0) script_init();
     if (n_script > 0) {   /* scripted host-side input (right stick, LB/RB) before the wheel and the button maps see it */
         double now = sched_now_100ns() / 1e7;
@@ -607,6 +656,14 @@ static void fill_state(uint32_t dst, int port) {
             case 2: h.Gamepad.sThumbLX = -32767; break;
             case 3: h.Gamepad.sThumbLX = 32767; break;
             }
+        }
+    }
+    {   /* RECOMP SETTINGS page (invui.c): F1 opens / closes it; while open it takes every pad's input */
+        static int f1_prev;
+        if (port == 0) { int f1 = our_focus() && key(VK_F1); if (f1 && !f1_prev) invui_rs_toggle(0); f1_prev = f1; }
+        if (invui_rs_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {
+            buttons = 0; memset(analog, 0, sizeof analog);
+            h.Gamepad.sThumbLX = h.Gamepad.sThumbLY = h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0;
         }
     }
     /* GT_INVUI: on the shop screen this player's pad drives the HD shop (invui.c); the game's shop menu sees no

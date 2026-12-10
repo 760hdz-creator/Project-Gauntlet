@@ -42,6 +42,7 @@
  * ========================================================================= */
 #include "rt.h"   /* RD8/RD16/RD32/RDF32 (guest memory), LOG */
 #include "invui.h"
+#include "rsettings.h"   /* live settings (RECOMP SETTINGS page) */
 
 /* =========================================================================
  * Tunable Size & Layout Constants (640x480 logical space -> scaled to bb_w x bb_h)
@@ -2757,6 +2758,7 @@ static struct {
     char entry[4][8];        /* name-entry lines the game drew this frame (mode 400B, y 340), in drawing order */
     int entry_n; uint32_t entry_frame; int entry_slot;
     char cap[3][64]; int cap_y[3], cap_n; uint32_t cap_frame;   /* caption lines the game drew this frame (see below) */
+    char lvname[40]; int lv_epoch; uint32_t lv_frame;          /* level title (centre section), level load it belongs to */
     int menu, on_menus;      /* this frame is a 2D screen (select, name entry, stats); GT_HUDMENUS=0 hides the bar there */
     ID3D11ShaderResourceView *bar, *arc, *iron, *font;
     float adv[96];
@@ -2866,6 +2868,16 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
         int dup = 0;
         for (int i = 0; i < n; i++) dup |= seen[i] == h;
         if (!dup && n < 160) { seen[n++] = h; LOG("[hud] text mode %X x %d y %d [%s] f%u menu %d\n", RD32(VA_GAME_MODE), (int)x, (int)y, s, g_frame_id, g_hud.menu); }
+    }
+    if (RD32(VA_GAME_MODE) == 0x4010u && (int)x == -256 && (int)y >= 20 && (int)y <= 60) {
+        /* the level title the game slides in at the top after a load ("Tower", "Courtyard"): kept for the centre
+         * section until the next level load (fs.c: g_level_epoch) */
+        extern int g_level_epoch;
+        if (g_hud.lv_epoch != g_level_epoch) { g_hud.lv_epoch = g_level_epoch; g_hud.lvname[0] = 0; g_hud.lv_frame = g_frame_id; }
+        if (g_frame_id - g_hud.lv_frame < 60 * 30) {               /* only in the first half minute of a level */
+            char full[40]; read_guest_cstr(str, full, sizeof full);
+            if (strlen(full) >= strlen(g_hud.lvname)) snprintf(g_hud.lvname, sizeof g_hud.lvname, "%s", full);   /* typed in */
+        }
     }
     if (RD32(VA_GAME_MODE) != 0x4010u) {
         /* Name entry: the game draws the name being typed under the frames, where the bar is now: one text per
@@ -3007,6 +3019,166 @@ static void hud_dump(void) {
         }
 }
 
+/* Radar in the bar's centre section (the stone under the skull), turned like the screen: up = the way the camera
+ * looks. World positions (y up, floor = x/z): players +0x44, enemies (64 slots at 0xBD4D80, stride 0x394, type +0
+ * 0xFFFFFFFF = never used, +0xB4 state: 1..7 = in play, 0 = left over from an earlier level, 8 = dying) +0x34, items
+ * (list [0xBD48F8], count [0xBD4ACC], stride 0xF0, +0xC4 == -1 = unused, bit 15 = locked or hidden pad (8000 / C000),
+ * type [[item]] 9 = exit) +0x44. Camera = render camera 0 (0xBEB5E0): right +0x04, forward +0x24 (as the
+ * floor stains in gpu_d3d11.c). Centred on the joined players; exits further away sit on the rim, pointing the way.
+ * Optional: GT_RADAR=1 (launcher checkbox Radar) turns it on, GT_RADARRANGE = world units from the centre to the rim (default 40). */
+static float hud_f32(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
+
+static void hud_radar(const int active[4]) {
+    static int on = -1, gen; static float range;
+    if (on < 0 || gen != g_rs_gen) {
+        gen = g_rs_gen;
+        const char *e = getenv("GT_RADAR"); on = e && *e == '1';
+        e = getenv("GT_RADARRANGE"); range = e ? (float)atof(e) : 40.0f;
+        if (!(range > 1.0f)) range = 40.0f;
+    }
+    if (!on) return;
+    float cx = 0, cz = 0; int np = 0;
+    for (int port = 0; port < 4; port++) {
+        if (!active[port]) continue;
+        uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+        cx += hud_f32(pl + 0x44); cz += hud_f32(pl + 0x4C); np++;
+    }
+    if (!np) return;
+    cx /= np; cz /= np;
+    float rx = hud_f32(0xBEB5E4u), rz = hud_f32(0xBEB5ECu), fx = hud_f32(0xBEB604u), fz = hud_f32(0xBEB60Cu);
+    float rl = sqrtf(rx * rx + rz * rz), fl = sqrtf(fx * fx + fz * fz);
+    if (!(rl > 1e-3f) || !(fl > 1e-3f)) return;
+    rx /= rl; rz /= rl; fx /= fl; fz /= fl;
+    const float vy_k = HUD_H / 288.0f;
+    float ox = HUD_X0 + 802.0f * HUD_U2X, oy = HUD_Y0 + 176.0f * vy_k, rad = 70.0f * HUD_U2X;
+    float k = rad / range;
+    draw_disc(ox, oy, rad, 0.0f, 0.04f, 0.02f, 0.07f, 0.55f);                         /* darker stone */
+    draw_disc(ox, oy, rad * 0.5f, 0.35f, 0.75f, 0.70f, 0.85f, 0.18f);                 /* half-range ring */
+    draw_disc(ox, oy, rad, 0.8f, 0.78f, 0.78f, 0.84f, 0.75f);                         /* silver rim */
+    #define RADAR_XY(wx, wz, outx, outy) do { float dx_ = (wx) - cx, dz_ = (wz) - cz; \
+        outx = ox + (dx_ * rx + dz_ * rz) * k; outy = oy - (dx_ * fx + dz_ * fz) * k; } while (0)
+    /* exits: gold, pinned to the rim when out of range */
+    uint32_t it = RD32(0xBD48F8u); int n = (int)RD32(0xBD4ACCu);
+    if (it && it < 0x4000000u && n > 0 && n < 4096) {
+        float pulse = 0.75f + 0.25f * sinf((float)g_frame_id * 0.12f);
+        for (int i = 0; i < n; i++, it += 0xF0) {
+            if (RD16(it + 0xC4) & 0x8000) continue;                  /* unused, locked or hidden */
+            uint32_t d = RD32(it);
+            if (!d || d >= 0x4000000u || RD32(d) != 9) continue;
+            float x, y; RADAR_XY(hud_f32(it + 0x44), hud_f32(it + 0x4C), x, y);
+            float ddx = x - ox, ddy = y - oy, dl = sqrtf(ddx * ddx + ddy * ddy), lim = rad - 2.2f;
+            if (dl > lim) { x = ox + ddx / dl * lim; y = oy + ddy / dl * lim; }
+            draw_disc(x, y, 2.4f, 0.0f, 1.00f, 0.82f, 0.25f, pulse);
+            draw_disc(x, y, 2.4f, 0.5f, 0.35f, 0.20f, 0.02f, 0.9f);
+        }
+    }
+    {   static int lg = -1; if (lg < 0) lg = getenv("GT_RADARLOG") != NULL;   /* GT_RADARLOG=1: dump the slots */
+        if (lg && g_frame_id % 300 == 0) {
+            for (int i = 0; i < 64; i++) {
+                uint32_t en = 0xBD4D80u + (uint32_t)i * 0x394u;
+                if (!RD32(en)) continue;
+                LOG("[radar] f%u slot %d w0 %X w4 %X w8 %X b4 %X b8 %X pos %.1f %.1f %.1f\n", g_frame_id, i, RD32(en), RD32(en + 4), RD32(en + 8),
+                    RD32(en + 0xB4), RD32(en + 0xB8), hud_f32(en + 0x34), hud_f32(en + 0x38), hud_f32(en + 0x3C));
+            }
+            uint32_t q = RD32(0xBD48F8u); int m = (int)RD32(0xBD4ACCu);
+            for (int i = 0; q && i < m && i < 4096; i++, q += 0xF0)
+                if ((int16_t)RD16(q + 0xC4) != -1 && RD32(RD32(q)) == 9)
+                    LOG("[radar] f%u exit num %04X c4 %04X\n", g_frame_id, RD16(q + 0xDC), RD16(q + 0xC4));
+        }
+    }
+    /* enemies: small red dots, in range only */
+    for (int i = 0; i < 64; i++) {
+        uint32_t en = 0xBD4D80u + (uint32_t)i * 0x394u;
+        uint32_t st = RD32(en + 0xB4u);
+        if (RD32(en) == 0 || RD32(en) == 0xFFFFFFFFu || st < 1 || st > 7) continue;
+        float x, y; RADAR_XY(hud_f32(en + 0x34), hud_f32(en + 0x3C), x, y);
+        float ddx = x - ox, ddy = y - oy;
+        if (ddx * ddx + ddy * ddy > (rad - 1.5f) * (rad - 1.5f)) continue;
+        draw_disc(x, y, 1.3f, 0.0f, 0.95f, 0.18f, 0.12f, 0.9f);
+    }
+    /* players last, in their character's colour */
+    for (int port = 0; port < 4; port++) {
+        if (!active[port]) continue;
+        uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+        float c[3] = { 1.0f, 1.0f, 1.0f }; hud_player_tint(port, c);
+        float x, y; RADAR_XY(hud_f32(pl + 0x44), hud_f32(pl + 0x4C), x, y);
+        draw_disc(x, y, 2.6f, 0.0f, c[0], c[1], c[2], 1.0f);
+        draw_disc(x, y, 2.6f, 0.6f, 1.0f, 1.0f, 1.0f, 0.95f);
+    }
+    #undef RADAR_XY
+}
+
+/* The bar's centre section (stone under the skull): in a boss fight the boss's health as a red ring; else the radar
+ * (GT_RADAR=1) or the level title with the party's runestones and shards (hud_level).
+ * The boss is the critter whose AI (CritterBossAI 39870, hle.c) ran in the last half second, while its state (+8)
+ * is not 0 and its health (+0x4B0) above 0; the ring's full value is the most health seen for that critter. */
+uint32_t g_boss_critter; double g_boss_seen;
+char g_level_file[16]; int g_level_epoch;
+
+static void hud_centre_text(const char *s, float cx, float y, float size, float maxw, float r, float g, float b) {
+    float w = hud_text_w(s, size);
+    if (w > maxw) size *= maxw / w;
+    hud_text(s, cx, y, size, 1, r, g, b, 1.0f);
+}
+
+static int hud_boss(void) {
+    static uint32_t who; static float full;
+    double now = sched_now_100ns() / 1e7;
+    uint32_t cr = g_boss_critter;
+    if (!cr || cr >= 0x4000000u || now - g_boss_seen > 0.5 || RD32(cr + 8) == 0) return 0;
+    float hp = hud_f32(cr + 0x4B0);
+    if (!(hp > 0.0f) || hp > 1e7f) return 0;
+    if (cr != who) { who = cr; full = 0; }
+    if (hp > full) full = hp;
+    float frac = hp / full;
+    const float vk = HUD_H / 288.0f;
+    float ox = HUD_X0 + 802.0f * HUD_U2X, oy = HUD_Y0 + 186.0f * vk, rad = 56.0f * HUD_U2X;
+    hud_centre_text("BOSS", ox, HUD_Y0 + 100.0f * vk, 15.0f * HUD_K, 60.0f * HUD_U2X * 1.6f, 0.86f, 0.66f, 0.36f);
+    draw_disc(ox, oy, rad, 0.0f, 0.06f, 0.01f, 0.02f, 0.60f);
+    draw_disc(ox, oy, rad, 4.0f, 0.25f, 0.05f, 0.05f, 0.85f);                       /* empty track */
+    float pulse = frac < 0.25f ? 0.75f + 0.25f * sinf((float)g_frame_id * 0.25f) : 1.0f;
+    draw_arc(ox, oy, rad, 4.0f, frac, 0.95f * pulse, 0.12f, 0.08f, 1.0f);           /* what is left */
+    char buf[8]; snprintf(buf, sizeof buf, "%d%%", (int)(frac * 100.0f + 0.5f));
+    g_hud_xs = 0.78f;
+    float ts = 21.0f * HUD_K;
+    hud_text(buf, ox, oy - ts * 0.55f, ts, 1, 1.00f, 0.96f, 0.88f, 1.0f);
+    g_hud_xs = 1.0f;
+    return 1;
+}
+
+/* Level title on the players' name row, then the party's runestones and shards (the game's PlayerHasRune 85CA0 /
+ * PlayerHasShard 85E20 with player -1: every active player's bits OR'd, so co-op shows what the group has). Each player
+ * keeps them per character slot (+0xC) at +0xF3A (runes) / +0xF38 (shards) + slot * 0x254, plus +0x366E / +0x366C for
+ * the current game. Shown in the levels and in the Tower. */
+static void hud_level(const int active[4]) {
+    const float cx = HUD_X0 + 802.0f * HUD_U2X, maxw = 160.0f * HUD_U2X, y0 = HUD_Y0;
+    if (g_hud.lvname[0] && g_hud.lv_epoch == g_level_epoch) {
+        float sz = 30.0f * HUD_K, w = hud_text_w(g_hud.lvname, sz);
+        if (w > maxw) sz *= maxw / w;
+        hud_text(g_hud.lvname, cx, y0 + 43.0f * HUD_K - sz * 0.52f, sz, 1, 1.00f, 0.88f, 0.66f, 1.0f);
+    }
+    uint32_t runes = 0, shards = 0;
+    for (int port = 0; port < 4; port++) {
+        if (!active[port]) continue;
+        uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE, slot = RD32(pl + 0xC) * 0x254u;
+        if (RD32(pl + 0xC) > 15) continue;
+        runes |= RD16(pl + 0xF3A + slot) | RD16(pl + 0x366E);
+        shards |= RD16(pl + 0xF38 + slot) | RD16(pl + 0x366C);
+    }
+    static const char *kLab[2] = { "RUNES", "SHARDS" };
+    int val[2] = { __builtin_popcount(runes), __builtin_popcount(shards) };
+    char buf[8];
+    for (int i = 0; i < 2; i++) {
+        float x = cx + (i ? 46.0f : -46.0f) * HUD_U2X;
+        g_hud_xs = 0.60f;                                     /* the GOLD / LEVEL columns' lettering */
+        hud_text(kLab[i], x, y0 + 58.4f * HUD_K, 17.0f * HUD_K, 1, 0.86f, 0.66f, 0.36f, 1.0f);
+        snprintf(buf, sizeof buf, "%d", val[i]);
+        g_hud_xs = 0.78f;
+        hud_text(buf, x, y0 + 72.8f * HUD_K, 21.0f * HUD_K, 1, 1.00f, 0.96f, 0.88f, 1.0f);
+        g_hud_xs = 1.0f;
+    }
+}
+
 static void draw_hud(void) {
     static const float kPanelU[4] = { 2.0f, 352.0f, 902.0f, 1252.0f };          /* ports 0..3, left to right */
     static const float kEdgeU[6] = { 0.0f, 352.0f, 702.0f, 902.0f, 1252.0f, HUD_REF_W };   /* slices: P1 P2 centre P3 P4 */
@@ -3030,8 +3202,9 @@ static void draw_hud(void) {
     }
     /* GT_HUDTINT=0: the art's fixed colours; else a joined player's panel (stone and arc) takes the colour of the
      * character (the game's own panel tint), the ironwork drawn bright over it. GT_HUDTINTGAIN (percent, default 180). */
-    static int tint_on = -1; static float tint_gain;
-    if (tint_on < 0) {
+    static int tint_on = -1, tint_gen; static float tint_gain;
+    if (tint_on < 0 || tint_gen != g_rs_gen) {
+        tint_gen = g_rs_gen;
         const char *e = getenv("GT_HUDTINT"); tint_on = !(e && *e == '0');
         e = getenv("GT_HUDTINTGAIN"); tint_gain = (e ? (float)atof(e) : 180.0f) / 100.0f;
     }
@@ -3044,6 +3217,8 @@ static void draw_hud(void) {
         hud_slice(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], dim, dim, dim, 1.0f);
     }
     if (any_dim || any_tint) hud_slice(g_hud.iron, 0.0f, HUD_REF_W, 1.f, 1.f, 1.f, 1.f);   /* the frame stays bright over them */
+    if (!g_hud.menu && !hud_boss()) { static int radar = -1, gen; if (radar < 0 || gen != g_rs_gen) { gen = g_rs_gen; const char *e = getenv("GT_RADAR"); radar = e && *e == '1'; }
+        if (radar) hud_radar(active); else hud_level(active); }
     if (g_hud.cap_frame + 1 >= g_frame_id && g_hud.cap_n) {   /* captions, above the bar, in the game's line order */
         int ord[3] = {0, 1, 2};
         for (int i = 0; i < g_hud.cap_n; i++)
@@ -3108,6 +3283,88 @@ static void draw_hud(void) {
 }
 
 /* =========================================================================
+ * RECOMP SETTINGS page: the recomp's own options, changed while the game runs (rsettings.c saves them to
+ * settings.ini, where the launcher reads them too). Opened with F1 (player 1) or from a player's pause menu; that
+ * player's pad drives it: d-pad / stick up and down pick a row, left / right or A change it, B or START closes.
+ * While it is open no player's input reaches the game.
+ * Only settings that apply at once are here; resolution, MSAA, fullscreen, 60 fps and the HD folder stay in the
+ * launcher (they need a restart).
+ * ========================================================================= */
+typedef struct { const char *label, *key, *help; int n; const char *names[4], *vals[4]; int def; } RsRow;
+static const RsRow kRsRows[] = {
+    { "Radar", "GT_RADAR", "A small radar in the middle of the HUD bar", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Gore", "GT_GORE", "More blood, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },
+    { "Hit flash", "GT_HITFLASH", "How bright characters flash when hit", 3, { "Off", "Soft", "Full" }, { "0", "", "100" }, 1 },
+    { "HUD in your colour", "GT_HUDTINT", "Your HUD panel takes your character's colour", 2, { "Off", "On" }, { "0", "" }, 1 },
+    { "Cinematic black bars", "GT_LETTERBOX", "The black bars the game puts over some scenes", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Sharpening", "GT_SHARPEN", "Sharper picture", 4, { "Off", "Low", "Medium", "High" }, { "", "30", "60", "100" }, 0 },
+    { "FXAA", "GT_FXAA", "Smooths edges (on top of MSAA)", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "CRT scanlines", "GT_CRT", "An old TV look", 2, { "Off", "On" }, { "", "1" }, 0 },
+};
+#define RS_ROWS ((int)(sizeof kRsRows / sizeof kRsRows[0]))
+static struct { int open, sel, owner; float anim; uint16_t prev; int prev_a, prev_b; } g_rs;
+
+static int rs_index(const RsRow *r) {   /* the choice the current value matches (default when unset / unknown) */
+    const char *v = rs_get(r->key);
+    for (int i = 0; i < r->n; i++) if (!strcmp(v, r->vals[i])) return i;
+    if (!v[0]) return r->def;
+    for (int i = 0; i < r->n; i++) if (r->vals[i][0] && atoi(v) == atoi(r->vals[i])) return i;   /* "3" vs "03" */
+    return r->def;
+}
+
+void invui_rs_toggle(int port) {
+    g_rs.open = !g_rs.open; g_rs.owner = port >= 0 && port < 4 ? port : 0;
+    g_rs.prev = 0xFFFF; g_rs.prev_a = g_rs.prev_b = 1;   /* the press that opened it does not count */
+    LOG("[rs] page %s (player %d)\n", g_rs.open ? "open" : "closed", g_rs.owner + 1);
+}
+int invui_rs_open(void) { return g_rs.open; }
+
+/* buttons: bit 0..5 = d-pad up / down / left / right, START, BACK; analog[0] = A, [1] = B */
+int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx, int16_t ly) {
+    if (!g_rs.open) return 0;
+    if (port != g_rs.owner) return 1;                           /* the player who opened it drives it; the others wait */
+    uint16_t b = buttons;
+    if (ly > 20000) b |= 1; if (ly < -20000) b |= 2; if (lx < -20000) b |= 4; if (lx > 20000) b |= 8;
+    uint16_t edge = (uint16_t)(b & ~g_rs.prev);
+    int a = analog[0] > 30, bb = analog[1] > 30, a_edge = a && !g_rs.prev_a, b_edge = bb && !g_rs.prev_b;
+    g_rs.prev = b; g_rs.prev_a = a; g_rs.prev_b = bb;
+    if (edge & 1) g_rs.sel = (g_rs.sel + RS_ROWS - 1) % RS_ROWS;
+    if (edge & 2) g_rs.sel = (g_rs.sel + 1) % RS_ROWS;
+    int step = (edge & 8) || a_edge ? 1 : (edge & 4) ? -1 : 0;
+    if (step) {
+        const RsRow *r = &kRsRows[g_rs.sel];
+        int i = (rs_index(r) + step + r->n) % r->n;
+        rs_set(r->key, r->vals[i]);
+    }
+    if (b_edge || (edge & 0x10)) { g_rs.open = 0; LOG("[rs] page closed\n"); }
+    return 1;
+}
+
+static void draw_rs_page(float dt) {
+    g_rs.anim += (g_rs.open ? 1.0f : -1.0f) * dt * 6.0f;
+    if (g_rs.anim < 0) g_rs.anim = 0; if (g_rs.anim > 1) g_rs.anim = 1;
+    float a = g_rs.anim;
+    if (a <= 0.0f) return;
+    float lx = -(g_ui.ox / g_ui.scale), lw = g_ui.bb_w / g_ui.scale;   /* the whole window in logical units */
+    draw_round_rect(lx, -g_ui.oy / g_ui.scale, lw, g_ui.bb_h / g_ui.scale, 0.0f, 0.0f, 0.0f, 0.0f, 0.62f * a);
+    float w = 380.0f, h = 70.0f + RS_ROWS * 30.0f + 54.0f, x = 320.0f - w * 0.5f, y = 240.0f - h * 0.5f;
+    draw_round_rect(x, y, w, h, 10.0f, 0.07f, 0.05f, 0.09f, 0.94f * a);
+    draw_round_border(x, y, w, h, 10.0f, 2.0f, 0.78f, 0.78f, 0.84f, a);
+    draw_text("RECOMP SETTINGS", 320.0f, y + 16.0f, 22.0f, 1, 1.00f, 0.88f, 0.66f, a);
+    float ry = y + 58.0f;
+    for (int i = 0; i < RS_ROWS; i++, ry += 30.0f) {
+        const RsRow *r = &kRsRows[i];
+        int on = i == g_rs.sel, ci = rs_index(r);
+        if (on) draw_round_rect(x + 12.0f, ry - 4.0f, w - 24.0f, 27.0f, 6.0f, 0.36f, 0.16f, 0.48f, 0.85f * a);   /* menu purple */
+        draw_text(r->label, x + 26.0f, ry, 15.0f, 0, on ? 1.0f : 0.86f, on ? 0.96f : 0.80f, on ? 0.88f : 0.70f, a);
+        char v[32]; snprintf(v, sizeof v, on ? "<  %s  >" : "%s", r->names[ci]);
+        draw_text(v, x + w - 26.0f, ry, 15.0f, 2, 1.00f, ci == r->def ? 0.88f : 0.98f, ci == r->def ? 0.66f : 0.40f, a);
+    }
+    draw_text(kRsRows[g_rs.sel].help, 320.0f, ry + 6.0f, 12.0f, 1, 0.80f, 0.78f, 0.74f, a);
+    draw_text("Saved for next time too.   B / START: back", 320.0f, ry + 26.0f, 11.0f, 1, 0.62f, 0.60f, 0.58f, a);
+}
+
+/* =========================================================================
  * Public Entry Point (called from flip_impl() in gpu_d3d11.c before Present)
  * ========================================================================= */
 void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
@@ -3115,7 +3372,8 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
                 float wide_k, int overscan, InvuiCompileFn compile_fn) {
     (void)overscan;
 
-    if (!invui_enabled() || !dev || !ctx || !bb_rtv || bb_w == 0 || bb_h == 0) {
+    int ui_on = invui_enabled();   /* off (Classic inventory): only the RECOMP SETTINGS page is drawn */
+    if ((!ui_on && !g_rs.open && g_rs.anim <= 0.0f) || !dev || !ctx || !bb_rtv || bb_w == 0 || bb_h == 0) {
         g_frame_id++;
         return;
     }
@@ -3155,7 +3413,7 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     uint32_t paused    = RD32(VA_PAUSED);
 
     if (!g_hud.tried) hud_init(dev);
-    draw_hud();   /* HD HUD panels, under the item wheel */
+    if (ui_on) draw_hud();   /* HD HUD panels, under the item wheel */
 
     for (int port = 0; port < 4; port++) {
         uint32_t pl_va = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
@@ -3165,7 +3423,7 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
         (void)draw_full_panel;
 
         /* In-level mini inventory radial wheel */
-        if (game_mode == 0x4010u && !paused) {
+        if (ui_on && game_mode == 0x4010u && !paused) {
             draw_mini_wheel(port, n_joined);
             draw_active_tray(port, n_joined);
         }
@@ -3177,7 +3435,8 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     float dt = last_t && now_t > last_t ? (float)(now_t - last_t) / 1e7f : 0.016f;
     if (dt > 0.1f) dt = 0.1f;
     last_t = now_t;
-    draw_shop(wide_k, dt);
+    if (ui_on) draw_shop(wide_k, dt);
+    draw_rs_page(dt);
 
     invui_flush(ctx, bb_rtv, bb_w, bb_h);
     g_frame_id++;

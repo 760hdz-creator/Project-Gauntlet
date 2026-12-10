@@ -12,6 +12,7 @@ uint32_t gt_frame_need(void) { return g_frame_ms; }
 void gt_fncount(uint32_t va) { (void)va; }
 void gt_quit_game(void) {}
 void gt_prefs_restore(void) {}
+int gt_options_action(uint32_t action) { (void)action; return 0; }
 void gt_floor_step(int phase, uint32_t esp) { (void)phase; (void)esp; }
 void gt_item_step(int phase, uint32_t esp) { (void)phase; (void)esp; }
 void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) { (void)phase; (void)esp; (void)ret; }

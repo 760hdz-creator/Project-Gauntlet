@@ -75,7 +75,7 @@ Everything here is optional or can be switched off in the launcher.
 - **Gore (optional).** More blood, and it stays on the floor.
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
 - **HD texture packs.** Optional; see [HD textures](#hd-textures-optional).
-- **New HUD (coming).** A new bar in your character's colour. It's in the pictures, but not in a release yet.
+- **New HUD (coming).** A new bar in your character's colour. It's in the pictures, but not in a release yet The middle box shows the level name and the runestones and shards your group has found, and a boss's health in boss fights.
 - **HD movies (coming).** All 37 movies, 4 times sharper. Not in a release yet.
 - **Updates itself.** The launcher downloads new versions for you.
 
@@ -217,7 +217,7 @@ with the HD movies, is coming.
 | | F11 or Alt+Enter: fullscreen |
 
 Xbox, PlayStation, Switch Pro, 8BitDo and most other controllers work. Change the number of players and remap
-buttons in the launcher under **Controls**.
+buttons in the launcher under **Recomp Settings > Controls**.
 
 ![Launcher controls page](docs/images/launcher_controls.jpg)
 
@@ -270,7 +270,9 @@ Each player gets their own shop, so up to 4 players can shop at once.
 
 ## Settings
 
-Open the launcher to change these. Everything is saved in `settings.ini` in the game folder.
+Open the launcher and choose **Recomp Settings** (Display, Graphics, Gameplay, HD Textures, Controls, Cheats, Tools).
+Many settings also change while you play: pause, then **Recomp Settings** (or press F1). Everything is saved in
+`settings.ini` in the game folder. The launcher window can be resized.
 
 | Setting | What it does |
 |---|---|
@@ -281,11 +283,16 @@ Open the launcher to change these. Everything is saved in `settings.ini` in the 
 | Sharpen, CRT look | Picture filters |
 | Hit flash | How bright characters flash when hit (Soft, Full, Off) |
 | Gore | More blood, stains on the floor |
+| Radar | A small radar in the middle of the HUD bar (off by default) |
+| HUD in your colour | Your HUD panel takes your hero's colour |
+| Cinematic black bars | The black bars the game puts over some scenes |
 | Classic inventory | The game's original inventory and shop |
 | HD textures | Pick a texture pack folder |
 | Controls | Players, keys and buttons |
 
 ![Launcher](docs/images/launcher.jpg)
+
+![Launcher Recomp Settings](docs/images/launcher_settings.jpg)
 
 ## What works
 

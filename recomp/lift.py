@@ -1216,6 +1216,10 @@ SOURCE_PATCHES = [
     # gt_quit_game (runtime main.c) exits the program instead, unless GT_QUIT=title.
     (0x602A0, "WR32((uint32_t)(0xBCDC40u), (uint32_t)((uint32_t)0x1u));",
      "gt_quit_game(); WR32((uint32_t)(0xBCDC40u), (uint32_t)((uint32_t)0x1u));", 1),
+    # 602A0 (DoOptions): 5F470 (menu esi, 1) returns the chosen item's action, kept in [esp+10] (0 = none) for the
+    # menu's own switch. gt_options_action (runtime hle.c) sees it first: the "Recomp Settings" item it added to the
+    # Tower Menu and the in-level Game Menu (action 7E) opens the recomp's settings page (invui.c) and becomes 0.
+    (0x602A0, "L_000604E8:;\n", "L_000604E8:;\n    if (gt_options_action(RD32(esp + 0x10u))) WR32(esp + 0x10u, 0);\n", 1),
     # 94A80 (MBWorldSphereClip, the game's object/world culling): camera +0x5C = far distance, +0x60/+0x64 = the
     # horizontal planes of the original 4:3 view. Widescreen shows more to the sides, so x is scaled by g_cull_x
     # (1 / widescreen factor) and the far distance by g_cull_far (launcher draw distance).

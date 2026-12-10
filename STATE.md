@@ -1398,3 +1398,6 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   Cause: shop_active() wanted player status word (+0xE8) == 1; after a level exit it is 5. Now != 0. Verified with
   out/input_issue6.txt (existing save: Tower, exit cheat into A1, cheat exit, A taps) + GT_GOLD=1: HD shop drawn and
   driven at the level-end shop (log "[shop] P1 table ... mode 0"). Uncommitted; issue not answered yet.
+- RELEASED v0.2.9 (2026-12-09, GitLab + forge + GitHub; setup, Windows zip, Linux package from the tag in WSL ~/gt/rel029):
+  new launcher, in-game Recomp Settings, rune/shard counter, #6 fix. #6 comment edited with the release link, closed.
+  Pause-menu "Recomp Settings" item: selecting it still not run-tested (F1 path tested).

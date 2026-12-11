@@ -4,6 +4,13 @@
 #include "vk_dev.h"
 #include "vk_present.h"
 
+/* AMD's library, shared with the upscaler (vk_up.c). NULL = not there. */
+#include "ffx/ffx_api.h"
+typedef struct {
+    int state;                                /* 0 not tried, 1 library loaded, -1 not available */
+    PfnFfxCreateContext Create; PfnFfxDestroyContext Destroy; PfnFfxConfigure Configure; PfnFfxQuery Query; PfnFfxDispatch Dispatch;
+} FfxLib;
+const FfxLib *ffx_lib(void);
 int fg_available(void);                     /* the library and the queues are there */
 /* AMD's swap chain in place of the normal one. 0 = failed, nothing is left behind. */
 int fg_make(const VkSwapchainCreateInfoKHR *ci, VkSwapchainKHR *sc);

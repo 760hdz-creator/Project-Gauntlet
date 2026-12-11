@@ -211,7 +211,7 @@ static int init(ID3D11Device *dev, ID3D11DeviceContext *ctx) {
         if ((qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && (qp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) D->qf = i;
     if (D->qf == ~0u) return fail("queue family", 0);
     used[D->qf] = 1;
-    D->fg = has_req;
+    D->fg = D->ffx = has_req;
     for (int role = 0; role < 3; role++) {       /* 0 present, 1 async compute, 2 image acquire */
         int best = -1, score = -1;
         for (uint32_t i = 0; i < nq; i++) {

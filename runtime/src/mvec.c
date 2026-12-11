@@ -30,7 +30,7 @@ static Frame F[2]; static int cur, idle;
 static ID3D11VertexShader *vs; static ID3D11PixelShader *ps, *ps_cut; static ID3D11InputLayout *il;
 static ID3D11Buffer *vb, *ib, *cb; static ID3D11SamplerState *smp;
 static ID3D11DepthStencilState *ds_on, *ds_off; static ID3D11RasterizerState *rs;
-static ID3D11Texture2D *ztex; static ID3D11DepthStencilView *zdsv; static int zw, zh, failed;
+static int failed;
 
 static int frame_init(Frame *f) {
     if (f->r) return 1;
@@ -139,8 +139,8 @@ static int init(ID3D11Device *dev, ID3DBlob *(*compile)(const char *, const char
     return 1;
 }
 
-int mv_scene(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D11RenderTargetView *mv, ID3D11RenderTargetView *z,
-             ID3DBlob *(*compile)(const char *, const char *), MvStats *st) {
+static uint32_t group_end[2], cuts;      /* of the index buffer mv_match filled */
+int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DBlob *(*compile)(const char *, const char *), MvStats *st) {
     Frame *f = &F[cur], *o = &F[cur ^ 1];
     memset(st, 0, sizeof *st);
     if (!f->n || !init(dev, compile)) return 0;
@@ -207,7 +207,8 @@ int mv_scene(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D1
     ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vb, 0);
     /* groups: sky, solid, then each see-through draw on its own */
     if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)ib, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
-    uint32_t *d = m.pData, n = 0, end[2], cuts = 0;
+    uint32_t *d = m.pData, n = 0;
+    cuts = 0;
     for (int g = 0; g < 3; g++) {
         for (uint32_t i = 0; i < f->n; i++) {
             const Rec *r = &f->r[i];
@@ -215,21 +216,33 @@ int mv_scene(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D1
             for (uint32_t k = 0; k < r->ni; k++) d[n + k] = f->idx[r->i0 + k] + r->v0;
             n += r->ni; cuts += g == 2;
         }
-        if (g < 2) end[g] = n;
+        if (g < 2) group_end[g] = n;
     }
     ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)ib, 0);
+    st->ok = 1; st->reset = !hist; st->draws = f->n; st->verts = f->nv;
+    return 1;
+}
 
-    if (zw != v->W || zh != v->H) {
-        if (zdsv) ID3D11DepthStencilView_Release(zdsv);
-        if (ztex) ID3D11Texture2D_Release(ztex);
-        zdsv = NULL; ztex = NULL;
+int mv_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D11RenderTargetView *mv, ID3D11RenderTargetView *z, MvStats *st) {
+    const Frame *f = &F[cur];
+    const float *M = f->M;
+    const uint32_t *end = group_end;
+    if (!st->ok || failed) return 0;
+    static struct { ID3D11Texture2D *t; ID3D11DepthStencilView *v; int w, h; } zs[2]; static int last;   /* two views at most */
+    int k = zs[last].w == v->W && zs[last].h == v->H ? last : last ^ 1;
+    last = k;
+    if (zs[k].w != v->W || zs[k].h != v->H) {
+        if (zs[k].v) ID3D11DepthStencilView_Release(zs[k].v);
+        if (zs[k].t) ID3D11Texture2D_Release(zs[k].t);
+        memset(&zs[k], 0, sizeof zs[k]);
         D3D11_TEXTURE2D_DESC td = {0};
         td.Width = v->W; td.Height = v->H; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_D32_FLOAT; td.SampleDesc.Count = 1;
         td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-        if (FAILED(ID3D11Device_CreateTexture2D(dev, &td, NULL, &ztex)) ||
-            FAILED(ID3D11Device_CreateDepthStencilView(dev, (ID3D11Resource *)ztex, NULL, &zdsv))) { failed = 1; return 0; }
-        zw = v->W; zh = v->H;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &td, NULL, &zs[k].t)) ||
+            FAILED(ID3D11Device_CreateDepthStencilView(dev, (ID3D11Resource *)zs[k].t, NULL, &zs[k].v))) { failed = 1; return 0; }
+        zs[k].w = v->W; zs[k].h = v->H;
     }
+    ID3D11DepthStencilView *zdsv = zs[k].v;
     const float c[8] = { v->x, v->y, v->w, v->h, (float)v->W, (float)v->H, v->k, v->zs };
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)cb, 0, NULL, c, 0, 0);
     const float zero[4] = {0}, one[4] = {1, 1, 1, 1};
@@ -275,7 +288,6 @@ int mv_scene(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D1
     float za = -M[10] * v->zs, zb = -M[11] * v->zs, s = -M[14];
     st->znear = za != 0 ? zb / za : 0; st->zfar = za != s ? zb / (za - s) : 0;
     st->fov = M[5] != 0 ? 2 * atanf(fabsf(240 * s / M[5]) * v->H / v->h) : 1;
-    st->ok = 1; st->reset = !hist; st->draws = f->n; st->verts = f->nv;
     return 1;
 }
 

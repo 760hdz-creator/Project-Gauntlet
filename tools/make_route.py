@@ -10,8 +10,11 @@ player distance (critter +0x134, MaxPlayerDist 35F70) is within its range: the y
 """
 import sys
 
-TITLE = ",".join(f"{t}:start,{t + 1}:a" for t in range(30, 67, 3))   # START+A from the title to the Tower hub
-MENU = "@672F0:15,12:a,16:a,20:a,24:a,28:a"                             # level-exit screens back to the hub
+# Title to the Tower hub (the same steps as out/input_rt_A.txt): START+A through the title screens, pick the character,
+# then B closes what is still open. Twelve START+A presses (the old version) opened Tower Menu > Settings > Audio in the hub.
+TITLE = ("30:start,31:a,33:start,34:a,36:start,37:a,38.6:sl:0.15,39.0:a:0.2,42:start,43:a,"
+         "50:b,52:b,54:b,56:b,58:b")
+MENU = "@672F0:15,12:a,16:a,20:a,24:a,28:a,31:b,35:a,39:a,43:a,47:a"   # level-end screens, the HD shop (B: its Stats page, A: Continue), then A on Done                             # level-exit screens back to the hub
 
 
 def realm(world, levels, ev, walk=3, chain=0):
@@ -19,7 +22,7 @@ def realm(world, levels, ev, walk=3, chain=0):
     for k in range(1, levels + 1):
         ev.append(f"@f:levels\\level{letter}:1")   # pad order != level number (pad 0101 = levelA6)
         if k < levels:
-            ev += ["40:exit:8", MENU, "@f:tower.ads:5", f"6:exit:8:{world:X}{k:02X}"]
+            ev += ["40:exit:8", MENU, "@f:levels\\levelL1:5", f"55:exit:8:{world:X}{k:02X}"]
             continue
         for n in range(chain):   # this level's exit loads the next level directly (no hub, no tower.ads)
             ev += ["40:exit:8", f"@f:levels\\level{letter}{k + n + 1}:20"]
@@ -36,7 +39,7 @@ def realm(world, levels, ev, walk=3, chain=0):
 def route(realms):
     ev = [TITLE]
     for i, (world, levels, walk, chain) in enumerate(realms):
-        ev.append(f"{85 if i == 0 else 75}:exit:8:{world:X}00")
+        ev.append(f"{62 if i == 0 else 75}:exit:8:{world:X}00")
         realm(world, levels, ev, walk, chain)
     return ",".join(ev)
 

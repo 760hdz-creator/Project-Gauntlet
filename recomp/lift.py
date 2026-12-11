@@ -1225,9 +1225,13 @@ SOURCE_PATCHES = [
     # horizontal planes of the original 4:3 view. Widescreen shows more to the sides, so x is scaled by g_cull_x
     # (1 / widescreen factor) and the far distance by g_cull_far (launcher draw distance).
     (0x94A80, "ST(0) = (ST(0)) + ((double)RDF32((uint32_t)(ecx + 0x5Cu)));",
-     "ST(0) = (ST(0)) + ((double)RDF32((uint32_t)(ecx + 0x5Cu)) * g_cull_far);", 1),
+     "ST(0) = (ST(0)) + ((double)RDF32((uint32_t)(ecx + 0x5Cu)) * g_cull_far / g_cull_zoom);", 1),
     (0x94A80, "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x64u)));",
-     "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x64u)) * g_cull_x);", 1),
+     "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x64u)) * g_cull_x * g_cull_zoom);", 1),
+    # Camera zoom out (GT_ZOOM): g_cull_zoom = 1 / zoom widens the sides, the top and bottom planes (+0x68/+0x6C) and
+    # lengthens the far distance.
+    (0x94A80, "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x6Cu)));",
+     "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x6Cu)) * g_cull_zoom);", 1),
     # Frame-counted timers: the game decrements these once per frame, i.e. at 30 Hz on the Xbox. At 60 fps they ran out
     # twice as fast (enemies attacked twice as often; the player's timers halved). gt_dec30 (x86rt.h) subtracts the
     # 30 Hz ticks crossed this frame instead: exactly 1 per frame at 30 fps (unchanged), 0 or 1 at 60 fps.

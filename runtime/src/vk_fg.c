@@ -15,10 +15,7 @@
 #include "ffx/ffx_api_vk.h"
 #include "rt.h"
 
-static struct {
-    int state;                                /* 0 not tried, 1 library loaded, -1 not available */
-    PfnFfxCreateContext Create; PfnFfxDestroyContext Destroy; PfnFfxConfigure Configure; PfnFfxQuery Query; PfnFfxDispatch Dispatch;
-} L;
+static FfxLib L;
 static struct {
     ffxContext sc_ctx, fg_ctx; VkSwapchainKHR sc; uint32_t w, h;
     struct ffxQueryDescSwapchainReplacementFunctionsVK fn;
@@ -79,10 +76,8 @@ static int private_events(HMODULE m) {
     return n;
 }
 
-int fg_available(void) {
-    if (L.state) return L.state > 0;
-    L.state = -1;
-    if (!g_vkd.fg) return fail("finding four separate queues", 0);
+static int load(void) {
+    if (!g_vkd.ffx) return fail("VK_KHR_get_memory_requirements2", 0);
     wchar_t path[MAX_PATH + 32];
     DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
     while (n && path[n - 1] != L'\\') n--;
@@ -96,8 +91,16 @@ int fg_available(void) {
     P(Configure); P(Query); P(Dispatch);
 #undef P
     if (!L.Create || !L.Destroy) return fail("ffxCreateContext", 0);
-    L.state = 1;
     return 1;
+}
+const FfxLib *ffx_lib(void) {
+    if (!L.state) L.state = load() ? 1 : -1;
+    return L.state > 0 ? &L : NULL;
+}
+int fg_available(void) {
+    static int said;
+    if (!g_vkd.fg) return said++ ? 0 : fail("finding four separate queues", 0);
+    return ffx_lib() != NULL;
 }
 
 static struct FfxApiResource res(VkImage img, uint32_t fmt, uint32_t state) {

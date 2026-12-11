@@ -58,6 +58,17 @@
       "defaults": { "settings/GT_FPS": "60" }
     },
     {
+      "id": "quality", "label": "Quality", "group": "Graphics",
+      "help": "Sets resolution, FSR, anti-aliasing, filtering, lighting and fog together. Ultra needs a card with ray tracing (RTX, RX 6000 or newer).",
+      "choices": [
+        { "label": "Low", "set": { "settings/GT_FSR": "3", "settings/GT_SCALE": "0", "settings/GT_MSAA": "2", "settings/GT_ANISO": "4", "settings/GT_FX": "0", "settings/GT_FOG": "0" } },
+        { "label": "Medium", "set": { "settings/GT_FSR": "0", "settings/GT_SCALE": "0", "settings/GT_MSAA": "4", "settings/GT_ANISO": "16", "settings/GT_FX": "0", "settings/GT_FOG": "0" } },
+        { "label": "High", "set": { "settings/GT_FSR": "0", "settings/GT_SCALE": "0", "settings/GT_MSAA": "4", "settings/GT_ANISO": "16", "settings/GT_FX": "1", "settings/GT_FOG": "1" } },
+        { "label": "Ultra", "set": { "settings/GT_FSR": "4", "settings/GT_SCALE": "0", "settings/GT_MSAA": "4", "settings/GT_ANISO": "16", "settings/GT_FX": "2", "settings/GT_FOG": "1" } }
+      ],
+      "defaults": { "settings/GT_FSR": "0", "settings/GT_SCALE": "0", "settings/GT_MSAA": "4", "settings/GT_ANISO": "16", "settings/GT_FX": "0", "settings/GT_FOG": "0" }
+    },
+    {
       "id": "scale", "label": "Resolution", "group": "Graphics",
       "help": "What the game draws at. Higher is sharper and needs a faster graphics card.",
       "choices": [
@@ -70,6 +81,21 @@
         { "label": "6x (2880 lines)", "set": { "settings/GT_SCALE": "6" } }
       ],
       "defaults": { "settings/GT_SCALE": "0" }
+    },
+    {
+      "id": "fsr", "label": "FSR upscaling", "group": "Graphics",
+      "help": "Replaces Resolution when it is on. FSR 1 draws fewer pixels and scales the picture up: for slower graphics cards. FSR 3 gives the smoothest picture, instead of Anti-aliasing; it needs Windows and Vulkan, elsewhere FSR 1 is used.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_FSR": "0" } },
+        { "label": "FSR 1 Quality", "set": { "settings/GT_FSR": "1" } },
+        { "label": "FSR 1 Balanced", "set": { "settings/GT_FSR": "2" } },
+        { "label": "FSR 1 Performance", "set": { "settings/GT_FSR": "3" } },
+        { "label": "FSR 3 Native", "set": { "settings/GT_FSR": "4" } },
+        { "label": "FSR 3 Quality", "set": { "settings/GT_FSR": "5" } },
+        { "label": "FSR 3 Balanced", "set": { "settings/GT_FSR": "6" } },
+        { "label": "FSR 3 Performance", "set": { "settings/GT_FSR": "7" } }
+      ],
+      "defaults": { "settings/GT_FSR": "0" }
     },
     {
       "id": "msaa", "label": "Anti-aliasing", "group": "Graphics",
@@ -91,6 +117,93 @@
         { "label": "Ray traced", "set": { "settings/GT_FX": "2" } }
       ],
       "defaults": { "settings/GT_FX": "0" }
+    },
+    {
+      "id": "zoom", "label": "Camera zoom out", "group": "Graphics",
+      "help": "Shows more of the level around you, like a wider field of view. Only in levels.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_ZOOM": "100" } },
+        { "label": "110%", "set": { "settings/GT_ZOOM": "110" } },
+        { "label": "120%", "set": { "settings/GT_ZOOM": "120" } },
+        { "label": "130%", "set": { "settings/GT_ZOOM": "130" } },
+        { "label": "140%", "set": { "settings/GT_ZOOM": "140" } },
+        { "label": "150%", "set": { "settings/GT_ZOOM": "150" } }
+      ],
+      "defaults": { "settings/GT_ZOOM": "100" }
+    },
+    {
+      "id": "fog", "label": "Fog and light beams", "group": "Graphics",
+      "help": "Mist on the floor, glowing air around torches, and beams of light.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_FOG": "0" } },
+        { "label": "Light", "set": { "settings/GT_FOG": "1" } },
+        { "label": "Strong", "set": { "settings/GT_FOG": "2" } }
+      ],
+      "defaults": { "settings/GT_FOG": "0" }
+    },
+    {
+      "id": "blur", "label": "Motion blur", "group": "Graphics",
+      "help": "Smears what moves fast. Your hero stays sharp.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_BLUR": "0" } },
+        { "label": "Light", "set": { "settings/GT_BLUR": "1" } },
+        { "label": "Strong", "set": { "settings/GT_BLUR": "2" } }
+      ],
+      "defaults": { "settings/GT_BLUR": "0" }
+    },
+    {
+      "id": "mood", "label": "Colour mood", "group": "Graphics",
+      "help": "The look of the whole picture.",
+      "choices": [
+        { "label": "Original", "set": { "settings/GT_MOOD": "0" } },
+        { "label": "Warm", "set": { "settings/GT_MOOD": "1" } },
+        { "label": "Cold", "set": { "settings/GT_MOOD": "2" } },
+        { "label": "Gothic", "set": { "settings/GT_MOOD": "3" } },
+        { "label": "Vivid", "set": { "settings/GT_MOOD": "4" } }
+      ],
+      "defaults": { "settings/GT_MOOD": "0" }
+    },
+    {
+      "id": "bright", "label": "Brightness", "group": "Graphics",
+      "help": "A lighter or darker picture.",
+      "choices": [
+        { "label": "-30%", "set": { "settings/GT_BRIGHT": "-30" } },
+        { "label": "-20%", "set": { "settings/GT_BRIGHT": "-20" } },
+        { "label": "-10%", "set": { "settings/GT_BRIGHT": "-10" } },
+        { "label": "0", "set": { "settings/GT_BRIGHT": "0" } },
+        { "label": "+10%", "set": { "settings/GT_BRIGHT": "10" } },
+        { "label": "+20%", "set": { "settings/GT_BRIGHT": "20" } },
+        { "label": "+30%", "set": { "settings/GT_BRIGHT": "30" } }
+      ],
+      "defaults": { "settings/GT_BRIGHT": "0" }
+    },
+    {
+      "id": "contrast", "label": "Contrast", "group": "Graphics",
+      "help": "The difference between light and dark.",
+      "choices": [
+        { "label": "-30%", "set": { "settings/GT_CONTRAST": "-30" } },
+        { "label": "-20%", "set": { "settings/GT_CONTRAST": "-20" } },
+        { "label": "-10%", "set": { "settings/GT_CONTRAST": "-10" } },
+        { "label": "0", "set": { "settings/GT_CONTRAST": "0" } },
+        { "label": "+10%", "set": { "settings/GT_CONTRAST": "10" } },
+        { "label": "+20%", "set": { "settings/GT_CONTRAST": "20" } },
+        { "label": "+30%", "set": { "settings/GT_CONTRAST": "30" } }
+      ],
+      "defaults": { "settings/GT_CONTRAST": "0" }
+    },
+    {
+      "id": "color", "label": "Colour strength", "group": "Graphics",
+      "help": "Paler or stronger colours.",
+      "choices": [
+        { "label": "-30%", "set": { "settings/GT_COLOR": "-30" } },
+        { "label": "-20%", "set": { "settings/GT_COLOR": "-20" } },
+        { "label": "-10%", "set": { "settings/GT_COLOR": "-10" } },
+        { "label": "0", "set": { "settings/GT_COLOR": "0" } },
+        { "label": "+10%", "set": { "settings/GT_COLOR": "10" } },
+        { "label": "+20%", "set": { "settings/GT_COLOR": "20" } },
+        { "label": "+30%", "set": { "settings/GT_COLOR": "30" } }
+      ],
+      "defaults": { "settings/GT_COLOR": "0" }
     },
     {
       "id": "framegen", "label": "Frame generation", "group": "Graphics",

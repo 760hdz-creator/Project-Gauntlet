@@ -1580,3 +1580,101 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - NEXT, 0.2.12 (agreed 2026-12-11; ideas from github.com/meathax/gauntletdarkleg v1.6.1, no license: own code only): FSR upscaling, fog + god rays,
   motion blur, brightness / contrast / colour, quality presets. Later: path tracing. Open GitHub issues: #8 (60 fps: purple enemies in the
   Mansion, Dream realm level 3, never vanish), #7 (wish list).
+- ISSUE #8 PARKED (user, 2026-12-11: visual work first). Found so far, not reproduced: the enemy is type 0x18 `war` (Warlock). enemy_ai_control blinks
+  it with the timer [enemy+2D4] (> 0 visible, < 0 hidden, 60-120 ticks each) and enemy_mod_alpha 3ECE0 (+-16 per tick); both are right at 60 fps.
+  The blink runs only in states [enemy+CC] 0, 3, 4; any other state clears the timer and shows the enemy. Next: out/enemylog.patch (GT_ENEMYLOG=18
+  trace, not applied), run the Mansion at 60 and 30 fps and compare the states.
+- 0.2.13+ WORK LIST (user 2026-12-11: "I want it all, let's do it"; ideas from the arcade port, own code only). Order:
+  1 UNCAPPED FRAME RATE (about 1 week): in-between frames from two real 60 fps game frames for 120/144/240 Hz monitors (render interpolation;
+    the game logic stays at 60). 2 HDR output (2-3 days). 3 PBR maps for the HD pack, used by Enhanced + Ray traced lighting (about 1 week + art).
+  4 Water / lava reflections, ray traced (about 1 week). 5 Path tracing (2-4 weeks). 0.2.12 release still waits for the user's "push".
+- 0.2.12 WORK LIST (2026-12-11, order agreed with the user; about 1.5 to 2.5 weeks):
+  1a FSR 1 upscaling in the present shader, all platforms (half a day). 1b FSR 3 temporal upscaling + FSR anti-aliasing, Windows + Vulkan only (2-5 days):
+  low-res colour + depth for the 3D part of the 640x480 surface, jitter through the viewport offset, vectors at that size, upscale when the HUD starts
+  (mv_hud_starts), depth enlarged for the late particles; amd_fidelityfx_vk.dll already holds the upscaler, the header ffx_upscale.h (SDK v1.1.4) is missing here.
+  2 fog, ground mist, god rays (2-4 days). 3 motion blur (1 day). 4 brightness, contrast, colour mood (half a day). 5 quality presets Low-Ultra with
+  auto-detect (1 day). 6 settings, tests, README, pictures, release when the user says so (1 day).
+  Later: path tracing, better CRT, water / lava + RT reflections, weather, HDR, DLSS / DLAA / Reflex / XeSS, more than 60 fps, PBR, 3D pickups;
+  split screen with own cameras, online, sounds, vibration, achievements, accessibility, profiles. Parked: issues #8 and #7.
+- 1a FSR 1 DONE (2026-12-11, uncommitted): GT_FSR=1 Quality (1.5x), 2 Balanced (1.7x), 3 Performance (2x), off by default, read at start. g_scale is a float now:
+  monitor lines / 448 / ratio, replaces GT_SCALE. present_game() in gpu_d3d11.c: FXAA at picture size, EASU into a window-size texture, RCAS (Sharpening
+  sets 0.6 to 1), CRT; inside present_surface, so the HUD-less copy of frame generation gets the same. Mip bias -log2(ratio).
+  Settings: launcher Display page (compiled, not looked at), in-game Display, recomplauncher.json. The window must be larger than the picture, else plain scaling.
+  Tested: out/fsr_runs.sh, RTX 4080 SUPER, 3376x1380, route A: off / 2x / Quality / Performance / Quality + GT_FG=1 GT_FX=2: 60 fps, 0 FATAL, frame generation
+  300 of 300. Same frame (f02400): Quality close to full resolution, Performance sharper than plain 2x. GPU time saved NOT measured. Runtime compiles on Linux.
+  Linux: the first version of the shaders gave one flat colour there (vkd3d: static variables or integer clamp), rewritten, now right in WSL (cmp.png in G:\gt-old,
+  script wsl_fsr2.sh). Any new HLSL must be LOOKED AT on Linux, not only compiled. After the rewrite: Windows Tower + Courtyard again, fine.
+- Android: skipped for now (user, 2026-12-11).
+- RESUME HERE (2026-12-11). All 0.2.12 work is UNCOMMITTED: STATE.md, installer/setup.cpp, recomplauncher.json, runtime/src/gpu_d3d11.c, runtime/src/invui.c,
+  new runtime/src/ffx/ffx_upscale.h, vk_up.c, vk_up.h; mvec.c/.h, vk_fg.c/.h, vk_dev.c/.h. The user has not asked for a commit, push or release of it.
+  - 1a DARK LINES FIXED (2026-12-11). Not an FSR bug: the released versions have them too (4x scale, FSR off), only thinner. The Midway splash
+    (frames 2350-2650 of a run with START at 30 s) is four tiles drawn with WRAP addressing and coordinates up to 0.99902 of 256 texels: at the borders the
+    bilinear filter and the MSAA edge pixels read the opposite side. Centroid sampling only halved it. Fix: one_tile() in gpu_d3d11.c: a 2D draw whose
+    coordinates all lie in 0..1 is clamped. Seam brightness -7 to about 0 at 4x and at Performance (out/seam_px.py, runs spl_* before, spe_* after);
+    Linux (WSL) looked at, off and Performance, clean; Courtyard with HUD fine, 60 fps, 0 FATAL.
+  - 1a both FSR rows looked at: launcher Display page (out/launch_display.png, reads the setting) and in-game Display (out/rs_fsr.png). Launcher preview:
+    call out/launch_preview.ps1 from PowerShell with -Keys '40,13,13' (through bash the keys do not arrive). Open: GPU time saved not measured, GT_FGVIEW=1.
+  - 1b DONE (2026-12-11, uncommitted): FSR 3 upscaling, GT_FSR=4 Native (anti-aliasing only), 5 Quality, 6 Balanced, 7 Performance (1 to 3 stay FSR 1).
+    New runtime/src/vk_up.c/.h (AMD upscale context, shared textures, shared fence); library loading shared with frame generation (ffx_lib() in vk_fg.c, which
+    does not need four queues); mvec.c split into mv_match (once a frame) and mv_draw (per view). gpu_d3d11.c: g_up, up_start at the first 3D draw, up_finish at
+    the first 2D draw or the flip; jitter only in the vertex shader's viewport offset (up_shift) and the stains' one. Third render target = reactive map (blended
+    or additive draws that mv_rec_draw leaves out); without it Sumner's ghost ribbons broke up. Frames that begin with 2D stay full size.
+    No Vulkan / DLL, or Linux: FSR 1 at the same ratio (Native: MSAA as set). Both looked at.
+    Tested on the RTX 4080 SUPER, 3376x1380: Tower, Courtyard, GT_FX=2, GT_FG=1 (300 of 300), DLL missing: 60 fps, 0 FATAL. Jitter sign checked (GT_UPJIT=-1 is
+    fuzzy). Test switches: GT_UPVIEW=1 AMD's debug view, GT_UPLOG=1 GPU ms, GT_UPNOREACT=1, GT_UPJIT. Scripts out/up*.sh.
+    COST, honest: the game is so light that FSR 3 is NOT a speed-up on a strong card. Board power / load x clock (nvidia-smi, 28 samples, rough: clocks change):
+    effects off: native 4x MSAA 12 W / 118, FSR 1 Performance 14 W / 51, FSR 3 Native 36 W / 200, Quality 27 W / 288, Performance 28 W / 152.
+    Ray traced (GT_FX=2): native 94 W / 1079, FSR 1 Performance 39 W / 598, FSR 3 Quality 109 W / 1119, FSR 3 Performance 52 W / 701.
+    So the texts say: FSR 1 for slow cards, FSR 3 for the smoothest picture. This also answers 1a's open GPU question. Open: GT_FGVIEW=1.
+    (4x = what Auto gives on this 1440 monitor.) Every level frame is upscaled (GT_UPLOG counts them); only character select is not, its hero is a flat picture,
+    no visible difference. Effects size with FSR 3 limited to about 960 lines (Native was 1543) AFTER the ray traced numbers were taken; Quality did not change.
+  - 2 FOG DONE (2026-12-11, uncommitted): GT_FOG=1 light, 2 strong; in gpu_d3d11.c: fx pass 7 + fx_fog(). Works with GT_FX unset too (g_fx.lit = lighting part,
+    g_fx.on = lit or fog). 24 steps per pixel at half the light pass's size: thin haze, mist layer at the joined players' height (hud_players_floor, invui.c), glow
+    around the collected lights (the 4 strongest shadowed through the depth picture), light beams along the level light. Colour = the scene blurred very wide.
+    At most about 60% covered; mist fades out from 40 to 90 units, so painted skies keep their colours. 3D drawn after the HUD (late walls, particles) gets the fog in the game
+    pixel shader (fgz, t7). Tuning: GT_FOGHAZE, GT_FOGMIST, GT_FOGBEAMS percent; GT_FXVIEW=-1 shows the fog alone. The game itself never uses NV2A fog (78 logs).
+    Looked at: Tower, Courtyard, Valley, Swamp, Fields, Carnival, Spire, FSR 3 + frame generation, Linux. 60 fps, 0 FATAL. GPU cost not measured.
+  - LINUX SHADERS: vkd3d unrolls every loop without [loop]; nested ones never finish compiling (the game hung at the first 3D scene). Write [loop] on them. The light pass
+    had cost 3 s there, now 0.03 s. Test: python out/hlsl_dump.py G:/gt-old/hlsl, then in WSL bash /mnt/g/gt-old/hlsltest.sh (compiles every pass, with times).
+  - 3 MOTION BLUR DONE (uncommitted): GT_BLUR=1 light (half the way of a frame), 2 strong (all of it): blur_run() when the HUD starts, from the motion vectors (its own half-size view, or
+    the upscaler's). Skipped at camera cuts. HUD and late particles stay sharp. Linux looked at.
+  - 4 PICTURE DONE (uncommitted): GT_BRIGHT, GT_CONTRAST, GT_COLOR (-50 to 50), GT_MOOD 1 warm, 2 cold, 3 gothic, 4 vivid: grade() in the last pass (blit and RCAS shaders), live.
+  - 5 PRESETS plan: a Quality row that sets other keys (Low, Medium = the defaults, High, Ultra; Custom when nothing fits), auto-detect only when the user picks it.
+  - 3/4 checked on Windows: blur Strong alone and with FSR 3 Quality + frame generation (300 of 300 made, 0 FATAL); moods 1-4 and bright/contrast/colour pictures look right.
+  - 5 PRESETS DONE (uncommitted): Quality row in game (DISPLAY, invui.c kRsPresets) and launcher (Display page, setup.cpp kPresets; same table): sets GT_FSR, GT_SCALE,
+    GT_MSAA, GT_ANISO, GT_FX, GT_FOG. Low = FSR 1 Perf, 2x MSAA, 4x aniso; Medium = defaults; High = Enhanced + light fog; Ultra = FSR 3 Native + ray traced + light fog
+    (Linux in game: 8x MSAA + Enhanced). Custom shown when nothing fits. Launcher "Auto-detect now" (DetectQuality: card with most own memory; <1.5 GB Low, <5 Medium,
+    ray tracing tier 1.1 and >14 GB Ultra, else High); gives Ultra on the RTX 4080 SUPER.
+    COST (nvidia-smi watts, route A, 4080 SUPER, out/blur2.sh): default 12 W; blur Strong 26, Light 25; fog Light 30, Strong 30; FSR 3 Quality 30;
+    High 53; Ultra 181 vs Ultra without fog 144. Blur proven on Windows with only GT_BLUR changed (out/bb.png: smear on camera moves, hero sharp), also with FSR 3.
+  - 6 SETTINGS DONE (uncommitted): new EFFECTS menu in game (Lighting moved there, fog, blur, mood, brightness, contrast, colour strength); launcher Effects page
+    (hub has 9 items now, spacing 67); recomplauncher.json rows fog/blur/mood/bright/contrast/color. Tested: in-game rows change keys live (rs_fx), launcher
+    pages pictured (out/ln_*.png), Linux build + run with fog, blur, Gothic, +20% bright 0 FATAL and looked at.
+    README: What's new, Settings table, new section "Fog, motion blur and colour", pictures fog_tower.jpg, picture_moods.jpg, launcher_settings.jpg (new hub), launcher_effects.jpg.
+    Not done: GPU cost of fog and blur; homepage card (at release); launcher picture still says version 0.2.11.
+  - CAMERA ZOOM DONE (uncommitted, 2026-12-11): GT_ZOOM percent (100 off .. 150; code clamps 200). gpu_d3d11.c comp_load() makes each draw's composite
+    matrix once (g_comp): perspective draws of the main 640x480 target get focal / zoom around the projection centre; every reader (fx camera, stains,
+    motion vectors, draw constants) uses g_comp, so lights, fog, RT and blur stay aligned. zoom_frame() at flip: on only while >= 300 3D draws and
+    joined players (hud_players_floor), live via g_rs_gen. Culling: g_cull_zoom = 1/zoom (main.c, oracle.c, x86rt.h); lift.py patch on 94A80 scales
+    sides (+0x64), top/bottom (+0x6C) and far (+0x5C / g_cull_zoom); RELIFTED (only those 3 lines changed). Far clip off while zoomed (rasterizer key rk[3]).
+    GT_ZOOMCULL=0 = debug, culling not widened. Proof: route A draws/frame ~1150 (100) vs ~1340 (150) vs ~1150 (150, ZOOMCULL=0).
+    Rows: in game DISPLAY "Camera zoom out" Off/110..150%, launcher Display page combo (ID_ZOOM), recomplauncher.json "zoom", README settings row. Not in presets.
+    Tested: Tower, Courtyard, Swamp, Fields at 150 (60 fps, 0 FATAL); with Ray traced + fog + FSR 3 + blur aligned; live change from the in-game row
+    (110, 120, 130). Fields shows a dark void past one level edge at 150. NOT tested: a boss arena (out/input_zboss.txt from make_route 1:6 got stuck in
+    the Tower Audio menu: the old route menus do not match any more), split screen, Linux in a level (Linux d0211 lifted code is old: no culling widening
+    there until its next relift). 2+ players: the game's own screen-edge limit probably still uses its own camera: UNTESTED, not in README.
+    Boss check: warping to pad 105 (out/input_zboss2.txt) does not load the arena on a fresh save (pads open in order). Zoom switches only at loads
+    (3 "camera zoom" lines per run, first in the Tower hub after character select): no flicker. README picture docs/images/camera_zoom.jpg (z100 vs z150).
+    RELEASE CHECKS: tools/package.py ships recomp/lift.py, recomp/include, runtime/src (the user's build relifts: zoom culling comes along; no oracle
+    there). Linux release must relift too (build_linux.sh with the new lift.py), not reuse ~/gt/d0211 lifted code.
+  - ZOOM CHECKS (2026-12-11 evening): BOSS PASSED: realm A played through with tools/make_route.py 1:6 at GT_ZOOM=150, GT_GOD=1 GT_BOSSHP=20 (out/zboss.log):
+    Chimera arena A6 looks right (no holes, boss, lightning, "You have defeated the fearsome Chimera"), 0 FATAL, 60 fps. 150 stays the cap.
+    make_route.py FIXED for today's game: TITLE = route A's steps (the old 12x START+A opened Tower Menu > Settings > Audio); after a level the HD shop
+    needs B (to its Stats page), A (Continue), A (Done on Save/Change/Load/Quit/Done); the hub return is anchored on levels\levelL1 (tower.ads is not
+    opened again), next pad 55 s after it.
+    2 PLAYERS: NOT DONE. GT_VPADAT=2,80 attached pad 2 inside level A1 but it never joined (HUD kept one player). Needs a join in the hub first.
+    LINUX: new lifted code (out/lifted *.c + funcs.h + functions.tsv copied; G:\gt-old\wsl_zoomlin*.sh) builds; zoom on in the hub, draws 5631 -> 8294,
+    hub wider behind the welcome scroll (G:\gt-old\cmp\zl.png). Every Linux build (morning build too) dies at ~frame 1800 in the hub on route A with
+    SIGSEGV inside libvulkan_lvp.so (WSL software Vulkan, lavapipe) worker thread: the test machine's driver, not our code. WSL runs 7 fps with effects.
+  - CAMERA ZOOM (user, 2026-12-11): a slider that moves the camera out so more fits on the screen, like a field-of-view slider. Do it AFTER all the visual
+    changes (items 2 to 5 of the work list). First find out what exists: the game's camera distance / field of view, culling and draw distance at the edges.

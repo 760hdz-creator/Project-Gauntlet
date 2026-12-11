@@ -28,8 +28,10 @@ typedef struct {
 } MvStats;
 
 void mv_add(const MvDraw *d);
-/* End of the 3D scene: draw the vectors (RG16F, window pixels from here to last frame's place) and the depth (R32F, 0 near, 1 far). */
-int mv_scene(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D11RenderTargetView *mv, ID3D11RenderTargetView *z,
-             ID3DBlob *(*compile)(const char *, const char *), MvStats *st);
+/* End of the 3D scene, once a frame: find every strip's place in the last frame. */
+int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DBlob *(*compile)(const char *, const char *), MvStats *st);
+/* Then, for every view wanted (the window; the small picture of the upscaler, shifted by its jitter: x and y move both places, so the
+ * vectors do not contain it): draw the vectors (RG16F, pixels from here to last frame's place) and the depth (R32F, 0 near, 1 far). */
+int mv_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D11RenderTargetView *mv, ID3D11RenderTargetView *z, MvStats *st);
 void mv_skip(void);                 /* instead of mv_flip: forget this frame, the next one moves from the one before it */
-void mv_flip(void);                 /* once per shown frame, after mv_scene */
+void mv_flip(void);                 /* once per shown frame, after mv_match */

@@ -3029,6 +3029,18 @@ static void hud_dump(void) {
  * Optional: GT_RADAR=1 (launcher checkbox Radar) turns it on, GT_RADARRANGE = world units from the centre to the rim (default 40). */
 static float hud_f32(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
 
+/* The height the joined players stand at (gpu_d3d11.c, ground mist). 0 = nobody plays. */
+int hud_players_floor(float *y) {
+    int n = 0; *y = 0;
+    for (int port = 0; port < 4; port++) {
+        uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+        if (!RD32(pl + OFF_PL_JOINED)) continue;
+        *y += hud_f32(pl + 0x48); n++;
+    }
+    if (n) *y /= n;
+    return n > 0 && *y == *y;
+}
+
 static void hud_radar(const int active[4]) {
     static int on = -1, gen; static float range;
     if (on < 0 || gen != g_rs_gen) {
@@ -3292,27 +3304,58 @@ static void draw_hud(void) {
  * (window, renderer, players): the page says so. While the page is open no player's input reaches the game.
  * Keyboard keys and the HD pack folder are only in the launcher (they need a key capture / a folder picker).
  * ========================================================================= */
-enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX };
+enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET };
 #define RS_RESTART 1
-typedef struct { const char *label, *key, *help; int n; const char *names[6], *vals[6]; int def, flags, type, idx; } RsRow;
+typedef struct { const char *label, *key, *help; int n; const char *names[8], *vals[8]; int def, flags, type, idx; } RsRow;
 typedef struct { const char *title; const RsRow *rows; int n; } RsMenu;
 
+/* Quality: each preset sets these keys ("" = the default). The launcher has the same table (setup.cpp kPresets). */
+static const char *const kRsPresetKeys[] = { "GT_FSR", "GT_SCALE", "GT_MSAA", "GT_ANISO", "GT_FX", "GT_FOG" };
+#define RS_PRESET_KEYS 6
+static const char *const kRsPresets[4][RS_PRESET_KEYS] = {
+    { "3", "", "2", "4", "", "" }, { "", "", "", "", "", "" }, { "", "", "", "", "1", "1" },
+#ifdef _WIN32
+    { "4", "", "", "", "2", "1" },
+#else
+    { "", "", "8", "", "1", "1" },
+#endif
+};
 static const RsRow kRsDisplay[] = {
+    { "Quality", "", "Sets resolution, FSR, anti-aliasing, filtering, lighting and fog together", 5, { "Low", "Medium", "High", "Ultra", "Custom" },
+      { "", "", "", "", "" }, 1, RS_RESTART, RS_PRESET },
+    { "Camera zoom out", "GT_ZOOM", "See more of the level around you (in levels only)", 6, { "Off", "110%", "120%", "130%", "140%", "150%" },
+      { "", "110", "120", "130", "140", "150" }, 0 },
     { "Fullscreen", "GT_FULLSCREEN", "Fill the screen (F11 or Alt+Enter also switch)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "Widescreen", "GT_WIDESCREEN", "16:9 picture instead of 4:3", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART },
     { "60 fps", "GT_FPS", "60 frames a second (off: the original 30)", 2, { "Off", "On" }, { "30", "" }, 1, RS_RESTART },
     { "Monitor", "GT_MONITOR", "The monitor the game opens on", 5, { "Main", "1", "2", "3", "4" }, { "", "0", "1", "2", "3" }, 0, RS_RESTART },
     { "Resolution", "GT_SCALE", "Rendering resolution (Auto fits your screen)", 6, { "Auto", "2x", "3x", "4x", "5x", "6x" },
       { "", "2", "3", "4", "5", "6" }, 0, RS_RESTART },
+#ifdef _WIN32
+    { "FSR upscaling", "GT_FSR", "FSR 1: faster, for slow cards. FSR 3: smoothest picture, instead of MSAA", 8,
+      { "Off", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 3 Native", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance" },
+      { "", "1", "2", "3", "4", "5", "6", "7" }, 0, RS_RESTART },
+#else
+    { "FSR upscaling", "GT_FSR", "Draws fewer pixels and scales up (faster; replaces Resolution)", 4, { "Off", "Quality", "Balanced", "Performance" },
+      { "", "1", "2", "3" }, 0, RS_RESTART },
+#endif
     { "Draw distance", "GT_DRAWDIST", "How far the world is drawn", 4, { "Normal", "Far", "Very far", "Max" },
       { "", "150", "200", "300" }, 0, RS_RESTART },
     { "Anti-aliasing", "GT_MSAA", "Smooth edges (MSAA)", 4, { "Off", "2x", "4x", "8x" }, { "1", "2", "", "8" }, 2, RS_RESTART },
     { "Texture filtering", "GT_ANISO", "Sharper textures at an angle", 5, { "Trilinear", "2x", "4x", "8x", "16x" },
       { "1", "2", "4", "8", "" }, 4, RS_RESTART },
 };
-static const RsRow kRsGraphics[] = {
+static const RsRow kRsEffects[] = {
     { "Lighting", "GT_FX", "Torches light the rooms (ray traced: real shadows, needs an RTX or RX 6000 card)", 3,
       { "Original", "Enhanced", "Ray traced" }, { "", "1", "2" }, 0 },
+    { "Fog and light beams", "GT_FOG", "Mist on the floor, glowing air around torches, beams of light", 3, { "Off", "Light", "Strong" }, { "", "1", "2" }, 0 },
+    { "Motion blur", "GT_BLUR", "Smears what moves fast; your hero stays sharp", 3, { "Off", "Light", "Strong" }, { "", "1", "2" }, 0 },
+    { "Colour mood", "GT_MOOD", "The look of the whole picture", 5, { "Original", "Warm", "Cold", "Gothic", "Vivid" }, { "", "1", "2", "3", "4" }, 0 },
+    { "Brightness", "GT_BRIGHT", "Lighter or darker picture", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
+    { "Contrast", "GT_CONTRAST", "Difference between light and dark", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
+    { "Colour strength", "GT_COLOR", "Paler or stronger colours", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
+};
+static const RsRow kRsGraphics[] = {
 #if defined(_WIN32)
     { "Frame generation", "GT_FG", "AMD FSR 3 adds a frame between every two (60 looks like 120; for 120 Hz screens and up)", 2,
       { "Off", "On" }, { "", "1" }, 0 },
@@ -3349,6 +3392,7 @@ static const RsRow kRsCheats[] = {
 #define RS_N(a) ((int)(sizeof a / sizeof a[0]))
 static const RsMenu kRsMenus[] = {
     { "DISPLAY", kRsDisplay, RS_N(kRsDisplay) }, { "GRAPHICS", kRsGraphics, RS_N(kRsGraphics) },
+    { "EFFECTS", kRsEffects, RS_N(kRsEffects) },
     { "GAMEPLAY", kRsGameplay, RS_N(kRsGameplay) }, { "HD TEXTURES", kRsHd, RS_N(kRsHd) },
     { "CONTROLS", kRsControls, RS_N(kRsControls) }, { "CHEATS", kRsCheats, RS_N(kRsCheats) },
 };
@@ -3397,6 +3441,19 @@ static const char *rs_src_name(int port, int src) {
 }
 
 static int rs_index(const RsRow *r) {   /* the choice the current value matches (default when unset / unknown) */
+    if (r->type == RS_PRESET) {
+        for (int p = 0; p < 4; p++) {
+            int k = 0;
+            while (k < RS_PRESET_KEYS) {
+                const char *have = rs_get(kRsPresetKeys[k]), *want = kRsPresets[p][k];
+                if (k == 2) { if (!strcmp(have, "4")) have = ""; } else if (k == 3) { if (!strcmp(have, "16")) have = ""; } else if (!strcmp(have, "0")) have = "";
+                if (strcmp(have, want)) break;
+                k++;
+            }
+            if (k == RS_PRESET_KEYS) return p;
+        }
+        return 4;
+    }
     const char *v = rs_get(r->key);
     if (r->type == RS_HDTEX) return strcmp(v, "0") ? 1 : 0;
     for (int i = 0; i < r->n; i++) if (!strcmp(v, r->vals[i])) return i;
@@ -3413,6 +3470,12 @@ static void rs_change(const RsRow *r, int step) {
         for (int i = 0; i < 17; i++) if (kPadSrc[i] == m[r->idx]) k = i;
         m[r->idx] = kPadSrc[(k + step + 17) % 17];
         rs_padmap_set(m);
+        return;
+    }
+    if (r->type == RS_PRESET) {
+        int p = rs_index(r);
+        p = p == 4 ? 1 : (p + step + 4) % 4;
+        for (int k = 0; k < RS_PRESET_KEYS; k++) if (strcmp(rs_get(kRsPresetKeys[k]), kRsPresets[p][k])) rs_set(kRsPresetKeys[k], kRsPresets[p][k]);
         return;
     }
     int i = (rs_index(r) + step + r->n) % r->n;

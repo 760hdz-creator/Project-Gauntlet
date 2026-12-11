@@ -59,6 +59,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Shop](#shop)
 - [Settings](#settings)
 - [Lighting](#lighting)
+- [Fog, motion blur and colour](#fog-motion-blur-and-colour)
 - [Frame generation](#frame-generation)
 - [What works](#what-works)
 - [For developers](#for-developers)
@@ -74,6 +75,8 @@ Everything here is optional or can be switched off in the launcher.
 - **Smooth 60 fps.** The game speed stays the same.
 - **Up to 4 players** on one screen, with almost any controller.
 - **New lighting (optional).** Torches and spells light the rooms, with real ray-traced shadows on RTX-class cards. [More](#lighting)
+- **Fog and light beams, motion blur, colour moods (optional).** Mist on the floor, glowing air around torches, and brightness, contrast and colour controls. [More](#fog-motion-blur-and-colour)
+- **FSR upscaling and quality presets.** AMD FSR 1 for slower cards, FSR 3 for the smoothest edges on Windows; Low to Ultra presets, or let the launcher pick one for your card.
 - **Frame generation (optional).** AMD FSR 3 makes 60 fps look like 120 on a fast monitor. [More](#frame-generation)
 - **Item wheel.** Pick your items with the right stick. [More](#item-wheel)
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
@@ -284,7 +287,7 @@ Each player gets their own shop, so up to 4 players can shop at once.
 
 ## Settings
 
-Open the launcher and choose **Recomp Settings** (Display, Graphics, Gameplay, HD Textures, Controls, Cheats, Tools).
+Open the launcher and choose **Recomp Settings** (Display, Graphics, Effects, Gameplay, HD Textures, Controls, Cheats, Tools).
 The same settings are in the game too: pause, then **Recomp Settings** (or press F1), and use your controller or
 keyboard. Most change at once; window and renderer settings (resolution, widescreen, 60 fps, anti-aliasing and
 similar) say "next start". Everything is saved in `settings.ini` in the game folder. The launcher window can be resized.
@@ -295,8 +298,12 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | Widescreen | Fills 16:9 and wider screens |
 | 60 fps | On by default; untick for the original 30 fps |
 | Anti-aliasing (MSAA, FXAA) | Smoother edges |
+| FSR upscaling | FSR 1 draws fewer pixels for slower cards. FSR 3 (Windows) gives the smoothest edges, in place of MSAA. Elsewhere FSR 3 falls back to FSR 1 |
+| Camera zoom out | Shows more of the level around you, up to 150%, like a wider field of view. Only in levels |
+| Quality | Low, Medium, High or Ultra set the settings above, lighting and fog at once. In the launcher, **Auto-detect now** picks one for your graphics card |
 | Sharpen, CRT look | Picture filters |
 | Lighting | Original, Enhanced or Ray traced. See [Lighting](#lighting) |
+| Fog, motion blur, colour mood, brightness, contrast, colour strength | See [Fog, motion blur and colour](#fog-motion-blur-and-colour) |
 | Frame generation | Smoother motion on 120 Hz and faster monitors. See [Frame generation](#frame-generation) |
 | Hit flash | How bright characters flash when hit (Soft, Full, Off) |
 | Gore | More blood, stains on the floor |
@@ -306,13 +313,19 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | HD textures | Pick a texture pack folder |
 | Controls | Remap controller buttons (keyboard keys in the launcher). Every connected controller is found automatically |
 
+Camera zoom out. Left: Off. Right: 150%.
+
+![Camera zoom off vs 150%](docs/images/camera_zoom.jpg)
+
 ![Launcher](docs/images/launcher.jpg)
 
 ![Launcher Recomp Settings](docs/images/launcher_settings.jpg)
 
+![Launcher Effects page](docs/images/launcher_effects.jpg)
+
 ## Lighting
 
-Three looks, under **Recomp Settings > Graphics > Lighting**. In game it changes at once.
+Three looks, under **Recomp Settings > Effects > Lighting**. In game it changes at once.
 
 | Choice | What you get |
 |---|---|
@@ -328,6 +341,26 @@ Left: Original. Right: Ray traced. (The HD textures in these pictures are not in
   and Android get Enhanced instead.
 - On a slower card it lowers its own quality to keep the game smooth.
 - Only tested on an RTX 4080 SUPER so far. Tell us how it runs on yours.
+
+## Fog, motion blur and colour
+
+All under **Recomp Settings > Effects**, all off by default, and all change at once in game.
+
+| Setting | Choices | What you get |
+|---|---|---|
+| Fog and light beams | Off, Light, Strong | A thin haze, mist on the floor where the heroes walk, glowing air around torches and spells, and beams of light |
+| Motion blur | Off, Light, Strong | What moves fast is smeared; your hero and the HUD stay sharp |
+| Colour mood | Original, Warm, Cold, Gothic, Vivid | The look of the whole picture |
+| Brightness, Contrast, Colour strength | -30% to +30% | Fine tuning of the picture |
+
+Left: fog off. Right: fog Strong, with Ray traced lighting in both.
+
+![Fog off vs fog Strong in the Tower](docs/images/fog_tower.jpg)
+
+![Colour moods](docs/images/picture_moods.jpg)
+
+- Fog works with any lighting, also Original. It works on Linux too.
+- Fog and motion blur cost some graphics card time: on an RTX 4080 SUPER each added about 15 W, and light fog with ray tracing about 35 W. On a slow card, leave them off or use the Low preset.
 
 ## Frame generation
 

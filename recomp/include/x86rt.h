@@ -51,6 +51,7 @@ int invui_hud_hide_quad(uint32_t quad);   /* 1 = MBDrawBlits skips this flat qua
 int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str);   /* 1 = MBDrawText drops the HUD name */
 void gt_prefs_restore(void);  /* init_prefs (lift.py SOURCE_PATCHES): options the host saved (runtime hle.c) */
 extern float g_cull_x;        /* culling: horizontal scale (1 / widescreen factor), set by the renderer */
+extern float g_cull_zoom;       /* culling: 1 / camera zoom (GT_ZOOM), set by the renderer each frame */
 extern float g_cull_far;      /* culling: far distance multiplier (GT_DRAWDIST percent / 100) */
 int invui_enabled(void);      /* GT_INVUI=1: HD inventory UI (runtime invui.c); lift.py SOURCE_PATCHES skip the game's drawing */
 void invui_panel_hook(uint32_t x0, uint32_t alpha);   /* print_n_of_m: this port's full inventory panel ran this frame */

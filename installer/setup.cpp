@@ -22,6 +22,8 @@
 #include <wincodec.h>
 #include <gdiplus.h>
 #include <winhttp.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -45,10 +47,10 @@ static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN,
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
-enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_COUNT };
+enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_COUNT };
 #define WM_APP_STATUS (WM_APP + 1)
 #define WM_APP_PROGRESS (WM_APP + 2)
 #define WM_APP_DONE (WM_APP + 3)
@@ -544,6 +546,15 @@ static const Choice kAniso[] = {{L"Trilinear", L"1"}, {L"2x anisotropic", L"2"},
 static const Choice kPads[] = {{L"1 (default)", nullptr}, {L"2", L"2"}, {L"3", L"3"}, {L"4", L"4"}};
 static const Choice kLighting[] = {{L"Original (default)", nullptr}, {L"Enhanced", L"1"}, {L"Ray traced (RTX, RX 6000+)", L"2"}};
 static const Choice kFrameGen[] = {{L"Off (default)", nullptr}, {L"On (AMD FSR 3, for 120 Hz)", L"1"}};
+// FSR 1 is for slow cards; FSR 3 (Vulkan) gives the smoothest picture and replaces MSAA
+static const Choice kFsr[] = {{L"Off (default)", nullptr}, {L"FSR 1 Quality", L"1"}, {L"FSR 1 Balanced", L"2"}, {L"FSR 1 Performance (fastest)", L"3"},
+                              {L"FSR 3 Native (smoothest)", L"4"}, {L"FSR 3 Quality", L"5"}, {L"FSR 3 Balanced", L"6"}, {L"FSR 3 Performance", L"7"}};
+static const Choice kFog[] = {{L"Off (default)", nullptr}, {L"Light", L"1"}, {L"Strong", L"2"}};
+static const Choice kMood[] = {{L"Original (default)", nullptr}, {L"Warm", L"1"}, {L"Cold", L"2"}, {L"Gothic", L"3"}, {L"Vivid", L"4"}};
+static const Choice kPercent[] = {{L"-30%", L"-30"}, {L"-20%", L"-20"}, {L"-10%", L"-10"}, {L"0 (default)", nullptr}, {L"+10%", L"10"}, {L"+20%", L"20"}, {L"+30%", L"30"}};
+static const Choice kQuality[] = {{L"Low", nullptr}, {L"Medium (default)", nullptr}, {L"High", nullptr}, {L"Ultra (RTX, RX 6000+)", nullptr},
+                                  {L"Custom", nullptr}, {L"Auto-detect now", nullptr}};
+static const Choice kZoom[] = {{L"Off (default)", nullptr}, {L"110%", L"110"}, {L"120%", L"120"}, {L"130%", L"130"}, {L"140%", L"140"}, {L"150%", L"150"}};
 static const Choice kHitFlash[] = {{L"Soft (default)", nullptr}, {L"Full (original)", L"100"}, {L"Off", L"0"}};
 static const Choice kDrawDist[] = {{L"Normal (default)", nullptr}, {L"Far (1.5x)", L"150"}, {L"Very far (2x)", L"200"},
                                    {L"Max (3x)", L"300"}};
@@ -572,6 +583,9 @@ static ComboSetting kCombos[] = {{ID_SCALE, L"GT_SCALE", kScale, 6}, {ID_MSAA, L
                                        {ID_HITFLASH, L"GT_HITFLASH", kHitFlash, 3},
                                        {ID_LIGHTING, L"GT_FX", kLighting, 3},
                                        {ID_FRAMEGEN, L"GT_FG", kFrameGen, 2},
+                                       {ID_FSR, L"GT_FSR", kFsr, 8}, {ID_ZOOM, L"GT_ZOOM", kZoom, 6},
+                                       {ID_FOG, L"GT_FOG", kFog, 3}, {ID_BLUR, L"GT_BLUR", kFog, 3}, {ID_MOOD, L"GT_MOOD", kMood, 5},
+                                       {ID_BRIGHT, L"GT_BRIGHT", kPercent, 7}, {ID_CONTRAST, L"GT_CONTRAST", kPercent, 7}, {ID_COLOR, L"GT_COLOR", kPercent, 7},
                                        {ID_MONITOR, L"GT_MONITOR", kMonitor, 1},
                                        {ID_DRAWDIST, L"GT_DRAWDIST", kDrawDist, 4}};
 static void InitMonitors() {
@@ -603,6 +617,52 @@ static void UpdateHdStatus() {
     SetWindowTextW(g_hdStatus, n ? (std::to_wstring(n) + L" HD textures found.").c_str()
                                  : L"No PNG files in this folder.");
 }
+// Quality: the choice each preset makes in these lists (the same table as the game's, runtime invui.c kRsPresets).
+static const int kPresetIds[6] = {ID_FSR, ID_SCALE, ID_MSAA, ID_ANISO, ID_LIGHTING, ID_FOG};
+static const int kPresets[4][6] = {{3, 0, 1, 2, 0, 0}, {0, 0, 2, 4, 0, 0}, {0, 0, 2, 4, 1, 1}, {4, 0, 2, 4, 2, 1}};
+static void ShowQuality() {
+    int q = 4;   // Custom
+    for (int p = 0; p < 4; p++) {
+        int k = 0;
+        while (k < 6 && SendDlgItemMessageW(g_wnd, kPresetIds[k], CB_GETCURSEL, 0, 0) == kPresets[p][k]) k++;
+        if (k == 6) q = p;
+    }
+    SendDlgItemMessageW(g_wnd, ID_QUALITY, CB_SETCURSEL, q, 0);
+}
+static void SetQuality(int p) {
+    if (p >= 0 && p < 4)
+        for (int k = 0; k < 6; k++) SendDlgItemMessageW(g_wnd, kPresetIds[k], CB_SETCURSEL, kPresets[p][k], 0);
+    ShowQuality();
+}
+// The graphics card with the most memory of its own decides; Ultra also needs ray tracing and 16 GB.
+static int DetectQuality() {
+    HMODULE dx = LoadLibraryW(L"dxgi.dll"), d12 = LoadLibraryW(L"d3d12.dll");
+    auto make = dx ? (HRESULT(WINAPI*)(REFIID, void**))(void*)GetProcAddress(dx, "CreateDXGIFactory1") : nullptr;
+    auto dev = d12 ? (HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**))(void*)GetProcAddress(d12, "D3D12CreateDevice") : nullptr;
+    IDXGIFactory1* f = nullptr;
+    if (!make || FAILED(make(__uuidof(IDXGIFactory1), (void**)&f))) return 1;
+    IDXGIAdapter1 *a = nullptr, *best = nullptr;
+    SIZE_T mem = 0;
+    for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 d;
+        if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && (!best || d.DedicatedVideoMemory > mem)) {
+            if (best) best->Release();
+            best = a;
+            mem = d.DedicatedVideoMemory;
+        } else a->Release();
+    }
+    bool rt = false;
+    ID3D12Device* v = nullptr;
+    if (best && dev && SUCCEEDED(dev(best, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), (void**)&v))) {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS5 o = {};
+        rt = SUCCEEDED(v->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o, sizeof o)) && o.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
+        v->Release();
+    }
+    if (best) best->Release();
+    f->Release();
+    double gb = mem / 1073741824.0;
+    return gb < 1.5 ? 0 : gb < 5 ? 1 : rt && gb > 14 ? 3 : 2;   // Ultra ran at about 180 W on an RTX 4080 SUPER: 16 GB class cards only
+}
 static void LoadSettings() {
     for (auto& cs : kCombos) {
         std::wstring v = IniGet(g_instDir, L"settings", cs.key);
@@ -613,6 +673,7 @@ static void LoadSettings() {
             if (cs.c[i].value ? v == cs.c[i].value : v.empty()) sel = i;
         SendDlgItemMessageW(g_wnd, cs.id, CB_SETCURSEL, sel, 0);
     }
+    ShowQuality();
     SetOn(ID_FULLSCREEN, IniGet(g_instDir, L"settings", L"GT_FULLSCREEN") == L"1");
     SetOn(ID_WIDESCREEN, IniGet(g_instDir, L"settings", L"GT_WIDESCREEN") != L"0");
     SetOn(ID_FXAA, IniGet(g_instDir, L"settings", L"GT_FXAA") == L"1");
@@ -854,7 +915,7 @@ static const float kMenuCX = 337;   // centre of the menu column (the dark wall 
 struct MItem { const wchar_t* text; int id; };
 static std::vector<MItem> MenuItems() {
     if (g_page == PG_HUB)
-        return {{L"DISPLAY", ID_PG_DISPLAY}, {L"GRAPHICS", ID_PG_GRAPHICS}, {L"GAMEPLAY", ID_PG_GAMEPLAY},
+        return {{L"DISPLAY", ID_PG_DISPLAY}, {L"GRAPHICS", ID_PG_GRAPHICS}, {L"EFFECTS", ID_PG_EFFECTS}, {L"GAMEPLAY", ID_PG_GAMEPLAY},
                 {L"HD TEXTURES", ID_PG_HD}, {L"CONTROLS", ID_CONTROLS}, {L"CHEATS", ID_CHEATS}, {L"TOOLS", ID_PG_TOOLS},
                 {L"BACK", ID_HUB_BACK}};
     std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"RECOMP SETTINGS", ID_SETTINGS}};
@@ -863,7 +924,7 @@ static std::vector<MItem> MenuItems() {
     return v;
 }
 static void MenuGeo(float& y0, float& step, float& h) {
-    if (g_page == PG_HUB) { y0 = 214; step = 74; h = 58; }
+    if (g_page == PG_HUB) { y0 = 206; step = 67; h = 54; }
     else { y0 = 361; step = 85; h = 67; }
 }
 static int MenuHit(int px, int py) {   // client pixels -> item, -1 = none
@@ -986,13 +1047,20 @@ static void BuildArt(int w, int h) {
         text(x, t + 24, g_titleFont, kAccent, L"Display");
         text(x, t + 84, g_smallFont, kDim, L"Used when the game starts. F11 also switches fullscreen in game.");
         rows({{200, L"Monitor"}, {250, L"Resolution"}, {300, L"Draw distance"}, {350, L"Anti-aliasing"},
-              {400, L"Texture filtering"}});
+              {400, L"Texture filtering"}, {450, L"FSR upscaling"}, {500, L"Quality"}, {550, L"Camera zoom out"}});
         return;
     }
     if (g_launcher && g_page == PG_GRAPHICS) {
         text(x, t + 24, g_titleFont, kAccent, L"Graphics");
         text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
-        rows({{305, L"Sharpening"}, {355, L"Hit flash"}, {405, L"Lighting"}, {455, L"Frame generation"}});
+        rows({{305, L"Sharpening"}, {355, L"Hit flash"}, {405, L"Frame generation"}});
+        return;
+    }
+    if (g_launcher && g_page == PG_EFFECTS) {
+        text(x, t + 24, g_titleFont, kAccent, L"Effects");
+        text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
+        rows({{150, L"Lighting"}, {200, L"Fog and light beams"}, {250, L"Motion blur"}, {300, L"Colour mood"}, {350, L"Brightness"},
+              {400, L"Contrast"}, {450, L"Colour strength"}});
         return;
     }
     if (g_launcher && g_page == PG_GAMEPLAY) {
@@ -1193,6 +1261,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_HUB_BACK: ShowPage(PG_MAIN); return true;
     case ID_PG_DISPLAY: ShowPage(PG_DISPLAY); return true;
     case ID_PG_GRAPHICS: ShowPage(PG_GRAPHICS); return true;
+    case ID_PG_EFFECTS: ShowPage(PG_EFFECTS); return true;
     case ID_PG_GAMEPLAY: ShowPage(PG_GAMEPLAY); return true;
     case ID_PG_HD: ShowPage(PG_HD); return true;
     case ID_PG_TOOLS: ShowPage(PG_TOOLS); return true;
@@ -1252,8 +1321,16 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_CH0: case ID_CH0 + 1: case ID_CH0 + 2: case ID_CH0 + 3: case ID_CH0 + 4:
         if (code == BN_CLICKED) SaveSettings();
         return true;
-    case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HITFLASH: case ID_LIGHTING: case ID_FRAMEGEN: case ID_MONITOR: case ID_DRAWDIST:
-        if (code == CBN_SELCHANGE) SaveSettings();
+    case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HITFLASH: case ID_LIGHTING: case ID_FRAMEGEN: case ID_FSR: case ID_MONITOR: case ID_DRAWDIST:
+    case ID_ZOOM: case ID_FOG: case ID_BLUR: case ID_MOOD: case ID_BRIGHT: case ID_CONTRAST: case ID_COLOR:
+        if (code == CBN_SELCHANGE) { ShowQuality(); SaveSettings(); }
+        return true;
+    case ID_QUALITY:
+        if (code == CBN_SELCHANGE) {
+            int q = (int)SendDlgItemMessageW(h, ID_QUALITY, CB_GETCURSEL, 0, 0);
+            SetQuality(q == 5 ? DetectQuality() : q);
+            SaveSettings();
+        }
         return true;
     }
     return false;
@@ -1506,6 +1583,9 @@ static void CreateLauncherControls() {
     MakeCombo(ID_DRAWDIST, kDrawDist, 4, cx, t + 295, cw);
     MakeCombo(ID_MSAA, kMsaa, 4, cx, t + 345, cw);
     MakeCombo(ID_ANISO, kAniso, 5, cx, t + 395, cw);
+    MakeCombo(ID_FSR, kFsr, 8, cx, t + 445, cw);
+    MakeCombo(ID_QUALITY, kQuality, 6, cx, t + 495, cw);   // sets the lists above and two of Effects
+    MakeCombo(ID_ZOOM, kZoom, 6, cx, t + 545, cw);   // GT_ZOOM: wider view in levels
     back(PG_DISPLAY);
     // Graphics (the same options as the game's own RECOMP SETTINGS page, runtime invui.c)
     MakeCheck(L"FXAA", ID_FXAA, x, t + 130, 310);
@@ -1515,9 +1595,17 @@ static void CreateLauncherControls() {
     MakeCheck(L"HUD in your colour", ID_HUDTINT, x, t + 230, 320);
     MakeCombo(ID_SHARPEN, kSharpen, 4, cx, t + 300, cw);
     MakeCombo(ID_HITFLASH, kHitFlash, 3, cx, t + 350, cw);
-    MakeCombo(ID_LIGHTING, kLighting, 3, cx, t + 400, cw);
-    MakeCombo(ID_FRAMEGEN, kFrameGen, 2, cx, t + 450, cw);
+    MakeCombo(ID_FRAMEGEN, kFrameGen, 2, cx, t + 400, cw);
     back(PG_GRAPHICS);
+    // Effects
+    MakeCombo(ID_LIGHTING, kLighting, 3, cx, t + 145, cw);
+    MakeCombo(ID_FOG, kFog, 3, cx, t + 195, cw);
+    MakeCombo(ID_BLUR, kFog, 3, cx, t + 245, cw);
+    MakeCombo(ID_MOOD, kMood, 5, cx, t + 295, cw);
+    MakeCombo(ID_BRIGHT, kPercent, 7, cx, t + 345, cw);
+    MakeCombo(ID_CONTRAST, kPercent, 7, cx, t + 395, cw);
+    MakeCombo(ID_COLOR, kPercent, 7, cx, t + 445, cw);
+    back(PG_EFFECTS);
     // Gameplay
     MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel
     back(PG_GAMEPLAY);

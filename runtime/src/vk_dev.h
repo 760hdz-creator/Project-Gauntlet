@@ -35,6 +35,7 @@ typedef struct { VkQueue q; uint32_t family; } VkdQueue;
 typedef struct {
     int state;                     /* 0 not tried, 1 ready, -1 not available */
     int rt;                        /* ray queries work on this GPU */
+    int ffx;                       /* what AMD's FSR 3 library calls is turned on */
     int fg;                        /* four separate queues: the FSR 3 swap chain can run */
     char name[256];
     ID3D11Device *dev; ID3D11Device5 *dev5; ID3D11DeviceContext *ctx; ID3D11DeviceContext4 *ctx4;

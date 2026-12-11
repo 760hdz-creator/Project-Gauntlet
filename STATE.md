@@ -1570,4 +1570,13 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   tree (no rebuild). First start: makes its out/hdd and restarts itself, as designed. Title screen, 60 fps, 0 FATAL, sheet out/sheet_pkg.png.
   Only the title screen was seen: no input, no sound, default settings. The second monitor is the 3440 wide one, also when Windows calls it
   primary because the main one is off (confirmed by the owner).
-- NEXT: README (Lighting, Frame generation, AMD FidelityFX credit), commit, push, release 0.2.11: wait for the owner's go.
+- RELEASED v0.2.11 (2026-12-11, GitLab + forge + GitHub, tag = 98654a6): lighting modes, frame generation, speed work. All 9 downloads match.
+  Tested: zip --prepare into a new folder (70 s), then Courtyard with GT_FX=2 GT_FG=1: 60 / 120, 0 FATAL. Linux package: build + title screen
+  in WSL without a window. Android: kit rebuilt, APK built in WSL, not run on a phone. Setup exe itself not run (it would change the owner's install).
+  - ANDROID KIT: dist/_cache/android-kit dated from 2026-12-05, so "Android..." in the Windows releases after it could not link (11 functions missing). REBUILD IT
+    FOR EVERY RELEASE: scripts in G:\gt-old (wsl_rel.sh = kit + Linux package from a clone, wsl_test.sh = build tests). Old kit: android-kit-old-20261205.
+  - VIRUS SCAN (the owner heard of one on RecompLauncher, which checks releases on VirusTotal): 0.2.10 zip 0/65, Linux 0/61, setup exe 1/67
+    (SecureAge, looks like a false positive). No report text found on the game page; exact message still unknown.
+- NEXT, 0.2.12 (agreed 2026-12-11; ideas from github.com/meathax/gauntletdarkleg v1.6.1, no license: own code only): FSR upscaling, fog + god rays,
+  motion blur, brightness / contrast / colour, quality presets. Later: path tracing. Open GitHub issues: #8 (60 fps: purple enemies in the
+  Mansion, Dream realm level 3, never vanish), #7 (wish list).

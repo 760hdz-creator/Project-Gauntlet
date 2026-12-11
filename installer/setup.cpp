@@ -45,7 +45,7 @@ static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_LETTERBOX,
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_COUNT };
@@ -379,7 +379,7 @@ static int Uninstall(const std::wstring& dir) {
         DeleteFileW((KnownDir(FOLDERID_Programs) + L"\\" + kShortcut).c_str());
     }
     const wchar_t* parts[] = {L"build", L"game", L"python", L"recomp", L"runtime", L"tools", L"installer", L"licenses", L"toolchain",
-                              L"sdl3", L"android\\ndk", L"android\\template.apk", L"android\\include",
+                              L"sdl3", L"fsr3", L"android\\ndk", L"android\\template.apk", L"android\\include",
                               L"android\\libgtrt.a"};   // keeps android\signing-key.json (a new APK installs over the old one)
     for (auto p : parts) {
         std::wstring from = dir + L"\\" + p + std::wstring(1, L'\0');
@@ -387,7 +387,7 @@ static int Uninstall(const std::wstring& dir) {
         SHFileOperationW(&op);
     }
     for (auto f : {L"gauntlet.exe", L"gauntlet.ico", L"README.md", L"VERSION", L"settings.ini", L"SDL3.dll",
-                   L"gamecontrollerdb.txt"})
+                   L"gamecontrollerdb.txt", L"amd_fidelityfx_vk.dll"})
         DeleteFileW((dir + L"\\" + f).c_str());
     if (registered) {
         RegDeleteTreeW(HKEY_CURRENT_USER, kRegKey);
@@ -542,6 +542,8 @@ static const Choice kMsaa[] = {{L"Off", L"1"}, {L"2x MSAA", L"2"}, {L"4x MSAA (d
 static const Choice kAniso[] = {{L"Trilinear", L"1"}, {L"2x anisotropic", L"2"}, {L"4x anisotropic", L"4"},
                                 {L"8x anisotropic", L"8"}, {L"16x anisotropic (default)", nullptr}};
 static const Choice kPads[] = {{L"1 (default)", nullptr}, {L"2", L"2"}, {L"3", L"3"}, {L"4", L"4"}};
+static const Choice kLighting[] = {{L"Original (default)", nullptr}, {L"Enhanced", L"1"}, {L"Ray traced (RTX, RX 6000+)", L"2"}};
+static const Choice kFrameGen[] = {{L"Off (default)", nullptr}, {L"On (AMD FSR 3, for 120 Hz)", L"1"}};
 static const Choice kHitFlash[] = {{L"Soft (default)", nullptr}, {L"Full (original)", L"100"}, {L"Off", L"0"}};
 static const Choice kDrawDist[] = {{L"Normal (default)", nullptr}, {L"Far (1.5x)", L"150"}, {L"Very far (2x)", L"200"},
                                    {L"Max (3x)", L"300"}};
@@ -568,6 +570,8 @@ static ComboSetting kCombos[] = {{ID_SCALE, L"GT_SCALE", kScale, 6}, {ID_MSAA, L
                                        {ID_ANISO, L"GT_ANISO", kAniso, 5},
                                        {ID_SHARPEN, L"GT_SHARPEN", kSharpen, 4},
                                        {ID_HITFLASH, L"GT_HITFLASH", kHitFlash, 3},
+                                       {ID_LIGHTING, L"GT_FX", kLighting, 3},
+                                       {ID_FRAMEGEN, L"GT_FG", kFrameGen, 2},
                                        {ID_MONITOR, L"GT_MONITOR", kMonitor, 1},
                                        {ID_DRAWDIST, L"GT_DRAWDIST", kDrawDist, 4}};
 static void InitMonitors() {
@@ -988,7 +992,7 @@ static void BuildArt(int w, int h) {
     if (g_launcher && g_page == PG_GRAPHICS) {
         text(x, t + 24, g_titleFont, kAccent, L"Graphics");
         text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
-        rows({{305, L"Sharpening"}, {355, L"Hit flash"}});
+        rows({{305, L"Sharpening"}, {355, L"Hit flash"}, {405, L"Lighting"}, {455, L"Frame generation"}});
         return;
     }
     if (g_launcher && g_page == PG_GAMEPLAY) {
@@ -1248,7 +1252,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_CH0: case ID_CH0 + 1: case ID_CH0 + 2: case ID_CH0 + 3: case ID_CH0 + 4:
         if (code == BN_CLICKED) SaveSettings();
         return true;
-    case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HITFLASH: case ID_MONITOR: case ID_DRAWDIST:
+    case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HITFLASH: case ID_LIGHTING: case ID_FRAMEGEN: case ID_MONITOR: case ID_DRAWDIST:
         if (code == CBN_SELCHANGE) SaveSettings();
         return true;
     }
@@ -1511,6 +1515,8 @@ static void CreateLauncherControls() {
     MakeCheck(L"HUD in your colour", ID_HUDTINT, x, t + 230, 320);
     MakeCombo(ID_SHARPEN, kSharpen, 4, cx, t + 300, cw);
     MakeCombo(ID_HITFLASH, kHitFlash, 3, cx, t + 350, cw);
+    MakeCombo(ID_LIGHTING, kLighting, 3, cx, t + 400, cw);
+    MakeCombo(ID_FRAMEGEN, kFrameGen, 2, cx, t + 450, cw);
     back(PG_GRAPHICS);
     // Gameplay
     MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel

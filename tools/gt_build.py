@@ -30,7 +30,7 @@ XBE_SHA256 = "0982be1a51a045af36032dc98e3a3af37fcadae9f103d1443bd480700a4c6e76"
 WRONG = "This is another game or version. Project Gauntlet needs Gauntlet: Dark Legacy for the original Xbox, USA."
 # Lifted code and runtime type-pun guest memory and rely on x86 integer/float semantics: no strict aliasing, signed
 # overflow wraps, no FMA fusion (float results must match the guest bit for bit).
-CFLAGS = ["-O2", "-g", "-w", "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-fno-math-errno",
+CFLAGS = ["-O2", "-fno-tree-slp-vectorize", "-g", "-w", "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-fno-math-errno",
           "-D_CRT_SECURE_NO_WARNINGS"]
 LIBS = ["-l" + lib for lib in ("winmm", "user32", "gdi32", "d3d11", "dxgi", "dxguid", "d3dcompiler", "shlwapi", "winhttp",
                                "shell32", "advapi32", "ole32", "windowscodecs")]
@@ -286,6 +286,10 @@ def main():
         src = os.path.join(KIT, "sdl3", f)
         if os.path.exists(src):
             retry("Could not replace " + f, lambda: shutil.copy2(src, os.path.join(root, f)))
+    # AMD's FSR 3 library: frame generation (vk_fg.c; without it the setting does nothing)
+    src = os.path.join(KIT, "fsr3", "amd_fidelityfx_vk.dll")
+    if os.path.exists(src):
+        retry("Could not replace amd_fidelityfx_vk.dll", lambda: shutil.copy2(src, os.path.join(root, "amd_fidelityfx_vk.dll")))
     with open(os.path.join(root, "build", "version.txt"), "w") as f:
         f.write(a.version + "\n")
     step("Done")

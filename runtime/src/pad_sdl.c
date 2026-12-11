@@ -224,8 +224,57 @@ static void read_pad(SDL_Gamepad *g, HostState *s) {
     s->Gamepad.sThumbRY = axis(g, SDL_GAMEPAD_AXIS_RIGHTY, 1);
 }
 
+/* GT_VPADAT=t1[,t2...] (test aid, up to 4): attach one virtual Xbox pad at each of these guest seconds, as if it were
+ * plugged in then. From 5 s after its arrival every pad but the first presses START and A in turn, 1.5 s apart, so a
+ * second player joins. A negative time detaches the last pad attached. */
+static void vpad_tick(void) {
+    static double at[8];
+    static int n = -1, next, nv;
+    static struct { SDL_JoystickID id; SDL_Joystick *j; double t; } v[4];
+    if (n < 0) {
+        n = 0;
+        const char *e = getenv("GT_VPADAT");
+        while (e && *e && n < 8) { at[n++] = atof(e); e = strchr(e, ','); if (e) e++; }
+    }
+    if (!n) return;
+    double now = sched_now_100ns() / 1e7;
+    if (next < n && now >= (at[next] < 0 ? -at[next] : at[next])) {
+        if (at[next++] < 0) {
+            if (nv) { nv--; S.CloseJoystick(v[nv].j); S.DetachVirtualJoystick(v[nv].id); LOG("[vpad] t=%.1f pad %d detached\n", now, nv + 1); }
+        } else if (nv < 4) {
+            SDL_VirtualJoystickDesc d;
+            memset(&d, 0, sizeof d);
+            d.version = sizeof d;
+            d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            d.vendor_id = 0x045E;
+            d.product_id = 0x028E;
+            d.naxes = 6;
+            d.nbuttons = 15;
+            d.button_mask = 0x7FFF;
+            d.axis_mask = 0x3F;
+            d.name = "Virtual test pad";
+            v[nv].id = S.AttachVirtualJoystick(&d);
+            v[nv].j = v[nv].id ? S.OpenJoystick(v[nv].id) : NULL;
+            v[nv].t = now;
+            LOG("[vpad] t=%.1f pad %d %s\n", now, nv + 1, v[nv].j ? "attached" : S.GetError());
+            if (v[nv].j) {   /* triggers rest at the low end (0 would read as half pressed) */
+                S.SetJoystickVirtualAxis(v[nv].j, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768);
+                S.SetJoystickVirtualAxis(v[nv].j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768);
+                nv++;
+            }
+        }
+    }
+    for (int i = 1; i < nv; i++) {
+        double k = now - v[i].t - 5;
+        int step = k < 0 ? -1 : (int)(k / 1.5), down = k >= 0 && k - step * 1.5 < 0.2;
+        S.SetJoystickVirtualButton(v[i].j, SDL_GAMEPAD_BUTTON_START, down && !(step & 1));
+        S.SetJoystickVirtualButton(v[i].j, SDL_GAMEPAD_BUTTON_SOUTH, down && (step & 1));
+    }
+}
+
 static uint32_t get_live(uint32_t port, HostState *s) {
     if (state != 1 || port >= MAX_PADS) return 1167;
+    vpad_tick();
     S.UpdateGamepads();
     scan();
     SDL_Gamepad *g = pads[port];

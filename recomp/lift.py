@@ -11,6 +11,7 @@ Output in <out_dir>:
 import argparse
 import collections
 import os
+import re
 import struct
 import sys
 
@@ -1303,6 +1304,129 @@ SOURCE_PATCHES_ANY = [
 ]
 
 
+# Hot math helpers (about 30% of the game thread in the Tower with four players): their x87 stack lives in C locals
+# instead of c->st / c->top, so the compiler keeps the values in registers. Same operations in the same order. Every one
+# has a fixed stack depth per label and calls nothing but the functions in FPU_EFFECT (va -> change of the depth).
+FPU_LOCAL = {0x8F2F0, 0x8F330, 0x8F360, 0x8F390, 0x8F3C0, 0x8F3F0, 0x8F420, 0x8F450, 0x8F480, 0x8F4B0, 0x8F540, 0x8F680,
+             0x8F730, 0x8FB00, 0xA17C0, 0xB7CAC}
+FPU_EFFECT = {0xB7CAC: -1, 0x8F2D0: 0}
+
+
+# Small enough to go into their callers (funcs.h), callees first.
+INLINE = [0xB7CAC, 0x8F2B0, 0x8F2D0, *sorted(FPU_LOCAL - {0xB7CAC})]
+
+
+REGS8 = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
+_SAVE = " ".join(f"c->{r}={r};" for r in REGS8)
+_LOAD = " ".join(f"{r}=c->{r};" for r in REGS8)
+
+
+def inline_calls(code):
+    """Calls of INLINE functions hand over the registers themselves. Every other register read from the context goes
+    through RV (funcs.h): one 4-byte load each. Merged into 8 or 16 bytes they stall behind the 4-byte stores just
+    made on the other side of the call (no store forwarding), about a sixth of the game thread's time."""
+    for va in INLINE:
+        # (fpu_locals puts the FPU stack's save and restore right around the call)
+        code = re.sub(re.escape(_SAVE) + rf"([^\n]*?) f_{va:08X}\(c\);([^\n]*?) " + re.escape(_LOAD),
+                      lambda m: f"{m.group(1)} fi_{va:08X}(c, " + ", ".join("&" + r for r in REGS8) + f");{m.group(2)}", code)
+    return re.sub(r"\b(e[a-z]{2})=c->\1\b", r"\1=RV(c->\1)", code)
+
+
+def inline_def(va, code):
+    head, body = code.split("\n", 1)
+    if head != f"void f_{va:08X}(X86Context *c) {{":
+        raise SystemExit(f"inline {va:X}: {head}")
+    for r in REGS8:
+        body = body.replace(f"{r}=RV(c->{r})", f"{r}=*r_{r}", 1).replace(f"c->{r}={r};", f"*r_{r}={r};")
+    if re.search(r"c->e[a-z]{2}\b", body):
+        raise SystemExit(f"inline {va:X}: still uses the context's registers")
+    return (f"static inline __attribute__((always_inline)) void fi_{va:08X}(X86Context *c, "
+            + ", ".join(f"uint32_t *r_{r}" for r in REGS8) + ") {\n" + body)
+
+
+def fpu_locals(va, code):
+    def bad(why):
+        raise SystemExit(f"fpu_locals {va:X}: {why}")
+    used, depth_at, depth, out = set(), {}, 0, []
+
+    def name(i):
+        used.add(i)
+        return f"f_{'m' if i < 0 else 'p'}{abs(i)}"
+
+    def join(label, d):
+        if depth_at.setdefault(label, d) != d:
+            bad(f"depth differs at {label}")
+
+    def save(d):   # the values still on the stack, back to the context ("@" is filled in once every use is known)
+        return f"@SAVE{d}@"
+
+    head, body = code.split("\nL_", 1)
+    for line in ("L_" + body).split("\n"):
+        m = re.match(r"(L_[0-9A-F]+):;$", line)
+        if m:
+            if depth is None:
+                depth = depth_at.get(m.group(1))
+                if depth is None:
+                    bad(f"nothing reaches {m.group(1)} before it")
+            join(m.group(1), depth)
+            out.append(line)
+            continue
+        if depth is None:
+            if line.strip() != "}":
+                bad(f"code after a jump: {line}")
+            out.append(line)
+            continue
+        new, pos = "", 0
+        for t in re.finditer(r"FPUSH\(c, |FPOP\(c\)|\bST\((\d)\)|goto (L_[0-9A-F]+)|return;|f_([0-9A-F]{8})\(c\)|c->(?:st|top)\b|FXAM|FXCH", line):
+            if t.start() < pos:
+                continue
+            new += line[pos:t.start()]
+            pos, x = t.end(), t.group(0)
+            if x.startswith("FPUSH"):
+                n = 1
+                while n:
+                    n += {"(": 1, ")": -1}.get(line[pos], 0)
+                    pos += 1
+                arg = re.sub(r"\bST\((\d)\)", lambda k: name(depth - int(k.group(1))), line[t.end():pos - 1])
+                depth += 1
+                new += f"{name(depth)} = {arg}"
+            elif x == "FPOP(c)":
+                if not re.search(r"(^|[;{}])\s*$", line[:t.start()]) or line[pos] != ";":
+                    bad(f"value of a pop: {line}")
+                name(depth)
+                depth -= 1
+                new += "(void)0"
+            elif t.group(1):
+                new += name(depth - int(t.group(1)))
+            elif t.group(2):
+                join(t.group(2), depth)
+                new += x
+            elif x == "return;":
+                new += save(depth) + " return;"
+            elif t.group(3):
+                callee = int(t.group(3), 16)
+                if callee not in FPU_EFFECT:
+                    bad(f"calls {callee:X}")
+                new += save(depth) + " " + x + f"; c->top = (c->top + {FPU_EFFECT[callee] + depth}) & 7"
+                depth += FPU_EFFECT[callee]
+            else:
+                bad(f"unknown: {line}")
+        out.append(new + line[pos:])
+        if re.match(r"\s*(goto L_\w+;|.*\breturn;)$", line):
+            depth = None
+    text = "\n".join(out)
+    lo, hi = min(used, default=0), max(used, default=0)
+
+    def saved(m):   # slot i is c->st[(top at entry - i) & 7]
+        d = int(m.group(1))
+        return "".join(f"c->st[(c->top - {i}) & 7] = {name(i)}; " for i in range(lo, d + 1) if i in used) + f"c->top = (c->top - {d}) & 7;"
+    text = re.sub(r"@SAVE(-?\d+)@", saved, text)
+    decl = "".join(f" {name(i)} = " + (f"c->st[(c->top - {i}) & 7]" if i <= 0 else "0") + "," for i in range(lo, hi + 1) if i in used)
+    if hi - lo > 7:
+        bad("stack too deep")
+    return head + ("\n    double" + decl[:-1] + ";" if decl else "") + "\n" + text
+
+
 def source_patch(va, code):
     for old, new in SOURCE_PATCHES_ANY:
         code = code.replace(old, new)
@@ -1311,7 +1435,7 @@ def source_patch(va, code):
             if code.count(old) != n:
                 raise SystemExit(f"source patch {pva:X}: expected {n} x {old!r}, found {code.count(old)}")
             code = code.replace(old, new)
-    return code
+    return fpu_locals(va, code) if va in FPU_LOCAL else code
 
 
 def main():
@@ -1379,8 +1503,11 @@ def main():
     order = sorted(funcs)
     with open(os.path.join(args.out, "funcs.h"), "w") as h:
         h.write('#pragma once\n#include "x86rt.h"\n')
+        h.write("#define RV(r) (*(const volatile uint32_t *)&(r))   /* see inline_calls in lift.py */\n")
         for s in order:
             h.write(f"void f_{s:08X}(X86Context *c);\n")
+        for s in INLINE:   # fi_*: the same function as f_*, where the compiler can put it into its callers
+            h.write(inline_def(s, inline_calls(source_patch(s, Emitter(prog, funcs[s], starts).run()))) + "\n")
     nfiles = 0
     for i in range(0, len(order), args.per_file):
         with open(os.path.join(args.out, f"f_{nfiles:03}.c"), "w") as o:
@@ -1388,7 +1515,7 @@ def main():
                     '#pragma clang diagnostic ignored "-Wunused-variable"\n\n')
             for s in order[i : i + args.per_file]:
                 em = Emitter(prog, funcs[s], starts)
-                o.write(source_patch(s, em.run()))
+                o.write(inline_calls(source_patch(s, em.run())))
                 o.write("\n\n")
                 unimpl.update(em.unimpl)
         nfiles += 1

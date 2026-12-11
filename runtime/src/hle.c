@@ -44,12 +44,13 @@ static uint32_t packet;
  * buttons: up down left right start back a b x y black white lt rt lthumb rthumb,
  * left stick: su sd sl sr (full deflection); right stick: ru rd rl rr; host LB/RB (L1/R1): lb rb;
  * "exit" = test cheat (player 0 stands on an exit, see 0x51100);
+ * "rs" = the F1 key (opens / closes RECOMP SETTINGS), works without window focus;
  * "t:exit:hold:NUM" picks the exit numbered NUM (hex, e.g. 702 = Tower pad III) instead of the nearest.
  * "@VA[:min]" (VA = a function listed in recomp/hooks.txt) is an anchor: the times of the events after it count
  * from the first call of that function after the previous anchor fired, and at least min seconds after it (or
  * after t=0 for the first anchor); until then those events are inactive. "@f:text[:min]" fires instead when the
  * game opens a file whose guest path contains text (case-insensitive). */
-typedef struct { double t, hold; uint16_t digital, host; int analog; int stick; int cheat; int anchor; int port; } ScriptEv;
+typedef struct { double t, hold; uint16_t digital, host; int analog; int stick; int cheat; int anchor; int port; int rs; } ScriptEv;
 static ScriptEv script[8192];
 static int n_script = -1;
 typedef struct { uint32_t va; double t, min; int armed, fired; char file[48]; } Anchor;
@@ -96,6 +97,7 @@ static void script_init(void) {
         ScriptEv *ev = &script[n_script];
         static const char *sn[] = {"su", "sd", "sl", "sr", "ru", "rd", "rl", "rr"};
         ev->t = t; ev->hold = hold; ev->digital = 0; ev->host = 0; ev->analog = -1; ev->stick = -1; ev->cheat = 0;
+        ev->rs = !strcmp(name, "rs");
         ev->anchor = anchor;
         ev->port = port - 1;
         if (!strcmp(name, "exit")) {   /* "t:exit[:hold[:NUM]]": NUM (hex) = exit number to touch, default nearest */
@@ -108,7 +110,7 @@ static void script_init(void) {
         for (int i = 0; i < 8; i++) if (!strcmp(name, sn[i])) ev->stick = i;
         if (!strcmp(name, "lb")) ev->host = 0x0100;
         if (!strcmp(name, "rb")) ev->host = 0x0200;
-        if (ev->digital || ev->host || ev->analog >= 0 || ev->stick >= 0 || ev->cheat) n_script++;
+        if (ev->digital || ev->host || ev->analog >= 0 || ev->stick >= 0 || ev->cheat || ev->rs) n_script++;
         else LOG("[input] unknown button '%s'\n", name);
     }
     LOG("[input] %d scripted events, %d anchors\n", n_script, n_anchors);
@@ -587,7 +589,6 @@ static void rs_menu_install(void) {
 int gt_options_action(uint32_t action) {
     if (action != RS_ACTION) return 0;
     uint32_t port = RD32(0x1368F4u);
-    LOG("[rs] menu item chosen: [1368F4]=%u\n", port);
     invui_rs_toggle(port < 4 ? (int)port : 0);
     return 1;
 }
@@ -653,12 +654,14 @@ static void fill_state(uint32_t dst, int port) {
         if (key(kb_map[16])) h.Gamepad.sThumbLX = -32767;
         if (key(kb_map[17])) h.Gamepad.sThumbLX = 32767;
     }
+    int rs_key = 0;   /* a scripted "rs" event on port 1 */
     if (n_script < 0) script_init();
     if (n_script > 0) {
         double now = sched_now_100ns() / 1e7;
         for (int i = 0; i < n_script; i++) {
             if (script[i].port != port || !ev_active(&script[i], now)) continue;
             buttons |= script[i].digital;
+            rs_key |= script[i].rs;
             if (script[i].analog >= 0) analog[script[i].analog] = 255;
             switch (script[i].stick) {
             case 0: h.Gamepad.sThumbLY = 32767; break;
@@ -670,7 +673,7 @@ static void fill_state(uint32_t dst, int port) {
     }
     {   /* RECOMP SETTINGS page (invui.c): F1 opens / closes it; while open it takes every pad's input */
         static int f1_prev;
-        if (port == 0) { int f1 = our_focus() && key(VK_F1); if (f1 && !f1_prev) invui_rs_toggle(0); f1_prev = f1; }
+        if (port == 0) { int f1 = (our_focus() && key(VK_F1)) || rs_key; if (f1 && !f1_prev) invui_rs_toggle(0); f1_prev = f1; }
         if (invui_rs_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {
             buttons = 0; memset(analog, 0, sizeof analog);
             h.Gamepad.sThumbLX = h.Gamepad.sThumbLY = h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0;

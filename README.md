@@ -58,8 +58,11 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Item wheel](#item-wheel)
 - [Shop](#shop)
 - [Settings](#settings)
+- [Lighting](#lighting)
+- [Frame generation](#frame-generation)
 - [What works](#what-works)
 - [For developers](#for-developers)
+- [Credits](#credits)
 - [Legal](#legal)
 
 ## What's new
@@ -70,6 +73,8 @@ Everything here is optional or can be switched off in the launcher.
 - **HD and widescreen.** Sharp picture at your monitor's resolution, and widescreen shows more of the level.
 - **Smooth 60 fps.** The game speed stays the same.
 - **Up to 4 players** on one screen, with almost any controller.
+- **New lighting (optional).** Torches and spells light the rooms, with real ray-traced shadows on RTX-class cards. [More](#lighting)
+- **Frame generation (optional).** AMD FSR 3 makes 60 fps look like 120 on a fast monitor. [More](#frame-generation)
 - **Item wheel.** Pick your items with the right stick. [More](#item-wheel)
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
 - **Gore (optional).** More blood, and it stays on the floor.
@@ -291,6 +296,8 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | 60 fps | On by default; untick for the original 30 fps |
 | Anti-aliasing (MSAA, FXAA) | Smoother edges |
 | Sharpen, CRT look | Picture filters |
+| Lighting | Original, Enhanced or Ray traced. See [Lighting](#lighting) |
+| Frame generation | Smoother motion on 120 Hz and faster monitors. See [Frame generation](#frame-generation) |
 | Hit flash | How bright characters flash when hit (Soft, Full, Off) |
 | Gore | More blood, stains on the floor |
 | Radar | A small radar in the middle of the HUD bar (off by default) |
@@ -302,6 +309,34 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 ![Launcher](docs/images/launcher.jpg)
 
 ![Launcher Recomp Settings](docs/images/launcher_settings.jpg)
+
+## Lighting
+
+Three looks, under **Recomp Settings > Graphics > Lighting**. In game it changes at once.
+
+| Choice | What you get |
+|---|---|
+| Original (default) | The Xbox lighting |
+| Enhanced | Torches, fire and spells light the rooms, with soft shading in corners and a glow on bright things |
+| Ray traced | The same, with real shadows from lights and from the sun |
+
+Left: Original. Right: Ray traced. (The HD textures in these pictures are not in a release yet.)
+
+![Original lighting vs ray traced lighting in the Tower](docs/images/lighting_tower.jpg)
+
+- **Ray traced** needs Windows and a graphics card with ray tracing (NVIDIA RTX, AMD RX 6000 or newer). Other cards, Linux
+  and Android get Enhanced instead.
+- On a slower card it lowers its own quality to keep the game smooth.
+- Only tested on an RTX 4080 SUPER so far. Tell us how it runs on yours.
+
+## Frame generation
+
+Puts one made-up frame between every two real ones (AMD FSR 3), so 60 fps looks like 120. Switch it on under
+**Recomp Settings > Graphics > Frame generation**. It is off by default.
+
+- Made for monitors of 120 Hz and up, on Windows. It is not limited to AMD cards, but only an RTX 4080 SUPER was tested so far.
+- The game itself still runs at 60 fps. Like all frame generation it adds a little delay to your buttons.
+- If it can't start, the game simply runs without it.
 
 ## What works
 
@@ -315,12 +350,14 @@ final boss and the ending.
 | Online play | Coming |
 | Sound, music, movies | Working |
 | HD textures, widescreen, 60 fps | Working |
+| Ray traced lighting, frame generation (Windows) | Working, new; tested on one graphics card |
 | Install, update, uninstall | Working |
 
 Known issues:
 - Some textures stay original because the community pack has no file for them (for example the button icons).
 - Loading screens are a bit faster at 60 fps. If something runs at the wrong speed, tell us; untick 60 fps to go back.
-- 120/144 Hz screens still play at 60 fps.
+- The game runs at 60 fps at most, also on 120/144 Hz screens. Frame generation makes it look smoother there.
+- With ray tracing and frame generation both on, the Tower can dip to 55 fps for the first seconds.
 - Very busy scenes can dip on phones.
 
 ## For developers
@@ -332,6 +369,8 @@ Known issues:
   modeled. A differential oracle compares lifted functions with an emulator run on the original bytes.
 - `runtime/` holds the Xbox kernel, file system and threads, DirectSound mixed in software, and a Direct3D 11
   translation of the NV2A push buffer.
+- Ray tracing and frame generation (Windows) use a Vulkan device next to Direct3D 11 on the same graphics card, with
+  shared textures: `rt_vk.c` (ray queries), `vk_present.c` (swap chain), `mvec.c` (motion vectors) and `vk_fg.c` (FSR 3).
 - `runtime/src/hdtex.c` matches textures against PCSX2 packs. It rebuilds the PS2 TEX0 hash by laying the indices
   out as 256-byte GS memory blocks, and the CLUT hash from the palette. When a pack has several palette variants of
   one texture, it picks the closest by image comparison. Loaded HD textures stay within a VRAM budget.
@@ -360,6 +399,16 @@ This is the same build the installer runs. `python -I installer\build.py` packag
 `dist\ProjectGauntlet-Setup-<version>.exe` and the portable zip. Visual Studio is not needed.
 
 </details>
+
+## Credits
+
+- **Frame generation:** [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) 1.1.4 (FSR 3), copyright
+  Advanced Micro Devices, MIT license. The Windows package includes AMD's signed `amd_fidelityfx_vk.dll`.
+- **Controllers:** [SDL 3](https://libsdl.org) and [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB) (zlib license).
+- **Linux and Android graphics:** [DXVK Native](https://github.com/doitsujin/dxvk) and [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d).
+- **Disassembly:** [Capstone](https://www.capstone-engine.org) (BSD license).
+
+The license texts are in the `licenses` folder of each package.
 
 ## Legal
 

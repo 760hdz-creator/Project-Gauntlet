@@ -6,6 +6,7 @@ capstone Python package (BSD, from this PC's site-packages). No game code or dat
 the game from their own disc (tools/gt_build.py). Aborts if anything matching FORBIDDEN is staged.
 """
 import fnmatch
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,9 @@ SDL_VER = "3.4.18"   # same as the Linux package
 SDL_URL = f"https://github.com/libsdl-org/SDL/releases/download/release-{SDL_VER}/SDL3-{SDL_VER}-win32-x64.zip"
 GCDB_REV = "4e87e3c6c2574f49e1cdf8526b6f829b61e5ccb3"
 GCDB_URL = f"https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/{GCDB_REV}/"
+# AMD FidelityFX SDK 1.1.4 (MIT): the signed library for FSR 3 frame generation, the last version with Vulkan
+FSR_URL = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/v1.1.4/PrebuiltSignedDLL/amd_fidelityfx_vk.dll"
+FSR_SHA = "a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78"
 SHIP = ["VERSION", "README.md", "recomp/lift.py", "recomp/hle.txt", "recomp/hooks.txt", "recomp/seeds_extra.txt",
         "recomp/include/*", "runtime/src/*", "tools/gt_build.py", "tools/extract_xiso.py", "tools/match_pdb.py",
         "tools/pdb2.py", "tools/xbedis.py", "tools/gt_android.py", "tools/bootstrap.py"]
@@ -75,6 +79,15 @@ def main():
                  out / "sdl3" / "gamecontrollerdb.txt")
     shutil.copy2(ROOT / "dist" / "_cache" / ("gcdb-" + GCDB_REV + "-LICENSE"),
                  out / "licenses" / "SDL_GameControllerDB_LICENSE.txt")
+    fsr = ROOT / "dist" / "_cache" / "amd_fidelityfx_vk-1.1.4.dll"
+    if not fsr.exists():
+        print("downloading " + FSR_URL)
+        urllib.request.urlretrieve(FSR_URL, fsr)
+    if hashlib.sha256(fsr.read_bytes()).hexdigest() != FSR_SHA:
+        sys.exit(f"{fsr} is not the expected file")
+    (out / "fsr3").mkdir()
+    shutil.copy2(fsr, out / "fsr3" / "amd_fidelityfx_vk.dll")
+    shutil.copy2(ROOT / "runtime" / "src" / "ffx" / "LICENSE.txt", out / "licenses" / "FidelityFX_LICENSE.txt")
     if not (ANDROID_KIT / "template.apk").exists():
         sys.exit(f"Android kit missing at {ANDROID_KIT} (tools/build_android.sh <dir> in WSL, then copy <dir>/android-kit)")
     shutil.copytree(ANDROID_KIT, out / "android", ignore=shutil.ignore_patterns("licenses"))

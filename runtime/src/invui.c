@@ -3311,6 +3311,12 @@ static const RsRow kRsDisplay[] = {
       { "1", "2", "4", "8", "" }, 4, RS_RESTART },
 };
 static const RsRow kRsGraphics[] = {
+    { "Lighting", "GT_FX", "Torches light the rooms (ray traced: real shadows, needs an RTX or RX 6000 card)", 3,
+      { "Original", "Enhanced", "Ray traced" }, { "", "1", "2" }, 0 },
+#if defined(_WIN32)
+    { "Frame generation", "GT_FG", "AMD FSR 3 adds a frame between every two (60 looks like 120; for 120 Hz screens and up)", 2,
+      { "Off", "On" }, { "", "1" }, 0 },
+#endif
     { "FXAA", "GT_FXAA", "Smooths edges (on top of MSAA)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "CRT scanlines", "GT_CRT", "An old TV look", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "Sharpening", "GT_SHARPEN", "Sharper picture", 4, { "Off", "Low", "Medium", "High" }, { "", "30", "60", "100" }, 0 },

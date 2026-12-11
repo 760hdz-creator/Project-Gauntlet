@@ -83,6 +83,25 @@
       "defaults": { "settings/GT_MSAA": "4" }
     },
     {
+      "id": "lighting", "label": "Lighting", "group": "Graphics",
+      "help": "Enhanced: torches and spells light the rooms. Ray traced: the same with real shadows (Windows, RTX or RX 6000 and newer cards; others get Enhanced).",
+      "choices": [
+        { "label": "Original", "set": { "settings/GT_FX": "0" } },
+        { "label": "Enhanced", "set": { "settings/GT_FX": "1" } },
+        { "label": "Ray traced", "set": { "settings/GT_FX": "2" } }
+      ],
+      "defaults": { "settings/GT_FX": "0" }
+    },
+    {
+      "id": "framegen", "label": "Frame generation", "group": "Graphics",
+      "help": "AMD FSR 3 puts a made-up frame between every two real ones, so 60 looks like 120. For monitors of 120 Hz and up (Windows, with a Vulkan graphics card).",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_FG": "0" } },
+        { "label": "On", "set": { "settings/GT_FG": "1" } }
+      ],
+      "defaults": { "settings/GT_FG": "0" }
+    },
+    {
       "id": "fxaa", "label": "FXAA", "group": "Graphics",
       "help": "Smooths the edges that anti-aliasing leaves, a little softer.",
       "choices": [

@@ -1,0 +1,120 @@
+#version 460
+#extension GL_EXT_ray_query : require
+/* Ray-traced light visibility and ambient occlusion (runtime/src/rt_vk.c). Everything is in view space, as in the
+ * scene effects of gpu_d3d11.c. Regenerate the SPIR-V header after a change: python tools/gen_rt_spv.py */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform accelerationStructureEXT scene;
+layout(binding = 1, rgba32f) uniform readonly image2D gbuf;      /* normal xyz, w (view depth; > 1e8 = sky) */
+layout(binding = 2, rgba32ui) uniform writeonly uimage2D result; /* 16 lights x 4 bits in xy, occlusion x level light in z (170 = 1.0) */
+layout(binding = 3, std140) uniform Params {
+    vec4 cam;      /* focal x, y and centre x, y in guest pixels */
+    vec4 sz;       /* guest size, depth buffer size */
+    vec4 par;      /* depth pixels per output pixel, widening k, lights, shadow rays per light */
+    vec4 ao;       /* radius, rays, statistics on, - */
+    vec4 lp[16];   /* position, radius of influence */
+    vec4 ls[16];   /* x = radius of the emitter (soft shadows), y = end gap */
+    vec4 sun;      /* direction to the level's own light, darkness of its shadow */
+    vec4 sun2;     /* reach */
+} u;
+layout(binding = 4, std430) buffer Stats { uint n, hit, close1, close5, nearer, farther; } st;
+
+struct CutTri { float uv[6]; uint mask, wrap; };
+layout(binding = 5, std430) readonly buffer Cuts { CutTri t[]; } cuts;      /* triangles with a see-through texture */
+layout(binding = 6, std430) readonly buffer Masks { uint m[]; } masks;      /* 64x64 bits each, 1 = solid */
+
+bool solid(int prim, vec2 b) {
+    CutTri c = cuts.t[prim];
+    vec2 uv = vec2(c.uv[0], c.uv[1]) * (1 - b.x - b.y) + vec2(c.uv[2], c.uv[3]) * b.x + vec2(c.uv[4], c.uv[5]) * b.y;
+    vec2 f = vec2((c.wrap & 1u) != 0u ? clamp(uv.x, 0, 0.9999) : fract(uv.x), (c.wrap & 2u) != 0u ? clamp(uv.y, 0, 0.9999) : fract(uv.y));
+    uvec2 q = min(uvec2(f * 64), uvec2(63));
+    return (masks.m[c.mask * 128u + q.y * 2u + (q.x >> 5)] >> (q.x & 31u) & 1u) != 0u;
+}
+/* run a query to its end; only cut-out triangles come back as candidates */
+#define TRACE(q) while (rayQueryProceedEXT(q)) { \
+    if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && \
+        solid(rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false))) rayQueryConfirmIntersectionEXT(q); }
+
+vec3 view_pos(ivec2 o, float w) {
+    vec2 uv = (vec2(ivec2((vec2(o) + 0.5) * u.par.x)) + 0.5) / u.sz.zw;
+    float sx = ((uv.x * 2 - 1) * u.par.y + 1) * u.sz.x * 0.5, sy = uv.y * u.sz.y;
+    return vec3((sx - u.cam.z) / u.cam.x, (sy - u.cam.w) / u.cam.y, 1) * w;
+}
+bool blocked(vec3 o, vec3 d, float tmax) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, o, 0.0, d, tmax);
+    TRACE(q)
+    return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+/* distance to the first surface in this direction as a part of tmax, 1 = nothing there */
+float first_hit(vec3 o, vec3 d, float tmax) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, o, 0.0, d, tmax);
+    TRACE(q)
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 1;
+    return rayQueryGetIntersectionTEXT(q, true) / tmax;
+}
+void basis(vec3 n, out vec3 t, out vec3 b) {
+    float s = n.z >= 0 ? 1.0 : -1.0, a = -1.0 / (s + n.z), c = n.x * n.y * a;
+    t = vec3(1 + s * n.x * n.x * a, s * c, -s * n.x); b = vec3(c, s + n.y * n.y * a, -n.y);
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(result)))) return;
+    vec4 g = imageLoad(gbuf, p);
+    if (g.w > 1e8) { imageStore(result, p, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 170u, 0u)); return; }
+    vec3 c = view_pos(p, g.w), n = normalize(g.xyz), t, b;
+    basis(n, t, b);
+    vec3 o = c + n * (0.12 + 0.002 * g.w);
+    float jit = fract(52.9829189 * fract(dot(vec2(p) + 0.5, vec2(0.06711056, 0.00583715))));
+    uint hits = 0u;
+    if (u.ao.z > 0.5) {       /* alignment check: the first hit of the camera ray against the depth buffer */
+        rayQueryEXT q; vec3 d = normalize(c);
+        rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, vec3(0), 0.5, d, 4000.0);
+        TRACE(q)
+        atomicAdd(st.n, 1u);
+        if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+            float e = (rayQueryGetIntersectionTEXT(q, true) * d.z - g.w) / g.w;
+            atomicAdd(st.hit, 1u);
+            if (abs(e) < 0.01) atomicAdd(st.close1, 1u);
+            if (abs(e) < 0.05) atomicAdd(st.close5, 1u); else if (e < 0) atomicAdd(st.nearer, 1u); else atomicAdd(st.farther, 1u);
+            hits = abs(e) < 0.01 ? 1u : e < 0 ? 2u : 3u;
+        } else hits = 4u;
+    }
+    uvec2 vis = uvec2(0xFFFFFFFFu);
+    int rays = int(u.par.w);
+    for (int i = 0; i < int(u.par.z); i++) {
+        vec3 l = u.lp[i].xyz - c; float dl = length(l);
+        if (dl > u.lp[i].w || dot(n, l) <= 0) continue;      /* out of reach, or facing away (the light pass handles that) */
+        vec3 ld = l / dl, lt, lb; basis(ld, lt, lb);
+        int open = 0;
+        for (int k = 0; k < rays; k++) {
+            float a = (jit + float(k) * 0.61803399 + float(i) * 0.37) * 6.2831853, r = sqrt((float(k) + jit) / float(rays)) * u.ls[i].x;
+            vec3 d = u.lp[i].xyz + (lt * cos(a) + lb * sin(a)) * r - o; float m = length(d);
+            float tm = m - u.ls[i].y;
+            if (tm <= 0.05 || !blocked(o, d / m, tm)) open++;
+        }
+        uint v = uint(float(open) / float(rays) * 15.0 + 0.5), sh = uint(i & 7) * 4u;
+        vis[i >> 3] = (vis[i >> 3] & ~(15u << sh)) | (v << sh);
+    }
+    float occ = 0; int na = int(u.ao.y);
+    for (int k = 0; k < na; k++) {                            /* cosine-weighted hemisphere */
+        float r2 = (float(k) + 0.5) / float(na), a = (jit + float(k) * 0.61803399) * 6.2831853, r = sqrt(r2);
+        vec3 d = normalize(t * cos(a) * r + b * sin(a) * r + n * sqrt(1 - r2));
+        float k1 = 1 - first_hit(o, d, u.ao.x);               /* near surfaces darken more */
+        occ += k1 * k1;
+    }
+    float v = na > 0 ? 1 - occ / float(na) : 1;
+    float nl = dot(n, u.sun.xyz);
+    if (u.sun.w > 0 && nl > 0.02) {      /* the level's light: the baked light already darkens what faces away from it */
+        vec3 st, sb; basis(u.sun.xyz, st, sb);
+        float s = 0;
+        for (int k = 0; k < 2; k++) {
+            float a = (jit + float(k) * 0.5) * 6.2831853, r = sqrt((float(k) + jit) * 0.5) * 0.045;
+            float h = first_hit(o, normalize(u.sun.xyz + (st * cos(a) + sb * sin(a)) * r), u.sun2.x);
+            s += 1 - smoothstep(0.5, 1.0, h);          /* fades out toward the end of its reach: a ceiling far above does not count */
+        }
+        /* what the light reaches gets a little brighter, so the shadows add contrast and not darkness */
+        v *= mix(1.0, mix(1.0 + 0.45 * u.sun.w, 1.0 - u.sun.w, 0.5 * s), smoothstep(0.02, 0.3, nl));
+    }
+    imageStore(result, p, uvec4(vis, uint(min(v, 1.5) * 170 + 0.5), hits));
+}

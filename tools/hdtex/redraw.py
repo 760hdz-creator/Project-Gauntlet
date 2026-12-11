@@ -94,6 +94,10 @@ def redraw(pipe, src, a, prompt):
     if px: o = seam_blend(o, 1, w, px)
     o = correct(o, rgb, wy, wx, a.correct)
     oa = np.asarray(Image.fromarray((al * 255).astype(np.uint8)).resize((w * 4, h * 4), Image.LANCZOS), np.float32) / 255.0
+    if bp and os.path.exists(bp):   # cutouts: the 4x layer's alpha is sharper than a resize of the small one
+        b = np.asarray(Image.open(bp).convert('RGBA').resize((w * 4, h * 4), Image.LANCZOS), np.float32)
+        o = np.where(oa[..., None] < 0.1, b[..., :3] / 255.0, o)   # no redrawn colour where the source had nothing
+        oa = np.minimum(b[..., 3] / 128.0, 1.0)
     return o, oa
 
 

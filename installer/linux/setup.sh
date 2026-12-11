@@ -190,6 +190,7 @@ if [ ! -f "$dir/settings.ini" ]; then
 ; GT_DRAWDIST=150        ; draw distance percent 100..400
 ; GT_SHARPEN=50          ; sharpening 0..100
 ; GT_FXAA=1
+; GT_FX=1               ; enhanced lighting (torches light the rooms)
 ; GT_CRT=1
 ; GT_INVUI=0            ; the classic text inventory instead of the HD item wheel
 ; GT_MONITOR=0           ; display number

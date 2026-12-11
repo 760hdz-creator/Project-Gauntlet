@@ -1,0 +1,35 @@
+#pragma once
+/* Motion vectors and a single-sample depth of the 3D scene, in window pixels (mvec.c). For frame generation. */
+#include <d3d11.h>
+#include <stdint.h>
+
+typedef struct {
+    const float *M;                 /* composite matrix (rows) */
+    float ox, oy;                   /* viewport offset */
+    const float *pos, *uv;          /* 4 floats each, same stride */
+    int stride; uint32_t nv, ni; const uint32_t *idx;
+    uint32_t tex;                   /* texture address: part of the draw's identity */
+    int zwrite;                     /* 0 = drawn behind everything (sky) */
+    ID3D11ShaderResourceView *cut;  /* see-through texture to test, or NULL */
+    float T[8];                     /* u and v rows of the texture matrix, texel scale included */
+} MvDraw;
+typedef struct {
+    float R[9], eye[3];             /* world -> view of the game's vertices: q = R (p - eye) */
+    float x, y, w, h;               /* where the whole 480-line surface lands in the window (pixels) */
+    float k, zs;                    /* widening, depth scale */
+    int W, H;                       /* window size */
+} MvView;
+typedef struct {
+    int ok;                         /* the textures hold this frame's scene */
+    int reset;                      /* first scene after a pause or a camera cut: no valid history */
+    uint32_t draws, matched, agree, verts, reorder;   /* agree = matched draws that moved as the camera says (standing still in the world) */
+    float znear, zfar, fov;         /* of the camera; fov: top to bottom of the window, radians */
+    float cam_move, cam_turn;       /* since the last scene: world units, degrees */
+} MvStats;
+
+void mv_add(const MvDraw *d);
+/* End of the 3D scene: draw the vectors (RG16F, window pixels from here to last frame's place) and the depth (R32F, 0 near, 1 far). */
+int mv_scene(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D11RenderTargetView *mv, ID3D11RenderTargetView *z,
+             ID3DBlob *(*compile)(const char *, const char *), MvStats *st);
+void mv_skip(void);                 /* instead of mv_flip: forget this frame, the next one moves from the one before it */
+void mv_flip(void);                 /* once per shown frame, after mv_scene */

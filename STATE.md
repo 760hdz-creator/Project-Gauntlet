@@ -1422,3 +1422,152 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   out/hdpack), MAPS light vs medium; (3) shareable pack (hdpack + hdpack_gen + hdpack_fx + HD movies, ATTRIBUTION.md),
   ask the user about hosting; (4) still open: 8gramlabs.com homepage card update? (5) v0.2.10 untested: real second pad
   (hot-plug join), Fullscreen row in the in-game page; remove the [rs] "menu item chosen" debug LOG in hle.c.
+- 2026-12-10 (morning) WORLD TEXTURES DONE, uncommitted: 5969 / 5969 in out/hdpack_gen, no errors (the log counter restarts per
+  session). out/check_gen.py: all decode, sizes match. Defect found and fixed: redraw.py took alpha from a resize of the small
+  source (blurry fences, vines, digits); now it takes the 4x layer's alpha. 2329 finished files corrected with
+  out/fix_gen_alpha.py, old ones in out/hdpack_gen_bak_alpha. Sheet: out/hdreview/gen_alpha_fix.png.
+- NEW tools/hdtex/pack.py: flattens hdpack_fx > hdpack_gen > hdpack. Built out/share/ProjectGauntlet-HD-Textures.zip (21959
+  textures, 2.68 GB) and ProjectGauntlet-HD-Movies.zip (36 movies, 1.78 GB), zip test OK. Local only: the 2026-12-08 decision
+  (no public pack download) stands until the owner decides on hosting. Rebuild if textures change after the game check.
+- GAME TESTS DONE 2026-12-10 (second monitor, 0 FATAL in every run): first level of all 11 worlds (A to K) with the textures
+  unpacked from the zip: cutouts sharp, nothing missing or black (out/hdreview/realms_*.png; E F H need GT_SHARDS=7FE
+  GT_RUNES=FFFF). Against the plain 4x pack (realms_4x_vs_new.png) the difference at play distance is small. Only the first
+  level of each world was seen, one spot or a short walk. MAPS (610) still not redrawn.
+- Hot-plug join works (virtual pad, not a real one): seen about 1 s after the plug-in, player 2 joins in the Tower. The join
+  screen opens without START: that is the original game. ControlsUpdate 302A4: the first frame of a new controller
+  ([11B120 + pad * 4] == 1) counts as START pressed. Left as it is.
+- Fullscreen row works (1920x1080 to 3440x1440 and back). Pause menu > Recomp Settings works. The "[rs] menu item chosen"
+  LOG is removed. settings.ini and GameOptions.opt unchanged by the tests.
+- New test aids: GT_VPADAT=2,62 (virtual pads plugged in at those seconds; the second presses START / A from 5 s later) and
+  the GT_INPUT event "rs" (= F1 without focus). Runner out/hud_test_run.py picks the 3440 wide monitor (the second one).
+- OPEN: hosting decision for out/share; a try with a real second pad; nothing committed (STATE.md, hle.c, pad_sdl.c, redraw.py,
+  pack.py). Backups that can go: out/hdpack_gen_bak_alpha, out/hdd_bak_20261210.
+- 2026-12-10: owner asked for HD mission intros (the movie after a portal). They were already in out/hdmovies (movieA1 ... K3,
+  soulsave); the installed game (C:\Games\Project Gauntlet, v0.2.9) had no movies folder. Copied the 36 .gtm there. Dev run
+  through portals A and E: moviea1.gtm and soulsave.gtm open and follow the game's pictures. Sheet:
+  out/hdreview/portal_movies.png. The installed game was not started; it still uses the community texture pack.
+- 2026-12-10: the installed game now uses the new pack: C:\Games\Project Gauntlet\textures, settings.ini GT_HDTEX + HdFolder (old file: settings.ini.bak-ps2pack).
+- 2026-12-10 README PICTURES REPLACED (uncommitted; user: all pictures except launcher / installer, yellow boxes with
+  descriptions): 11 in-game pairs (game_*.jpg), 3 texture sheets with 18 pairs (tex_*.jpg), 11 movie pairs (movie_*.jpg).
+  Tool: tools/hdtex/readme_compare.py <spec.json> (specs in out/readme/a.json and g.json; FFMPEG_BIN=<bin dir> for the
+  movies). Original-texture captures: out/orig_runs.sh (GT_HDTEX=0, GT_HDHUD=0) -> out/shots_or_<world>, matched to
+  out/shots_rt_<world> by out/pairs.py. The HUD is cropped off. The 8 hd_*.jpg pictures (old PS2 pack) are deleted;
+  android, HUD, bars, wheel, shop and gore pictures are out of the README but still in docs/images.
+  The old PS2 pack was moved from Downloads to the Recycle Bin.
+- 2026-12-10 RAY TRACING (uncommitted; user: "finish the rtx and also add the vulkan API"). Phase 1 works: GT_FX=2.
+  - Setting "Lighting" (GT_FX): empty / 0 Original (default), 1 Enhanced (screen-space, as shipped in v0.2.10), 2 Ray traced.
+    Launcher Graphics page (compiled only, page not looked at), RECOMP SETTINGS > Graphics (switches live), recomplauncher.json.
+  - runtime/src/rt_vk.c/.h: a Vulkan 1.2 device beside D3D11 on the same GPU (LUID), vulkan-1.dll loaded at run time. Solid 3D
+    draws hand over their triangles (fx_rt_draw), one BLAS + one instance rebuilt per frame, compute shader with ray queries
+    (runtime/shaders/rt_light.comp; after a change: python tools/gen_rt_spv.py, needs glslc). Shared D3D11 textures + shared
+    fence, same frame. 16 lights x 2 shadow rays, 6 occlusion rays weighted by distance (unweighted ones made Fields about 20-35% darker).
+  - Cut-out textures: 64x64 bit mask per texture (TexEntry.mask), tested in the shader (TRACE macro).
+  - Fallback to Enhanced: no Vulkan / no ray query / any error (one [rt] log line). Tested with VK_LOADER_DRIVERS_DISABLE=*.
+  - pace(): over 6 ms for 60 frames = one quality step down (never back up). NOT exercised: the 4080 SUPER stays under it.
+  - Debug: GT_RTLOG=1 (timings + camera rays against the depth), GT_RTDEBUG=1 (validation), GT_FXVIEW=6 alignment, 7 shadow mask,
+    GT_RTLIGHTS / GT_RTRAYS / GT_RTAO / GT_RTAORAD.
+  - Measured on the RTX 4080 SUPER, 4x scale: build 0.3-0.5 ms, rays 2.5-5.1 ms; 60 fps in play in the hub (1920x1080 and
+    3376x1380) and first levels of A D G J (1920x1080); camera rays within 1% of the depth on 95-99% of pixels; 0 validation
+    messages in the hub; 0 FATAL. Worlds A D J were run before the occlusion weighting and the setting change, G after it.
+  - Not tested: AMD or weaker GPUs, bosses, cutscenes, Linux at run time (compiles; always Enhanced there).
+  - Limits: only what the game draws casts shadows (off-screen objects are culled); no sun light, so outdoors mostly occlusion.
+  - New files must be `git add`ed before tools/package.py (it stages from git ls-files).
+  - NEXT (phase 2, after the user judged the look): native Vulkan drawing backend, then frame generation.
+- 2026-12-10 SUN SHADOWS (uncommitted, GT_FX=2 only): fx_sun() in gpu_d3d11.c. InitLighting 56500 reads the level data at
+  [13563C]: +F0 direction the light travels, +108 strength, +FC colour, +EC ambient. The hub and the first levels of A D E F G H J
+  all store the same default (toward 1 6 -2, strength 1, ambient 0.8), so in practice it is ONE FIXED SUN, tilted to 50 degrees.
+  - GT_RTSUN (45 = darkness percent, 0 = off), GT_RTSUNREACH (30 units; casters fade out over the second half, so ceilings do not darken
+    rooms). Lit surfaces get up to 20% brighter. Result z: 170 = 1.0, the composite multiplies by 1.5.
+  - Defaults now: GT_RTAO 4 rays (was 6), ray budget GT_RTBUDGET 8 ms (was 6). pace() tested with GT_RTBUDGET=1: both steps, no errors.
+    It never steps back up in a session: one heavy moment on a slow card lowers quality until a restart.
+  - Brightness against GT_FX=0 (same pack and route, frames in play; the camera differs a bit between runs): Fields -15% (Enhanced
+    was about -10%), Carnival +1%, hub +21%. 60 fps in play, rays 3-5.5 ms, 0 FATAL.
+  - Compare runs: out/sun_runs.sh has run() with the "skip when a game is open" guard (the older loops only printed tasklist). Picture: out/sun_fair.png.
+  - Linux runtime compiles with these files. Not tested: bosses, cutscenes, worlds B C I K, other GPUs, the launcher / in-game Lighting row on screen.
+- PHASE 2 (next): native Vulkan drawing. Options to settle first:
+  (a) full backend: port gpu_d3d11.c (248 D3D11 uses), invui.c (91), hdtex.c (17); HLSL to SPIR-V at run time (vkd3d-shader, as in the Linux kit); 3-5 weeks;
+  (b) keep D3D11 drawing and present through the rt_vk.c Vulkan device (shared textures already work): enough for a Vulkan
+      swap chain and FSR 3 frame generation, which still needs motion vectors (previous-frame matrices per draw). Unproven, probably days to 2 weeks.
+  rt_vk.c (device, LUID match, shared textures, fence) is the base for both.
+- 2026-12-10 PHASE 2 (b) DONE, uncommitted: Vulkan present, motion vectors, FSR 3 frame generation. Off by default (GT_FG). D3D11 still draws
+  everything and stays the fallback at every step.
+  - vk_dev.c: the one Vulkan 1.2 device (same GPU as D3D11 by LUID), shared by rt_vk.c, vk_present.c, vk_fg.c. AMD's library needs
+    VK_KHR_get_memory_requirements2 enabled (it calls the KHR name; NULL call otherwise).
+  - vk_present.c: GT_PRESENT=vk or GT_FG=1. The finished window picture is a shared D3D11 texture copied into the swap chain. 26 readback checks
+    (window, resize, F11) with 0 pixels differing; 0 validation messages without frame generation.
+  - mvec.c: no per-object matrices in the game, so strips are matched with last frame's (texture, counts, uv, nearest to the place the
+    camera predicts); 84-100% found, the rest get the camera's motion. Vector = previous minus current place, in window pixels.
+    Check: warping last frame by them cuts the difference 3.14% -> 0.49% with the camera moving (world A).
+  - vk_fg.c + ffx/ (AMD FidelityFX SDK 1.1.4 headers, MIT, edits marked "changed here"): needs out/amd_fidelityfx_vk.dll beside the exe.
+    Four different queues; its vkQueuePresent must not run under our queue lock; frameID rises by exactly 1.
+    Resets on a cut (camera moved 12 units or turned 15 degrees); passes frames without a 3D scene through.
+  - FRAME ORDER: world, HUD, then particles (fire, blood, sparks: 3D quads drawn after the HUD). The HUD-less picture is copied when the HUD
+    starts (mv_hud_starts) and those late 3D draws are repeated into the copy (mv_draw_again).
+  - Measured, RTX 4080 SUPER, world A, 1920x1080: 60.0 drawn / 120 shown per second, also with GT_FX=2.
+    Held-back-frame test before the particle fix (twice the real step): 1.04% made vs 3.08% / 3.00% for the neighbours.
+  - Debug: GT_FGVIEW=1 (AMD's view), GT_FGTEST=N, GT_FGMVS, GT_MVLOG=1, GT_MVVIEW=1..3, GT_MVSEQ=0. Runner: out/vkp_runs.sh.
+  - Settings: "Frame generation" beside "Lighting" in the launcher (Graphics), Recomp Settings and recomplauncher.json; seen on screen,
+    switched on and off in game. Not shown on Linux / Android. Packaging: tools/package.py downloads the signed DLL (hash checked) to fsr3/,
+    tools/gt_build.py copies it beside gauntlet.exe, licence in licenses/.
+  - Checks after the particle fix, RTX 4080 SUPER: held-back-frame test 0.88% made vs 2.86% / 2.81% (180 moving pairs, world A; not the same
+    pairs as the earlier run). Live switching, hub, resize, drag, minimize, F11 to 3440x1440, missing DLL (plain Vulkan present): all fine, 0 FATAL.
+  - KNOWN: hub with GT_FX=2 and GT_FG=1 draws 55 fps for about the first 10 seconds of play, then 60 (2 of 2 runs; 60 from the start with
+    either one off). Cause not looked into.
+  - Linux runtime compiles, no missing functions. Not tested: other GPUs, 60 Hz screens, HD movies compared by picture, bosses, cutscenes,
+    a full installer build with the new DLL step, falling back to D3D11 after an error in the middle of a run with frame generation.
+  - D3D11 fallback with GT_FG=1 and no Vulkan (VK_LOADER_DRIVERS_DISABLE=*): hub picture correct, 60 fps, one [vk] log line.
+  - With GT_RTDEBUG=1 and frame generation, AMD's library itself raises validation messages (descriptor pool, lineWidth 0 pipeline, present
+    semaphore reuse). They are not ours.
+  - BEFORE A RELEASE: `git add` all new files (gpu_d3d11.c now needs them and package.py stages from git ls-files), then build and try the
+    installer: the DLL download, its copy step and the uninstall list have never run. README does not mention Lighting or Frame generation yet.
+- 2026-12-10 TESTS AFTER PHASE 2 (no code changed): all 11 worlds, first level, GT_FX=2 + GT_FG=1: 0 FATAL, pictures fine, 60 / 120 in play (H once 57).
+  4 virtual pads join, one unplugged and plugged back: 0 FATAL. tools/package.py run in a copy (out/inst_test/repo): DLL, licence and new sources are in.
+  - SLOW, FIXED: 4 players in the hub (about 9300 draws a frame) ran at 54-56 fps, 47 with GT_FG=1 GT_FX=2. An earlier note here blamed the
+    Vulkan present: wrong, those comparison runs were stuck in the character select. The game thread was simply over 16.7 ms. Work per frame,
+    interleaved runs pinned to FFFF (3 + 2 rounds): old 17.5-18.4 ms, now 9.4; with GT_FG=1 GT_FX=2 old 18-21, now 10. Holds 60 / 120.
+    1. recomp/lift.py: 16 float helpers keep the x87 stack in C locals (FPU_LOCAL) and 18 small functions are inlined into their callers
+       (INLINE, fi_* in funcs.h). Registers come back from the context one by one (RV in funcs.h), and -fno-tree-slp-vectorize: clang merged
+       the reloads after a call into 16-byte loads, which stall behind the 4-byte stores of the callee (no store forwarding).
+    2. nv2a.c: the vertex layout is read once per draw call (fetch_plan), not once per vertex and attribute.
+    3. gpu_d3d11.c: one ring for vertices and indices (one Map per draw), constants and state only when changed (dc, dc_gen).
+       New code that sets D3D11 state outside that file must run from the flip or a draw hook, or bump dc_gen.
+    Checks: the helpers against the old translation, 1 million random inputs each: equal (8F2F0: a signalling NaN leaves another NaN in dead
+    stack); the other 4413 functions are the same text apart from the call form.
+    One run is NOT a measurement: the same exe gave 47 and 58 fps. Compare interleaved, by work per frame.
+  - FREEZE WITH FRAME GENERATION, FIXED (vk_fg.c; the game hung inside fg_present, no log line, process alive). Two bugs in AMD's library
+    (FidelityFX SDK 1.1.4, FrameInterpolationSwapchainVK.cpp, source readable on GitHub; the DLL itself is not changed):
+    1. Its threads use NAMED events ("PresentEvent", "InterpolationEvent", "PacerEvent"), shared by every program of the session: two copies of
+       the game (or another program with the same library) steal each other's signals. Our copy's CreateEventW import goes to event_w: no name.
+    2. Turned off, its threads can leave one wake-up unread (about 1 in 100 switches). Turned on again, an empty frame replaces a real one and
+       the game waits for that one forever. drop_old_wakeups() clears both events before each switch-on. Seen once in normal play (Garm
+       route, level load). Proof: with a wake-up forced at each switch 2 of 2 copies froze, with the fix 0 of 5.
+    Tools: out/stress.sh <exe> <secs> <copies> KEY=VAL.. (level changes, dumps all stacks with lldb when a copy freezes), out/mkvar.py.
+  - BOSSES, GT_FX=2 + GT_FG=1: Chimera, Lich and Yeti fought and beaten, shard taken, 60 fps, 0 FATAL (routes out/input_aw_<boss>.txt).
+  - Renderer check: a throwaway build asked D3D11 for the bound state before every draw (hub with 4 players, 11 worlds, about 200 million
+    draws): always what the draw wants, apart from one draw in frame 3, where the material target is made during that draw (as before).
+  - Full player build from the package (out/inst_test/full, own python, compiler downloaded): works.
+  - Garm too: fought and beaten, 11th shard, ending screen, 60 fps, 0 FATAL. The run that froze before now goes to the end.
+  - 4 PLAYERS IN A LEVEL (Courtyard, GT_FX=2 + GT_FG=1): 60 fps, 0 FATAL (out/boss4.sh, route out/input_4lvl.txt). The test pads of GT_VPADAT
+    press START and A forever and so open player 2's menu: use out/gauntlet_4p.exe, a throwaway build where they stop at 52 s
+    (pad_sdl.c itself is unchanged).
+  - OPEN (found 2026-12-10, late): RED SHAPE ON ENEMIES. In the 4-player Courtyard run some enemies carry a flat, pure red (255,0,0)
+    shape at the head or weapon. It stays on the same enemy. Seen with effects off (shots_sw_fx0), with frame generation off (shots_sw_fg0)
+    and with effects, frame generation and HD textures all off (shots_sw_hd0), so none of those three is the cause. Not known: whether the
+    original game draws it, or whether it came with the speed work (lift.py inlining, nv2a.c fetch_plan, gpu_d3d11.c state cache).
+    One-player pictures of world A do not show it, but they may not contain this enemy. The bright white blades are separate: they
+    look normal with effects off, so there it is the effects (bloom) on a white texture.
+    Next: the same route with the old code + quiet pads (git stash is NOT needed: build from a copy of the old sources, or
+    gauntlet_old.exe if its pads can be kept quiet), then find the draw call and its texture/vertex colour.
+  - NOT DONE: start the exe of out/inst_test/full once. README (Lighting, Frame generation, AMD FidelityFX credit), commit, push and release
+    0.2.11 wait for the user.
+- 2026-12-11 RED SHAPE ON ENEMIES: CLOSED, not our bug, no source changed. The committed code (f6f9f05 + quiet pads, built in G:\gt-old by
+  mk.sh -> out/gauntlet_4pold.exe) shows it too on the same route (out/red_ab.sh, sheets out/sheet_red_old.png / sheet_red_new.png).
+  Draw call: strips of 5 and 3 vertices, each drawn from both sides, texture 02F77000 (address differs per run), 8x8, 4-bit palette, every
+  texel = palette entry 0 = BF0000. The combiner doubles texture x vertex light (191 x 0.79 x 2), so it clips to 255,0,0.
+  Disc data: game/MONSTERS/GRU/TEXTURES.PS2 + 0x22600, texture 60 of GRU/OBJECTS.PS2; used by all 148 frames of the model GRU3 (third grunt)
+  and by no other grunt model. So it is a part of the original model (looks like a plume or hood tail). Not compared with a real console.
+- PACKAGE EXE STARTED (2026-12-11, python out/pkg_run.py <secs>): out/inst_test/full has the same recomp / runtime / tools files as the working
+  tree (no rebuild). First start: makes its out/hdd and restarts itself, as designed. Title screen, 60 fps, 0 FATAL, sheet out/sheet_pkg.png.
+  Only the title screen was seen: no input, no sound, default settings. The second monitor is the 3440 wide one, also when Windows calls it
+  primary because the main one is off (confirmed by the owner).
+- NEXT: README (Lighting, Frame generation, AMD FidelityFX credit), commit, push, release 0.2.11: wait for the owner's go.

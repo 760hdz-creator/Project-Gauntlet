@@ -105,15 +105,29 @@ static void *grow(void *p, uint32_t *cap, uint32_t need, size_t sz) {
 
 static float s16n(int16_t v) { float f = v / 32767.0f; return f < -1.f ? -1.f : f; }
 
-static void fetch_vertex(uint32_t index, KVertex *out) {
+/* What the vertices of one draw call share: the arrays in use, and a vertex with everything else filled in. */
+static struct { int n; struct { uint32_t a, type, size, stride, base; } at[16]; KVertex v; } k_plan;
+
+static void fetch_plan(void) {
+    k_plan.n = 0;
     for (int a = 0; a < 16; a++) {
-        uint32_t fmt = KREG(K_VTX_FORMAT + a * 4), type = fmt & 0xF, size = (fmt >> 4) & 0xF, stride = fmt >> 8;
-        float *o = out->a[a];
+        uint32_t fmt = KREG(K_VTX_FORMAT + a * 4), size = (fmt >> 4) & 0xF;
+        float *o = k_plan.v.a[a];
         if (!size) { memcpy(o, k_cur[a], 16); continue; }
         uint32_t off = KREG(0x1720 + a * 4);
-        uint32_t base = nv2a_dma_base(KREG((off & 0x80000000u) ? K_DMA_VERTEX_B : K_DMA_VERTEX_A));
-        uint32_t p = (base + (off & 0x7FFFFFFF) + index * stride) & 0x03FFFFFF;
         o[0] = o[1] = o[2] = 0; o[3] = 1;
+        int i = k_plan.n++;
+        k_plan.at[i].a = a; k_plan.at[i].type = fmt & 0xF; k_plan.at[i].size = size; k_plan.at[i].stride = fmt >> 8;
+        k_plan.at[i].base = nv2a_dma_base(KREG((off & 0x80000000u) ? K_DMA_VERTEX_B : K_DMA_VERTEX_A)) + (off & 0x7FFFFFFF);
+    }
+}
+
+static void fetch_vertex(uint32_t index, KVertex *out) {
+    *out = k_plan.v;
+    for (int k = 0; k < k_plan.n; k++) {
+        uint32_t a = k_plan.at[k].a, type = k_plan.at[k].type, size = k_plan.at[k].size;
+        float *o = out->a[a];
+        uint32_t p = (k_plan.at[k].base + index * k_plan.at[k].stride) & 0x03FFFFFF;
         switch (type) {
         case 0:  /* UB_D3D: D3DCOLOR (B,G,R,A bytes) -> R,G,B,A */
             o[0] = RD8(p + 2) / 255.f; o[1] = RD8(p + 1) / 255.f; o[2] = RD8(p) / 255.f; o[3] = RD8(p + 3) / 255.f;
@@ -187,6 +201,7 @@ static void draw_arrays(uint32_t data) {
     uint32_t start = data & 0xFFFFFF, n = (data >> 24) + 1;
     kv = grow(kv, &kv_cap, kv_n + n, sizeof(KVertex));
     uint32_t b = kv_n;
+    fetch_plan();
     for (uint32_t i = 0; i < n; i++) fetch_vertex(start + i, &kv[kv_n++]);
     assemble(k_prim, b, n);
 }
@@ -195,6 +210,7 @@ static void end_primitive(void) {
     if (kelem_n) {
         kv = grow(kv, &kv_cap, kv_n + kelem_n, sizeof(KVertex));
         uint32_t b = kv_n;
+        fetch_plan();
         for (uint32_t i = 0; i < kelem_n; i++) fetch_vertex(kelem[i], &kv[kv_n++]);
         assemble(k_prim, b, kelem_n);
         kelem_n = 0;

@@ -73,7 +73,8 @@ def redraw(pipe, src, a, prompt):
     rgb, al = fill_transparent(im[..., :3], im[..., 3]), im[..., 3]
     h, w = rgb.shape[:2]
     wy, wx = tiles(im, 0), tiles(im, 1)
-    py, px = (h // 4 if wy and a.seamless else 0), (w // 4 if wx and a.seamless else 0)
+    S = a.scale                                                 # output size: S times the source
+    py, px = (h // 4 if wy and a.seamless and S == 4 else 0), (w // 4 if wx and a.seamless and S == 4 else 0)
     big = np.pad(rgb, ((py, py), (px, px), (0, 0)), 'wrap')     # repeating textures: drawn with their neighbours
     H, W = big.shape[:2]
     ww, wh = work_size(W * 4 if a.base else W, H * 4 if a.base else H, a.long)
@@ -89,13 +90,13 @@ def redraw(pipe, src, a, prompt):
     g = torch.Generator('cuda').manual_seed(a.seed)
     out = pipe(prompt=prompt, negative_prompt=NEG, image=start, control_image=start, strength=a.strength,
                controlnet_conditioning_scale=a.cn, num_inference_steps=a.steps, guidance_scale=a.cfg, generator=g).images[0]
-    o = np.asarray(out.resize((W * 4, H * 4), Image.LANCZOS), np.float32) / 255.0
+    o = np.asarray(out.resize((W * S, H * S), Image.LANCZOS), np.float32) / 255.0
     if py: o = seam_blend(o, 0, h, py)
     if px: o = seam_blend(o, 1, w, px)
-    o = correct(o, rgb, wy, wx, a.correct)
-    oa = np.asarray(Image.fromarray((al * 255).astype(np.uint8)).resize((w * 4, h * 4), Image.LANCZOS), np.float32) / 255.0
+    o = correct(o, rgb, wy, wx, a.correct, S)
+    oa = np.asarray(Image.fromarray((al * 255).astype(np.uint8)).resize((w * S, h * S), Image.LANCZOS), np.float32) / 255.0
     if bp and os.path.exists(bp):   # cutouts: the 4x layer's alpha is sharper than a resize of the small one
-        b = np.asarray(Image.open(bp).convert('RGBA').resize((w * 4, h * 4), Image.LANCZOS), np.float32)
+        b = np.asarray(Image.open(bp).convert('RGBA').resize((w * S, h * S), Image.LANCZOS), np.float32)
         o = np.where(oa[..., None] < 0.1, b[..., :3] / 255.0, o)   # no redrawn colour where the source had nothing
         oa = np.minimum(b[..., 3] / 128.0, 1.0)
     return o, oa
@@ -113,6 +114,7 @@ def main():
     ap.add_argument('--correct', type=float, default=1.0, help='colour correction to the source texels, 0 = off')
     ap.add_argument('--base', default='', help='folder of 4x results (upscale.py) to start from instead of the source')
     ap.add_argument('--long', type=int, default=1024, help='work size, long side')
+    ap.add_argument('--scale', type=int, default=4, help='output size as a multiple of the source (8 with --long 2048: large paintings; not seamless)')
     ap.add_argument('--seamless', type=int, default=1, help='1: textures that repeat are drawn with wrap padding and stay seamless')
     ap.add_argument('--steps', type=int, default=24)
     ap.add_argument('--cfg', type=float, default=5.0)

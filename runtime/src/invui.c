@@ -3326,7 +3326,9 @@ static const RsRow kRsDisplay[] = {
     { "Camera zoom out", "GT_ZOOM", "See more of the level around you (in levels only)", 6, { "Off", "110%", "120%", "130%", "140%", "150%" },
       { "", "110", "120", "130", "140", "150" }, 0 },
     { "Fullscreen", "GT_FULLSCREEN", "Fill the screen (F11 or Alt+Enter also switch)", 2, { "Off", "On" }, { "", "1" }, 0 },
-    { "Widescreen", "GT_WIDESCREEN", "16:9 picture instead of 4:3", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART },
+    { "Widescreen", "GT_WIDESCREEN", "A wide picture that fills your monitor (16:9, 21:9 ultra wide, 32:9) instead of 4:3", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART },
+    { "Aspect ratio", "GT_ASPECT", "Auto follows your monitor. Pick one for a window, or to play 16:9 on an ultra wide monitor", 5, { "Auto", "16:9", "16:10", "21:9", "32:9" },
+      { "", "16:9", "16:10", "43:18", "32:9" }, 0, RS_RESTART },
     { "60 fps", "GT_FPS", "60 frames a second (off: the original 30)", 2, { "Off", "On" }, { "30", "" }, 1, RS_RESTART },
     { "Monitor", "GT_MONITOR", "The monitor the game opens on", 5, { "Main", "1", "2", "3", "4" }, { "", "0", "1", "2", "3" }, 0, RS_RESTART },
     { "Resolution", "GT_SCALE", "Rendering resolution (Auto fits your screen)", 6, { "Auto", "2x", "3x", "4x", "5x", "6x" },
@@ -3346,19 +3348,32 @@ static const RsRow kRsDisplay[] = {
       { "1", "2", "4", "8", "" }, 4, RS_RESTART },
 };
 static const RsRow kRsEffects[] = {
-    { "Lighting", "GT_FX", "Torches light the rooms (ray traced: real shadows, needs an RTX or RX 6000 card)", 3,
-      { "Original", "Enhanced", "Ray traced" }, { "", "1", "2" }, 0 },
+    { "Lighting", "GT_FX", "Torches light the rooms (ray traced: real shadows; path traced: light also bounces; both need an RTX or RX 6000 card)", 4,
+      { "Original", "Enhanced", "Ray traced", "Path traced" }, { "", "1", "2", "3" }, 0 },
     { "Fog and light beams", "GT_FOG", "Mist on the floor, glowing air around torches, beams of light", 3, { "Off", "Light", "Strong" }, { "", "1", "2" }, 0 },
     { "Motion blur", "GT_BLUR", "Smears what moves fast; your hero stays sharp", 3, { "Off", "Light", "Strong" }, { "", "1", "2" }, 0 },
     { "Colour mood", "GT_MOOD", "The look of the whole picture", 5, { "Original", "Warm", "Cold", "Gothic", "Vivid" }, { "", "1", "2", "3", "4" }, 0 },
     { "Brightness", "GT_BRIGHT", "Lighter or darker picture", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
     { "Contrast", "GT_CONTRAST", "Difference between light and dark", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
     { "Colour strength", "GT_COLOR", "Paler or stronger colours", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
+    { "Materials", "GT_PBR", "Wet stone, polished floors and metal catch the light of torches (needs Enhanced or Ray traced lighting)", 2,
+      { "Off", "On" }, { "", "1" }, 0 },
+    { "Water reflections", "GT_REFLECT", "Water, ice water and lava mirror what stands at their edge and glint under torches (needs Enhanced or Ray traced lighting)", 2,
+      { "Off", "On" }, { "", "1" }, 0 },
+    { "Smooth characters", "GT_SMOOTH", "Heroes and monsters get round shading instead of flat faces (needs Enhanced or Ray traced lighting)", 2,
+      { "Off", "On" }, { "", "1" }, 0 },
+    { "Hero light", "GT_RIM", "A cool light on the edges of heroes and monsters, so they stand out from dark floors (needs Smooth characters)", 4,
+      { "Off", "Soft", "Normal", "Strong" }, { "0", "50", "", "200" }, 2 },
 };
 static const RsRow kRsGraphics[] = {
 #if defined(_WIN32)
-    { "Frame generation", "GT_FG", "AMD FSR 3 adds a frame between every two (60 looks like 120; for 120 Hz screens and up)", 2,
+    { "Frame generation", "GT_FG", "Frames between the game's 60. AMD FSR 3: one (120 Hz). Recomp: one each refresh, from the 3D scene", 3,
+      { "Off", "AMD FSR 3", "Recomp" }, { "", "1", "3" }, 0 },
+    { "HDR", "GT_HDR", "Brighter fire and lights on a screen with Windows HDR on (not with AMD FSR 3 frame generation)", 2,
       { "Off", "On" }, { "", "1" }, 0 },
+    { "HDR paper white", "GT_HDRWHITE", "How bright white is with HDR (Auto: as Windows shows SDR)", 6,
+      { "Auto", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits" }, { "", "100", "150", "200", "250", "300" }, 0 },
+    { "HDR highlights", "GT_HDRHL", "How far fire, magic and lights go above white", 3, { "Off", "Medium", "Strong" }, { "0", "", "2" }, 1 },
 #endif
     { "FXAA", "GT_FXAA", "Smooths edges (on top of MSAA)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "CRT scanlines", "GT_CRT", "An old TV look", 2, { "Off", "On" }, { "", "1" }, 0 },
@@ -3373,6 +3388,7 @@ static const RsRow kRsGameplay[] = {
 };
 static const RsRow kRsHd[] = {
     { "HD textures", "GT_HDTEX", "The HD texture pack (its folder is set in the launcher)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART, RS_HDTEX },
+    { "HD movies", "GT_HDMOVIES", "The HD movies, when the movies folder next to the game holds them", 2, { "Off", "On" }, { "0", "" }, 1 },
 };
 #define PADROW(lbl, i) { lbl, "GT_PADMAP", "The button on your controller for this game button", 0, {0}, {0}, 0, 0, RS_PADMAP, i }
 static const RsRow kRsControls[] = {
@@ -3593,6 +3609,15 @@ static void draw_rs_page(float dt) {
 /* =========================================================================
  * Public Entry Point (called from flip_impl() in gpu_d3d11.c before Present)
  * ========================================================================= */
+static int g_again;   /* invui_draw_again: the same frame once more, nothing moves on */
+void invui_draw_again(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11RenderTargetView *bb_rtv, uint32_t bb_w, uint32_t bb_h,
+                      float wide_k, InvuiCompileFn compile_fn) {
+    g_frame_id--;          /* invui_draw counts it up again */
+    g_again = 1;
+    invui_draw(dev, ctx, bb_rtv, bb_w, bb_h, wide_k, 1, compile_fn);
+    g_again = 0;
+}
+
 void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
                 ID3D11RenderTargetView *bb_rtv, uint32_t bb_w, uint32_t bb_h,
                 float wide_k, int overscan, InvuiCompileFn compile_fn) {
@@ -3660,7 +3685,8 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     uint64_t now_t = sched_now_100ns();
     float dt = last_t && now_t > last_t ? (float)(now_t - last_t) / 1e7f : 0.016f;
     if (dt > 0.1f) dt = 0.1f;
-    last_t = now_t;
+    if (g_again) dt = 0;
+    else last_t = now_t;
     if (ui_on) draw_shop(wide_k, dt);
     draw_rs_page(dt);
 

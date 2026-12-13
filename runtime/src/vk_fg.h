@@ -20,7 +20,7 @@ VkResult fg_acquire(VkSwapchainKHR sc, uint64_t timeout, VkSemaphore s, uint32_t
 VkResult fg_present(const VkPresentInfoKHR *pi);
 /* Once per shown frame, while its command buffer is being recorded: hud-less picture, vectors and depth (shared textures,
  * already taken over from D3D11). sc->ok = 0: no scene, this frame is shown alone. */
-int fg_frame(VkCommandBuffer cb, const Shared *hud, const Shared *mv, const Shared *z, const VkpScene *sc);
+int fg_frame(VkCommandBuffer cb, const Shared *hud, const Shared *mv, const Shared *z, const Shared *mid, const VkpScene *sc);   /* mid: our own in-between frame (GT_INTERP), or NULL */
 
 /* GT_FGTEST=N: every second frame is held back and compared with the frame the library makes in its place. */
 int fg_test_mid(void);                                                   /* this frame is one of those */

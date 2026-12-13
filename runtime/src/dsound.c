@@ -489,6 +489,12 @@ int dsound_hle(X86Context *c, uint32_t va) {
         v->looping = (ARG(3) & DSBPLAY_LOOPING) != 0;
         if (ARG(3) & DSBPLAY_FROMSTART) v->pos = 0;
         v->playing = 1;
+        {   /* GT_SNDLOG=1: which sound starts (its first 16 data bytes name it: tools/vbk_names.py) */
+            static int sl = -1; if (sl < 0) { const char *e = getenv("GT_SNDLOG"); sl = e && *e == '1'; }
+            if (sl && v->data && v->bytes >= 64) { const uint8_t *q = g_mem + v->data + 36;
+                LOG("[snd] %u Hz %u bytes vol %d loop %d : %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n", v->freq ? v->freq : v->fmt.rate, v->bytes, v->volume, v->looping,
+                    q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[13], q[14], q[15]); }
+        }
         break;
     case 0xD5A86: /* Stop(this) */
         v->playing = 0;

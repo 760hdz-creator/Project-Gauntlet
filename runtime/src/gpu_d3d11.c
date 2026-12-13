@@ -13,6 +13,9 @@
 #include <stddef.h>
 #include <windows.h>
 #include <d3d11_1.h>
+#ifdef _WIN32
+#include <dxgi1_6.h>
+#endif
 #include <d3dcompiler.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -35,6 +38,7 @@ static float g_mipbias = 0;
 static int g_msaa = 4;    /* GT_MSAA=1/2/4/8: samples per pixel on host render targets */
 #define GPU_SCALE g_scale
 static float g_comp[16];   /* this draw's composite matrix, camera zoom applied (comp_load) */
+static float g_pan[2];        /* this frame's picture shift in half screens (live camera, hle.c fill_state), 0 outside a level */
 static float g_zoom = 1.0f;   /* this frame's zoom: GT_ZOOM / 100 while a level with joined players is on screen, else 1 */
 static float g_wide = 1;  /* widescreen: main 640x480 targets are this much wider (GT_WIDESCREEN=0 off, GT_ASPECT=w:h) */
 static int g_aniso = 16;  /* GT_ANISO=0/1..16: anisotropic filtering on minifying linear samplers */
@@ -138,6 +142,8 @@ static DWORD WINAPI window_thread(LPVOID ev) {
         const char *ws = getenv("GT_WIDESCREEN");
         wh = mh * 2 / 3;
         ww = ws && *ws == '0' ? wh * 4 / 3 : (int)((double)wh * mw / mh);
+        { const char *as = getenv("GT_ASPECT"); int aw = 0, ah = 0;   /* a chosen aspect ratio: the window has that shape */
+          if (!(ws && *ws == '0') && as && sscanf(as, "%d:%d", &aw, &ah) == 2 && aw > 0 && ah > 0) { ww = (int)((double)wh * aw / ah); if (ww > mw - 64) { ww = mw - 64; wh = (int)((double)ww * ah / aw); } } }
     }
     RECT r = {0, 0, ww, wh};
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
@@ -313,7 +319,7 @@ static ID3D11SamplerState *blit_sampler;
 static UINT vbuf_pos = VBUF_SIZE;
 
 typedef struct { float M[16]; float vp[4]; float zs[4]; float T[64]; float ten[4]; } VSConst;
-typedef struct { float C0[8][4]; float C1[8][4]; float fogc[4]; float at[4]; float tsz[4][4]; float rea[4]; float fog[4]; } PSConst;
+typedef struct { float C0[8][4]; float C1[8][4]; float fogc[4]; float at[4]; float tsz[4][4]; float rea[4]; float fog[4]; float mtl[4]; float mid[4]; } PSConst;
 
 /* The busiest scenes have over 9000 draws a frame, nearly all with the state of the draw before them. draw_impl keeps
  * what it set last (dc) and sets only what changed. Every other change of the context's state has to bump dc_gen:
@@ -334,6 +340,49 @@ static void dc_check(void) {     /* somebody else changed the state: forget ever
     dc.gen = dc_gen; dc.topo = -1;
 }
 #define DC_RAW(f, ...) ((ctx)->lpVtbl->f((ctx), __VA_ARGS__))   /* a state call that does not bump dc_gen */
+/* our own in-between frames (GT_INTERP, see ip_on_flip) */
+static void ip_wrap(void); static void ip_rec_clear(uint32_t flags); static void ip_rec_fx(void); static int ip_mv0 = -1;
+/* GT_FG=3, our in-between frames at the screen's rate: a thread of its own (the pacer) owns the swap chain. It waits for each
+ * refresh of the screen the window is on and shows the next picture of its queue. The game draws its real frame into
+ * g_pc.real instead of the swap chain; at the flip ours (and the real one) go into slots and their numbers into the queue. */
+#ifdef _WIN32
+#define PC_SLOTS 8
+#define PC_Q 24
+static struct {
+    int on, want, run, cs_ok, built, nb;
+    CRITICAL_SECTION cs; HANDLE th;
+    ID3D11Texture2D *real;
+    struct { ID3D11Texture2D *tex; ID3D11RenderTargetView *rtv; int busy; UINT w, h; DXGI_FORMAT fmt; } slot[PC_SLOTS];
+    int next, q[PC_Q], qh, qn, keep;      /* keep: the pacer throws away above this many waiting */
+    IDXGIOutput *out;
+    double period;                         /* ms between two refreshes of the screen, measured by the pacer */
+    double ph, fdt; LARGE_INTEGER last, f; /* the next picture's time (0 the last real frame, 1 this one); ms between real frames */
+    int batch[8];                          /* this frame's pictures: a slot, or -1 for the real frame */
+    uint32_t shown, repeat, drop, late;    /* per refresh: a new picture, nothing new, a picture thrown away, a refresh missed */
+    float tlog[16]; int tn;
+} g_pc;
+#endif
+/* HDR (GT_HDR=1, see "HDR" below): the game still draws SDR, into g_pc.real; one pass makes the scRGB picture (16-bit float, 1.0 =
+ * 80 nits) of the swap chain from it: SDR white at the paper white, the brightest parts of 3D frames up toward the screen's peak. */
+static struct {
+    int on, d3, gen, want, force, hl, test, tick;   /* on: the swap chain is FP16 now; d3: this frame is a 3D level frame */
+    float paper, peak, knee;                         /* nits; knee: where the highlights start (linear SDR light) */
+    float disp_white, disp_peak; int disp_hdr;       /* the screen the window is on */
+    ID3D11PixelShader *ps; ID3D11Buffer *cb; int failed;
+    ID3D11RenderTargetView *rtv;                     /* the swap chain's back buffer (FP16) */
+    ID3D11Texture2D *srv_of; ID3D11ShaderResourceView *real_srv;   /* g_pc.real as a texture to read */
+    ID3D11Texture2D *tmp; ID3D11RenderTargetView *tmp_rtv; ID3D11ShaderResourceView *tmp_srv; UINT tw, th;   /* SDR, back buffer size */
+} g_hdr;
+static void hdr_convert(ID3D11ShaderResourceView *src, ID3D11RenderTargetView *dst, int expand);
+static int hdr_tmp(void); static ID3D11Texture2D *bb_texture(void); extern int gpu_scene_draws;
+static int ip_multi_want(void) {   /* GT_FG=3: our in-between frames at the screen's rate, through DXGI */
+    static int gen = -1, on; extern int g_rs_gen;
+#ifdef _WIN32
+    if (gen != g_rs_gen) { const char *e = getenv("GT_FG"); on = e && *e == '3'; gen = g_rs_gen; }
+#endif
+    return on;
+}
+static void ip_rec_draw(int topo, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, int mv0);
 #undef ID3D11DeviceContext_ClearState
 #define ID3D11DeviceContext_ClearState(c) (dc_gen++, (c)->lpVtbl->ClearState(c))
 #undef ID3D11DeviceContext_IASetIndexBuffer
@@ -378,6 +427,8 @@ typedef struct {
     int hw, hh;            /* host size */
     uint32_t last_frame;
 } Surface;
+static void ip_rec_stain(Surface *rt, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, const VSConst *vc,
+                         ID3D11PixelShader *ps, void *bs, void *ds, void *rs);
 typedef struct { uint32_t addr; int w, h; ID3D11Texture2D *tex; ID3D11DepthStencilView *dsv; ID3D11ShaderResourceView *srv; } ZSurface;
 static Surface rts[16]; static int n_rts;
 static ZSurface zss[8]; static int n_zss;
@@ -529,7 +580,7 @@ static const char *fx_ps_src =
     "Texture2D<float> dz : register(t1);\n"
     "float D(int2 p) { return dz.Load(int3(p, 0)); }\n"
     "#endif\n"
-    "cbuffer F : register(b0) { float4 cam; float4 zp; float4 sz; float4 par; float4 dir; };\n"
+    "cbuffer F : register(b0) { float4 cam; float4 zp; float4 sz; float4 par; float4 dir; float4 ra; float4 rb; float4 rc; };\n"
     "cbuffer L : register(b1) { float4 lp[32]; float4 lc[32]; float4 ln; };\n"
     "float Wd(int2 p) { float d = D(clamp(p, int2(0, 0), int2(sz.zw) - 1)); return d >= 0.99999 ? 1e9 : zp.y / (d - zp.x); }\n"
     "float3 P(int2 p) { float w = Wd(p); float2 uv = (p + 0.5) / sz.zw;\n"
@@ -543,6 +594,7 @@ static const char *fx_ps_src =
      * of an HD texture alias into stripes) */
     "float H(int2 p, int2 e) { return (t2.Load(int3(p, 0)).r + t2.Load(int3(min(p + int2(1, 0), e), 0)).r +\n"
     "  t2.Load(int3(min(p + int2(0, 1), e), 0)).r + t2.Load(int3(min(p + int2(1, 1), e), 0)).r) * 0.25; }\n"
+    "Texture2D t8 : register(t8); Texture2D t9 : register(t9); Texture2D t10 : register(t10);\n"
     "Texture2D t6 : register(t6); cbuffer G : register(b2) { float4 wx; float4 wy; float4 wz; float4 fd; float4 fs; float4 ft; float4 bu; float4 bv; };\n"
     "float Hs(float3 p) { p = frac(p * 0.1031); p += dot(p, p.zyx + 31.32); return frac((p.x + p.y) * p.z); }\n"
     "float Ns(float3 x) { float3 i = floor(x), f = frac(x); f = f * f * (3 - 2 * f); float2 o = float2(0, 1);\n"
@@ -552,12 +604,18 @@ static const char *fx_ps_src =
     "float See(float3 q, float3 e, float end, float jit) { [loop] for (int k = 0; k < 6; k++) { float3 o = q + e * (end * (k + 0.3 + 0.7 * jit) / 6); if (o.z < 0.5) break;\n"
     "    float2 g = float2(o.x / o.z * cam.x + cam.z, o.y / o.z * cam.y + cam.w), u = float2(((g.x / (sz.x * 0.5) - 1) / zp.z + 1) * 0.5, g.y / sz.y);\n"
     "    if (u.x < 0 || u.y < 0 || u.x > 1 || u.y > 1) break; float dz = o.z - Wd(int2(u * sz.zw)); if (dz > 0.012 * o.z + 0.3 && dz < 9) return 0.0; } return 1.0; }\n"
+    "#if PASS == 5\n"                                    /* lights and their highlights */
+    "struct O5 { float4 a:SV_Target0; float4 b:SV_Target1; };\n"
+    "#define R5(x, y) { O5 o_; o_.a = (x); o_.b = (y); return o_; }\n"
+    "O5 main(float4 pos:SV_Position, float2 uv:TEXCOORD0) {\n"
+    "#else\n"
     "float4 main(float4 pos:SV_Position, float2 uv:TEXCOORD0) : SV_Target {\n"
+    "#endif\n"
     "#if PASS == 6\n"                                    /* normal + view depth for the ray tracing (rt_vk.c) */
     "  int2 p = int2(pos.xy * par.w); float3 c = P(p); return c.z > 1e8 ? float4(0, 0, -1, 1e9) : float4(N(p, c), c.z);\n"
     "#elif PASS == 0\n"                                  /* ambient occlusion (par.w = depth pixels per output pixel) */
     "  int2 p = int2(pos.xy * par.w); float3 c = P(p); if (c.z > 1e8) return 1;\n"
-    "  if (ln.w > 0.5) return rq.Load(int3(pos.xy, 0)).z / 255.0;\n"   /* ray-traced */
+    "  if (ln.w > 0.5) return (rq.Load(int3(pos.xy, 0)).z & 255) / 255.0;\n"   /* ray-traced */
     "  float3 n = N(p, c);\n"
     "  float R = zp.w, fpx = cam.x * sz.z / (sz.x * zp.z), rp = clamp(R * fpx / c.z, 3, 120);\n"
     "  float a0 = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715)))) * 6.2831853, occ = 0;\n"
@@ -584,21 +642,27 @@ static const char *fx_ps_src =
     "  for (int i = -7; i <= 7; i++) { float w = exp(-i * i / 24.0); c += tx.SampleLevel(sm, uv + dir.xy * i * 1.5, 0).rgb * w; ws += w; }\n"
     "  return float4(c / ws, 1);\n"
     "#elif PASS == 5\n"                                  /* point lights (view space: xyz + radius, colour) */
-    "  int2 p = int2(pos.xy * par.w); float3 c = P(p); if (c.z > 1e8) return 0;\n"
+    "  int2 p = int2(pos.xy * par.w); float3 c = P(p); if (c.z > 1e8) R5(0, 0);\n"
     "  float3 n = N(p, c), s = 0; float jit = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));\n"
-    "  float3 nb = n, vd = -normalize(c); float gl = 0;\n"
-    "  if (dir.z == 5) return float4(t2.Load(int3(p, 0)).rg, 0, 1);\n"
-    "  if (dir.z == 6) { uint a = ln.w > 0.5 ? rq.Load(int3(pos.xy, 0)).w : 0; return float4(a == 3, a == 1, a == 2 || a == 4, 1); }\n"
+    "  float3 vd = -normalize(c); float gl = 0; float4 sn = t9.Load(int3(pos.xy, 0));\n"
+    "  float3 n2 = sn.a > 0.5 ? normalize(sn.xyz * 2 - 1) : n, nb = n2;\n"                 /* smooth shading (fx_smooth): the normal of the mesh, not of the triangle */
+    "  if (dir.z == 10) R5(float4(nb * 0.5 + 0.5, 1), 0);\n"
+    "  if (dir.z == 5) R5(float4(t2.Load(int3(p, 0)).rg, 0, 1), 0);\n"
+    /* PBR (dir.y < 0, strength -dir.y): smoothness and metal of the material buffer, the base colour of the scene */
+    "  float4 m1 = t2.Load(int3(p, 0)); bool pb = dir.y < 0 && m1.g > 0.5, ch = m1.g > 0.5 && m1.g < 0.7 && sn.a > 0.9; float ro = pb ? clamp(1 - m1.b, 0.3, 1) : 1, mt = pb ? saturate((m1.g - 0.8) / 0.2) : 0;\n"
+    "  float a2 = ro * ro * ro * ro, kv = (ro + 1) * (ro + 1) / 8; float3 f0 = pb ? lerp(0.04, tx.Load(int3(p, 0)).rgb, mt) : 0, sp = 0;\n"
+    "  if (dir.z == 8) R5(float4(mt, pb ? m1.b : 0, m1.g > 0.5 ? 0.25 : 0, 1), 0);\n"
+    "  if (dir.z == 6) { uint a = ln.w > 0.5 ? (rq.Load(int3(pos.xy, 0)).w & 255) : 0; R5(float4(a == 3, a == 1, a == 2 || a == 4, 1), 0); }\n"
     "  if (dir.z == 7) { uint3 q = ln.w > 0.5 ? rq.Load(int3(pos.xy, 0)).xyz : 0; float m = 1; [loop] for (int j = 0; j < (int)ln.y; j++)\n"
-    "    if (length(lp[j].xyz - c) < lp[j].w) m = min(m, ((j < 8 ? q.x : q.y) >> ((uint)(j & 7) * 4) & 15) / 15.0); return float4(m, m, q.z / 255.0, 1); }\n"
+    "    if (length(lp[j].xyz - c) < lp[j].w) m = min(m, ((j < 8 ? q.x : q.y) >> ((uint)(j & 7) * 4) & 15) / 15.0); R5(float4(m, m, q.z / 255.0, 1), 0); }\n"
     "  if (dir.x != 0 || dir.y != 0) {\n"
     "    int2 e = int2(sz.zw) - 1; float2 m0 = t2.Load(int3(p, 0)).rg;\n"
     "    float3 px = P(p + int2(2, 0)) - c, py = P(p + int2(0, 2)) - c;\n"
     "    if (m0.g > 0.5 && abs(px.z) + abs(py.z) < 0.05 * c.z) {\n"
     "      float h0 = H(p, e), hx = H(min(p + int2(2, 0), e), e) - h0, hy = H(min(p + int2(0, 2), e), e) - h0;\n"
     "      float3 r1 = cross(py, n), r2 = cross(n, px); float det = dot(px, r1);\n"
-    "      nb = normalize(abs(det) * n - dir.x * sign(det) * (hx * r1 + hy * r2));\n"
-    "      gl = m0.r * m0.r * dir.y;\n"
+    "      nb = normalize(abs(det) * n2 - dir.x * sign(det) * (hx * r1 + hy * r2));\n"
+    "      gl = m0.r * m0.r * max(dir.y, 0);\n"
     "    }\n"
     "  }\n"
     "  uint2 vis = ln.w > 0.5 ? rq.Load(int3(pos.xy, 0)).xy : 0;\n"
@@ -619,9 +683,92 @@ static const char *fx_ps_src =
     "      }\n"
     "    }\n"
     "    s += lc[i].rgb * (a * a * nl * sh);\n"
+    /* characters: the light wraps further and catches their edges */
+    "    if (ch) { float fr = 1 - saturate(dot(nb, vd)); s += lc[i].rgb * (a * a * sh) * (0.6 * saturate(dot(nb, ld)) + 0.9 * fr * fr * fr * saturate(dot(nb, ld) * 0.5 + 0.5)); }\n"
+    "    if (pb) { float3 h = normalize(ld + vd); float nh = saturate(dot(nb, h)), nv = saturate(dot(nb, vd)) + 1e-3, l0 = saturate(dot(nb, ld)), fv = 1 - saturate(dot(vd, h));\n"
+    "      float dd = nh * nh * (a2 - 1) + 1, f5 = fv * fv; f5 = f5 * f5 * fv;\n"
+    "      float g = a2 / (3.14159 * dd * dd) * 0.25 / ((l0 * (1 - kv) + kv) * (nv * (1 - kv) + kv));\n"
+    "      sp += lc[i].rgb * (a * a * sh * l0 * g) * (f0 + (1 - f0) * f5); }\n"
     "  }\n"
-    "  return float4(s, 1);\n"
+    /* and their shape: darker where they face away from a light at the upper left in front, a little lighter toward it (a = factor - 1) */
+    "  float fm = ch ? dir.w * (0.55 * saturate(dot(n2, normalize(float3(-0.45, -0.7, -0.55))) * 0.5 + 0.5) - 0.38) : 0;\n"
+    /* and a cool light from behind at the upper right on their edges (the moon; ra.w = GT_RIM, below 0: in the right half of the picture only, to compare) */
+    "  if (ch && ra.w != 0 && (ra.w > 0 || pos.x * par.w * 2 > sz.z)) { float fr = 1 - saturate(dot(n2, vd));\n"
+    "    s += float3(0.30, 0.42, 0.75) * (abs(ra.w) * fr * fr * saturate(dot(n2, normalize(float3(0.55, -0.6, 0.35))) * 0.6 + 0.4)); }\n"
+    "  if (dir.z == 12) R5(float4(ch, m1.g > 0.5 && !ch, 0, 1), 0);\n"
+    /* bounced light from the ray tracer (rt_light.comp) through its history (pass 10), par.z = its strength (below 0: in the right half of the picture only, to compare); GT_FXVIEW=19 shows it alone */
+    "  if (par.z != 0 && (par.z > 0 || pos.x * par.w * 2 > sz.z)) { float3 gi = t3.Load(int3(pos.xy, 0)).rgb * abs(par.z);\n"       /* t3: pass 10 */
+    "    if (dir.z == 19 || dir.z == 20) R5(float4(gi, 1), 0); s += gi; }\n"
+    "  R5(float4(s * (1 - 0.6 * mt), 1), float4(sp * (-dir.y * 2.5), fm));\n"
     /* [loop]: vkd3d on Linux unrolls every loop without it, three inside each other never end */
+    /* reflections on water (fx_water): t2 = its surface (normal * strength, view depth), dir = time, ripples, reach, amount.
+     * Pass 9 (fx_water_surface) is its first half: the mirrored view ray of each water pixel, for the ray tracer; pass 8 then
+     * finds in rq what that ray hit (par.y = 1: rays were traced, par.x = how much an unseen surface darkens the water) */
+    /* The bounced light over time (fx_gi_history). The rays give a few samples at one pixel of every 2 x 2, another one each
+     * frame (dir.yz), with other directions: one frame alone is grainy. Each pixel finds where its point was in the last frame
+     * (ra, rb, rc: this view -> that view) and, if the picture kept there is of the same depth, takes dir.x of the new
+     * sample and the rest of the old. Out: rgb, a = view depth. dir.x below 0: show kept (green) / new (red) instead
+     * (GT_FXVIEW=20). dir.w: where the history counts (1 = right half, 2 = every second band of 64 pixels).
+     * Without rays (ln.w 0, GT_RTGITEST on Linux): the normal as a stand-in for the samples. */
+    "#elif PASS == 10\n"
+    "  int2 p = int2(pos.xy * par.w); float3 c = P(p); if (c.z > 1e8) return float4(0, 0, 0, 1e9);\n"
+    "  float3 gi; if (ln.w > 0.5) { uint gz = rq.Load(int3((int2(pos.xy) & ~1) + int2(dir.yz), 0)).z >> 8; gi = float3(gz & 255, gz >> 8 & 255, gz >> 16 & 255) / 255.0; gi *= gi * 4; }\n"
+    "  else gi = (N(p, c) * 0.5 + 0.5) * 0.3;\n"
+    "  float a = abs(dir.x); bool on = dir.w < 0.5 || (dir.w < 1.5 ? pos.x * par.w * 2 > sz.z : (int(pos.x) >> 6 & 1) == 1), kept = false;\n"
+    "  if (a < 1 && on) { float3 q = float3(dot(ra.xyz, c) + ra.w, dot(rb.xyz, c) + rb.w, dot(rc.xyz, c) + rc.w);\n"
+    "    if (q.z > 0.5) { float2 g = float2(q.x / q.z * cam.x + cam.z, q.y / q.z * cam.y + cam.w), u = float2(((g.x / (sz.x * 0.5) - 1) / zp.z + 1) * 0.5, g.y / sz.y);\n"
+    "      if (u.x >= 0 && u.y >= 0 && u.x <= 1 && u.y <= 1) { float4 h = tx.SampleLevel(sm, u, 0); if (abs(h.a - q.z) < 0.03 * q.z + 0.2) { gi = lerp(h.rgb, gi, a); kept = true; } } } }\n"
+    "  if (dir.x < 0) return float4(kept ? float3(0, 0.4, 0) : float3(0.4, 0, 0), c.z);\n"
+    "  return float4(gi, c.z);\n"
+    "#elif PASS == 8 || PASS == 9\n"
+    "  float4 ws = t2.Load(int3(pos.xy, 0)); float st = length(ws.xyz); if (st < 0.01) return float4(0, 0, 0, 0);\n"
+    "#if PASS == 8\n"
+    "  if (dir.w < 0 && dir.w > -1.5) return float4(ws.xyz / st * 0.5 + 0.5, 1);\n"                /* GT_FXVIEW=16: the water surface alone */
+    "#endif\n"
+    "  float3 n0 = ws.xyz / st, n = n0; float2 u0 = pos.xy * par.w / sz.zw; float sx0 = ((u0.x * 2 - 1) * zp.z + 1) * sz.x * 0.5;\n"
+    "  float3 q = float3((sx0 - cam.z) / cam.x, (u0.y * sz.y - cam.w) / cam.y, 1) * ws.a, v = normalize(q);\n"
+    "  float3 w = float3(dot(wx.xyz, q) + wx.w, dot(wy.xyz, q) + wy.w, dot(wz.xyz, q) + wz.w), ax = normalize(wx.xyz), az = normalize(wz.xyz);\n"
+    /* ripples: the slope of two layers of noise that drift over the world's ground plane */
+    "  float3 k1 = float3(w.x * 0.55 + dir.x * 0.5, dir.x * 0.35, w.z * 0.55), k2 = float3(w.x * 1.7 - dir.x * 0.8, dir.x * 0.6 + 7, w.z * 1.7 + dir.x * 0.4);\n"
+    "  float h0 = Ns(k1) + 0.4 * Ns(k2), hx = Ns(k1 + float3(0.15, 0, 0)) + 0.4 * Ns(k2 + float3(0.45, 0, 0)), hz = Ns(k1 + float3(0, 0, 0.15)) + 0.4 * Ns(k2 + float3(0, 0, 0.45));\n"
+    "  n = normalize(n - (ax * (hx - h0) + az * (hz - h0)) * (dir.y * 6.7));\n"
+    /* the lights' glints on the ripples */
+    "  float3 gl = 0; [loop] for (int li = 0; li < (int)ln.x; li++) { float3 e = lp[li].xyz - q; float g = saturate(1 - dot(e, e) / (lp[li].w * lp[li].w)); if (g < 0.02) continue;\n"
+    "    float3 hv = normalize(normalize(e) - v); gl += lc[li].rgb * (g * g * pow(saturate(dot(n, hv)), 56)); }\n"
+    "  gl *= 0.5 * st * abs(dir.w);\n"
+    "  float nv = saturate(-dot(v, n)); float3 r = reflect(v, n); if (dot(r, n0) < 0.02) r = normalize(r + n0 * (0.02 - dot(r, n0)));\n"
+    "#if PASS == 9\n"
+    "  return float4(r, ws.a);\n"
+    "#else\n"
+    "  float jit = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715)))), t0 = 0, t1 = 0, hit = 0; float2 hu = 0;\n"
+    "  [loop] for (int i = 0; i < 28; i++) { float a = (i + jit) / 28; t1 = 0.4 + dir.z * a * (0.25 + 0.75 * a); float3 o = q + r * t1; if (o.z < 0.5) break;\n"
+    "    float2 g = float2(o.x / o.z * cam.x + cam.z, o.y / o.z * cam.y + cam.w), u = float2(((g.x / (sz.x * 0.5) - 1) / zp.z + 1) * 0.5, g.y / sz.y);\n"
+    "    if (u.x < 0 || u.y < 0 || u.x > 1 || u.y > 1) break; float dd = o.z - Wd(int2(u * sz.zw));\n"
+    "    if (dd > 0) { if (dd < (t1 - t0) * 1.5 + 0.02 * o.z + 0.6) { hit = 1; hu = u; } break; } t0 = t1; }\n"
+    "  float fr = lerp(0.55, 1, pow(1 - nv, 3));\n"            /* seen from above, real water mirrors 2 to 4 percent: far more here, to be seen at all */
+    "  float s0 = saturate(st * fr * dir.w);\n"
+    "  bool ry = par.y > 0.5 && (par.y < 1.5 || pos.x * par.w * 2 > sz.z); float dk = ry ? par.x : 0;\n"       /* par.y = 2 (GT_REFLECTRT=2): traced rays in the right half only, to compare */
+    "  if (hit < 0.5) {\n"                                    /* the depth picture has no answer: what did the traced ray hit? */
+    "    uint rr = ry ? rq.Load(int3(pos.xy, 0)).w >> 8 : 0; float3 hc = ry ? t3.Load(int3(pos.xy, 0)).rgb : 0;\n"
+    /* GT_FXVIEW=17, who answered: grey the depth picture, blue a traced ray that hit nothing, green one whose hit the picture shows, red one whose hit it does not, black nobody */
+    "    if (dir.w < -2.5) return float4(hc, 1);\n"                 /* GT_FXVIEW=18: the colour every traced ray brought back */
+    "    if (dir.w < -1.5 && rr < 2) return float4(0, 0, rr, 1);\n"
+    "    if (rr < 2) return float4(gl, 0);\n"      /* nothing: open sky, the water as it is */
+    "    float tr = (rr - 2) / 65533.0 * dir.z, fd = saturate(2 - 2 * tr / dir.z), ef = 0; float3 o = q + r * tr; float2 u = 0;\n"
+    "    if (o.z > 0.5) { float2 g = float2(o.x / o.z * cam.x + cam.z, o.y / o.z * cam.y + cam.w); u = float2(((g.x / (sz.x * 0.5) - 1) / zp.z + 1) * 0.5, g.y / sz.y);\n"
+    "      if (u.x > 0 && u.y > 0 && u.x < 1 && u.y < 1 && abs(o.z - Wd(int2(u * sz.zw))) < 0.02 * o.z + 0.6) { float2 ed = min(u, 1 - u); ef = saturate(min(ed.x, ed.y) * 12); } }\n"
+    "    if (dir.w < -1.5) return float4(ef <= 0, ef > 0, 0, 1);\n"
+    /* in the picture and not hidden: its colour. Else something is there that the picture does not show: the colour of the triangle the ray hit */
+    "    float sh = s0 * fd * ef, sx = s0 * fd * dk * (1 - ef); return float4(tx.SampleLevel(sm, u, 0).rgb * sh + hc * sx + gl, sh + sx); }\n"
+    "  [loop] for (int j = 0; j < 4; j++) { float tm = (t0 + t1) * 0.5; float3 o = q + r * tm;\n"       /* closer to where the ray goes in */
+    "    float2 g = float2(o.x / o.z * cam.x + cam.z, o.y / o.z * cam.y + cam.w), u = float2(((g.x / (sz.x * 0.5) - 1) / zp.z + 1) * 0.5, g.y / sz.y);\n"
+    "    if (o.z - Wd(int2(u * sz.zw)) > 0) { t1 = tm; hu = u; } else t0 = tm; }\n"
+    "  if (dir.w < -2.5) return float4(ry ? t3.Load(int3(pos.xy, 0)).rgb : 0, 1);\n"
+    "  if (dir.w < -1.5) return float4(0.5, 0.5, 0.5, 1);\n"
+    "  float2 ed = min(hu, 1 - hu); float ef = saturate(min(ed.x, ed.y) * 12), fd = saturate(2 - 2 * t1 / dir.z), fade = ef * fd;\n"
+    /* toward the picture's edge the colour fades out; with traced rays it fades into the colour of what the ray hit */
+    "  float4 he = ry ? t3.Load(int3(pos.xy, 0)) : 0; float sh = s0 * fade, sx = s0 * fd * dk * (1 - ef) * he.a; return float4(tx.SampleLevel(sm, hu, 0).rgb * sh + he.rgb * sx + gl, sh + sx);\n"
+    "#endif\n"
     "#elif PASS == 7\n"                                  /* haze, ground mist, beams: what the air between here and the surface adds (rgb) and lets through (a) */
     "  int2 p = int2(pos.xy * par.w); float3 c = P(p); float jit = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));\n"
     "  float far = min(length(c), ft.y), tr = 1; float3 rd = normalize(c), amb = t2.SampleLevel(sm, uv, 0).rgb, s = 0;\n"
@@ -642,26 +789,31 @@ static const char *fx_ps_src =
     "  float o = 1 - tr, o2 = 0.6 * (1 - exp(-o / 0.6)); return float4(s * (o > 1e-4 ? o2 / o : 1), 1 - o2);\n"     /* never more than about half covered: the fight must stay readable */
     "#else\n"                                            /* scene * occlusion * (1 + lights) + bloom */
     "  int2 p = int2(pos.xy); float3 c = tx.Load(int3(p, 0)).rgb;\n"
+    "  { float4 rf = t10.SampleLevel(sm, uv, 0); if (dir.z == 14 || dir.z >= 16 && dir.z <= 18) return float4(rf.rgb, 1); if (dir.z == 15) return float4(rf.aaa, 1); c = c * (1 - rf.a) + rf.rgb; }\n"   /* reflections on water (nothing bound = 0 = no change) */
     "  float ao = lerp(1, t2.SampleLevel(sm, uv, 0).r * (ln.w > 0.5 ? 1.5 : 1), par.x);\n"   /* ray traced: 1.5 = full scale (sunlit parts go above 1) */
     "  float3 b = t3.SampleLevel(sm, uv, 0).rgb;\n"
     "  float bm = max(b.r, max(b.g, b.b)); if (bm > 1e-4) b *= 0.4 * (1 - exp(-bm / 0.4)) / bm;\n"   /* a halo, never a white-out (boss lightning) */
     "  float3 lt = t4.SampleLevel(sm, uv, 0).rgb * dir.x; float lm = max(lt.r, max(lt.g, lt.b)); if (lm > 1.5) lt *= (1.5 + (lm - 1.5) / (1 + (lm - 1.5) * 0.6)) / lm;\n"
+    "  if (dir.z == 9) return float4(t8.SampleLevel(sm, uv, 0).rgb * dir.x, 1);\n"
+    "  if (dir.z == 13) return float4((1 + t8.SampleLevel(sm, uv, 0).a).xxx * 0.7, 1);\n"   /* PBR highlights alone */
     "  if (dir.z >= 4) return float4(lt, 1);\n"
-    "  if (dir.z == 1) return float4(ao, ao, ao, 1);\n"            /* GT_FXVIEW: 1 occlusion, 2 normals, 3 depth bands, 4 light, 5 material,
+    "  if (dir.z == 1) return float4(ao, ao, ao, 1);\n"            /* GT_FXVIEW: 1 occlusion, 2 normals, 3 depth bands, 4 light, 5 material, 8 metal (red) smoothness (green), 9 highlights (PBR), 10 the normals the lights use (smooth shading), 11 light before its blur, 12 characters (red) and the level (green), 13 the shading of characters,
                                                                  * 6 ray alignment (green = same surface, red = missing from the ray scene), 7 ray shadows + occlusion */
     "  if (dir.z == 2) { float3 q = P(p); return q.z > 1e8 ? float4(0, 0, 0, 1) : float4(N(p, q) * 0.5 + 0.5, 1); }\n"
     "  if (dir.z == 3) { float w = Wd(p); return w > 1e8 ? float4(0, 0, 0, 1) : float4(frac(w / zp.w), frac(w / (zp.w * 10)), frac(w / (zp.w * 100)), 1); }\n"
     /* the light a pixel gets is soft-capped by its headroom: luminance goes toward 0.92, never past it, so bright
      * ice and snow (albedo ~0.85, lit x4) keep their texture instead of turning white (yeti realm: 22% of the
      * frame above 240 with the plain sum, 0.6% without effects) */
-    "  float3 bs = c * ao, ad = bs * lt + lt * 0.03; float lb = dot(bs, float3(0.299, 0.587, 0.114)), la = dot(ad, float3(0.299, 0.587, 0.114));\n"
+    "  float4 h4 = t8.SampleLevel(sm, uv, 0);\n"
+    "  float3 bs = c * (ao * (1 + h4.a)), ad = bs * lt + lt * 0.03; float lb = dot(bs, float3(0.299, 0.587, 0.114)), la = dot(ad, float3(0.299, 0.587, 0.114));\n"
     "  float hr = max(0.92 - lb, 0); if (la > 1e-4) ad *= hr > 1e-4 ? hr * (1 - exp(-la / hr)) / la : 0;\n"
     "  float4 fg = float4(0, 0, 0, 1);\n"
     "  if (dir.w > 0) { float w0 = Wd(p), ws = 0; uint2 fz; t6.GetDimensions(fz.x, fz.y); float2 q = uv * fz - 0.5, f = frac(q); int2 b0 = int2(floor(q)); fg = 0;\n"
     "    for (int k = 0; k < 4; k++) { int2 o = int2(k & 1, k >> 1), t = clamp(b0 + o, 0, int2(fz) - 1); float2 l = lerp(1 - f, f, o);\n"   /* enlarged along the depth edges */
     "      float g = (l.x * l.y + 0.001) / (0.02 + abs(Wd(int2((t + 0.5) * dir.w)) - w0) / w0); fg += t6.Load(int3(t, 0)) * g; ws += g; }\n"
     "    fg /= ws; if (dir.z == -1) return float4(fg.rgb, 1); }\n"
-    "  return float4((bs + ad) * fg.a + fg.rgb + b * par.y, 1);\n"
+    "  float3 hs = h4.rgb * dir.x; float hm = max(hs.r, max(hs.g, hs.b)); if (hm > 1e-4) hs *= 0.7 * (1 - exp(-hm / 0.7)) / hm;\n"
+    "  return float4((bs + ad) * fg.a + fg.rgb + b * par.y + hs * (ao * fg.a), 1);\n"
     "#endif\n"
     "}\n";
 
@@ -675,7 +827,7 @@ static struct {
     float cam[4], zA, zB;
     Surface *scene; ZSurface *zs;
     char order[160]; int order_n, last_kind, run;
-    ID3D11PixelShader *ps[8];
+    ID3D11PixelShader *ps[11];
     int lit, fog;                      /* lit: GT_FX is on (occlusion, lights, bloom). fog: GT_FOG=1 light, 2 strong; works without lit too */
     float haze, mist, beams, base, fog_t;  /* percent / 100 (GT_FOGHAZE, GT_FOGMIST, GT_FOGBEAMS); height of the players' floor; drift */
     int late_fog;                      /* this frame's fog is bound for the draws that follow */
@@ -688,11 +840,24 @@ static struct {
     /* ray tracing (rt_vk.c): GT_FX=2. GT_RTLIGHTS (1..16), GT_RTRAYS per
      * light, GT_RTAO rays per pixel, GT_RTAORAD world units */
     int rt, rt_lights, rt_rays, rt_ao; float rt_rad;
+    float gi, gi_reach; int gi_rays;   /* bounced light (path tracing, slice 2): strength, how far its rays look, rays per pixel */
+    /* slice 4: surfaces a ray visits (GT_RTGIBOUNCES, 2), the history of the bounced light (fx_gi_history): share of the new
+     * frame (GT_RTGIACC percent, 12; 100 = no history), gia = the two pictures (rgb, a = view depth), gi_rp = this frame's
+     * view -> the last frame's (3 rows), gi_T / gi_eye = the last frame's camera */
+    int gi_bounces, gi_bsplit, gi_asplit, gi_cur, gi_test, gi_have; float gi_acc, gi_rp[12], gi_T[3][3], gi_eye[3]; uint32_t gi_frame; FxTex gia[2];
+    float gi_emit, gi_lamps; int gi_split;   /* slice 3: light from lava and the like, the lamps on what a bounce ray hits, 1 = both in the right half only, 2 = in bands */
     float sun, sun_reach;   /* GT_RTSUN percent (darkness of the level light's shadows), GT_RTSUNREACH world units */
     float M[16], vpo[2];    /* composite matrix and viewport offset of the camera draw */
     ID3D11SamplerState *smp;
     int w, h;
     FxTex ao0, ao1, col, b0, b1, lt, lt1;
+    /* materials (GT_PBR=1): the draws also write roughness and metal (gen_ps), the light pass gives the highlights of
+     * every light from them (GGX) into sp, the composite adds them. pbn: this frame's light pass did. mat_fmt: format of mat */
+    int pbr, pbn, mat_fmt; FxTex sp, sp1; ID3D11RenderTargetView *rt2; ID3D11ShaderResourceView *t8, *t9;
+    float form;                        /* GT_SMOOTHFORM percent: how strong the shading of characters is */
+    int spn;                           /* this frame's light pass wrote sp (highlights in rgb, a = the shading of characters - 1) */
+    int smooth;                        /* GT_SMOOTH: smooth shading and shaping light on characters (fx_smooth) */
+    ID3D11ShaderResourceView *t10;     /* reflections on water (fx_water), for the last pass */
     /* material buffer: every opaque draw writes the brightness of its texture here (second render target); the
      * light pass reads it as a height field (bump) and as gloss. GT_FXBUMP = percent (0 = off, negative = inverted) */
     ID3D11Texture2D *mat_ms, *mat; ID3D11RenderTargetView *mat_rtv; ID3D11ShaderResourceView *mat_srv;
@@ -701,19 +866,20 @@ static struct {
 } g_fx;
 
 static ID3D11RenderTargetView *fx_mat_rtv(Surface *s) {
-    if (!g_fx.lit || g_fx.bump == 0 || s->w != 640 || s->h != 480) return NULL;
+    if (!g_fx.lit || (g_fx.bump == 0 && !g_fx.pbr && !g_fx.smooth) || s->w != 640 || s->h != 480) return NULL;
+    int fmt = g_fx.pbr ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8G8_UNORM;   /* height, has a material (G > 0.5; with PBR or smooth shading: 0.6 a character, 0.8 to 1 the level, the part above 0.8 = metal), smoothness */
     if (g_up.want && s != &g_up.lo && (g_up.had || g_up.done)) return NULL;      /* the scene is drawn small: no full-size one */
-    if (g_fx.mat_w != s->hw || g_fx.mat_h != s->hh) {
+    if (g_fx.mat_w != s->hw || g_fx.mat_h != s->hh || g_fx.mat_fmt != fmt) {
         if (g_fx.mat_rtv) { ID3D11RenderTargetView_Release(g_fx.mat_rtv); ID3D11ShaderResourceView_Release(g_fx.mat_srv); ID3D11Texture2D_Release(g_fx.mat); }
         if (g_fx.mat_ms) { ID3D11Texture2D_Release(g_fx.mat_ms); g_fx.mat_ms = NULL; }
         D3D11_TEXTURE2D_DESC d = {0};
-        d.Width = s->hw; d.Height = s->hh; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8_UNORM; d.SampleDesc.Count = 1;
+        d.Width = s->hw; d.Height = s->hh; d.MipLevels = 1; d.ArraySize = 1; d.Format = (DXGI_FORMAT)fmt; d.SampleDesc.Count = 1;
         d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_fx.mat);
         if (g_msaa > 1) { d.SampleDesc.Count = g_msaa; d.BindFlags = D3D11_BIND_RENDER_TARGET; ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_fx.mat_ms); }
         ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)(g_fx.mat_ms ? g_fx.mat_ms : g_fx.mat), NULL, &g_fx.mat_rtv);
         ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)g_fx.mat, NULL, &g_fx.mat_srv);
-        g_fx.mat_w = s->hw; g_fx.mat_h = s->hh;
+        g_fx.mat_w = s->hw; g_fx.mat_h = s->hh; g_fx.mat_fmt = fmt;
     }
     return g_fx.mat_rtv;
 }
@@ -730,7 +896,7 @@ static void fx_tex(FxTex *t, int w, int h, DXGI_FORMAT f) {
 
 static int fx_init(void) {
     if (g_fx.ready || g_fx.failed) return g_fx.ready;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 11; i++) {
         size_t n = strlen(fx_ps_src) + 256;
         char *src = (char *)malloc(n);
         char ms[24] = "";
@@ -745,7 +911,7 @@ static int fx_init(void) {
         }
         ID3D10Blob_Release(b);
     }
-    g_fx.cb = make_buffer(80, D3D11_BIND_CONSTANT_BUFFER);
+    g_fx.cb = make_buffer(128, D3D11_BIND_CONSTANT_BUFFER);      /* 80 bytes of the pass + gi_rp */
     g_fx.lcb = make_buffer(1040, D3D11_BIND_CONSTANT_BUFFER);
     g_fx.fcb = make_buffer(128, D3D11_BIND_CONSTANT_BUFFER);
     D3D11_SAMPLER_DESC sd = {0};
@@ -762,20 +928,221 @@ static void fx_pass(int pass, FxTex *dst, ID3D11RenderTargetView *rtv, int w, in
     ID3D11ShaderResourceView *none[7] = {0}, *srvs[7] = {t0, t1, t2, t3, g_fx.t4, g_fx.t5, g_fx.t6};
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        memcpy(m.pData, c, 80);
+        memcpy(m.pData, c, 80); memcpy((char *)m.pData + 80, g_fx.gi_rp, 48);
         ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_fx.cb, 0);
     }
     if (dst) rtv = dst->rtv;
     D3D11_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
-    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
+    ID3D11RenderTargetView *rts[2] = {rtv, g_fx.rt2};
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, g_fx.rt2 ? 2 : 1, rts, NULL);
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
     ID3D11DeviceContext_PSSetShader(ctx, g_fx.ps[pass], NULL, 0);
     ID3D11Buffer *cbs[3] = {g_fx.cb, g_fx.lcb, g_fx.fcb};
     ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 3, cbs);
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 7, srvs);
     ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &g_fx.smp);
+    if (g_fx.t8) ID3D11DeviceContext_PSSetShaderResources(ctx, 8, 1, &g_fx.t8);
+    if (g_fx.t9) ID3D11DeviceContext_PSSetShaderResources(ctx, 9, 1, &g_fx.t9);
+    if (pass == 4) ID3D11DeviceContext_PSSetShaderResources(ctx, 10, 1, &g_fx.t10);
     ID3D11DeviceContext_Draw(ctx, 3, 0);
+    if (pass == 4 && g_fx.t10) ID3D11DeviceContext_PSSetShaderResources(ctx, 10, 1, none);
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 7, none);
+    if (g_fx.t8) ID3D11DeviceContext_PSSetShaderResources(ctx, 8, 1, none);
+    if (g_fx.t9) ID3D11DeviceContext_PSSetShaderResources(ctx, 9, 1, none);
+}
+
+/* Smooth shading (GT_SMOOTH=1). The game sends no normals, so the lights use the normal of each triangle (N() from the
+ * depth picture) and every low-poly hero and monster shows its facets. The whole 3D scene comes in view space with one
+ * matrix, as strips of a few triangles: fx_sm_draw keeps the opaque triangles of the frame, fx_smooth joins vertices at
+ * the same place, gives every corner the mean normal of the triangles around it that are less than the crease angle
+ * away from its own (GT_SMOOTHANGLE degrees, default 62: a barrel gets round, a wall corner stays a corner), and draws
+ * them again at the size of the light pass into sm.n: normal * 0.5 + 0.5, alpha 1. Only where the depth is the visible
+ * surface's. The light pass (5) takes that normal where alpha is 1. GT_SMOOTHLOG=1 logs the counts. */
+static struct {
+    int on, log, failed; float cosc, tri2;   /* tri2: (GT_SMOOTHTRI, longest edge of a character's triangle in world units) squared */
+    float (*q)[4]; int nq, capq; uint32_t *tri; int nt, capt; int have, skipped; float M[16], vp[4], zs[4];
+    ID3D11Buffer *vb, *cb; int vbcap; ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11InputLayout *il;
+    ID3D11DepthStencilState *ds; ID3D11RasterizerState *rs; ID3D11Texture2D *ztex; ID3D11DepthStencilView *dsv; int zw, zh;
+    FxTex n;
+    uint32_t *grp, *tab, *start, *list; float (*P)[3], (*fn)[3]; int capw, capf, ntab;
+} g_sm;
+
+static void fx_sm_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const VSConst *vc) {
+    if (!g_sm.on || !g_fx.lit || g_fx.applied || topo != KTOPO_TRIS || !idx || ni < 3) return;
+    if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || !cur_zs) return;
+    if (!(KREG(K_DEPTH_TEST_EN) & 1) || !(KREG(K_DEPTH_MASK) & 1) || !(KREG(K_COLOR_MASK) & 0x010101)) return;
+    if ((KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1) return;
+    const float *M = vc->M;
+    if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] < 1e-12f) return;
+    if (!g_sm.have) { memcpy(g_sm.M, M, sizeof g_sm.M); memcpy(g_sm.vp, vc->vp, 16); memcpy(g_sm.zs, vc->zs, 16); g_sm.have = 1; }
+    else if (memcmp(g_sm.M, M, sizeof g_sm.M)) { g_sm.skipped++; return; }      /* another camera: keeps its facets */
+    if (g_sm.nq + (int)nv > g_sm.capq) { g_sm.capq = (g_sm.nq + (int)nv) * 2 + 4096; g_sm.q = realloc(g_sm.q, (size_t)g_sm.capq * sizeof *g_sm.q); }
+    if (g_sm.nt + (int)(ni / 3) > g_sm.capt) { g_sm.capt = (g_sm.nt + (int)(ni / 3)) * 2 + 4096; g_sm.tri = realloc(g_sm.tri, (size_t)g_sm.capt * 12); }
+    for (uint32_t i = 0; i < nv; i++) memcpy(g_sm.q[g_sm.nq + i], v[i].a[0], 16);
+    for (uint32_t i = 0; i + 2 < ni; i += 3) {
+        if (idx[i] >= nv || idx[i + 1] >= nv || idx[i + 2] >= nv) continue;
+        uint32_t *t = &g_sm.tri[g_sm.nt++ * 3];
+        t[0] = g_sm.nq + idx[i]; t[1] = g_sm.nq + idx[i + 1]; t[2] = g_sm.nq + idx[i + 2];
+    }
+    g_sm.nq += (int)nv;
+}
+
+static const char *sm_vs_src =
+    "cbuffer V : register(b0) { float4 M[4]; float4 vp; float4 zs; };\n"
+    "struct VO { float4 pos:SV_Position; float4 n:NORMAL; float w:DEPTH; };\n"
+    "VO main(float4 p:POSITION, float4 n:NORMAL) {\n"                 /* the position as vs_src makes it */
+    "  float4 c = float4(dot(M[0], p), dot(M[1], p), dot(M[2], p), dot(M[3], p));\n"
+    "  float sx = c.x + vp.x * c.w, sy = c.y + vp.y * c.w; VO o;\n"
+    "  o.pos = float4((sx * vp.z - c.w) * zs.y, c.w - sy * vp.w, c.z * zs.x, c.w); o.n = n; o.w = c.w; return o; }\n";
+static const char *sm_ps_src =
+    "#ifdef MS\n"
+    "Texture2DMS<float, MS> dz : register(t1);\n"
+    "float D(int2 p) { return dz.Load(p, 0); }\n"
+    "#else\n"
+    "Texture2D<float> dz : register(t1);\n"
+    "float D(int2 p) { return dz.Load(int3(p, 0)); }\n"
+    "#endif\n"
+    "cbuffer F : register(b0) { float4 cam; float4 zp; float4 sz; float4 par; float4 dir; };\n"
+    "float4 main(float4 pos:SV_Position, float4 n:NORMAL, float w:DEPTH) : SV_Target {\n"
+    "  float d = D(clamp(int2(pos.xy * par.w), int2(0, 0), int2(sz.zw) - 1)); if (d >= 0.99999) discard;\n"
+    "  float wd = zp.y / (d - zp.x); if (abs(wd - w) > 0.02 * w + 0.15) discard;\n"      /* not the surface the light pass sees here */
+    "  return float4(normalize(n.xyz) * 0.5 + 0.5, n.w); }\n";
+
+static int fx_sm_init(void) {
+    if (g_sm.vs || g_sm.failed) return !g_sm.failed;
+    char ms[24] = "", src[2048];
+    if (g_msaa > 1) snprintf(ms, sizeof ms, "#define MS %d\n", g_msaa);
+    snprintf(src, sizeof src, "%s%s", ms, sm_ps_src);
+    ID3DBlob *vb = compile(sm_vs_src, "vs_4_0"), *pb = compile(src, "ps_4_0");
+    D3D11_INPUT_ELEMENT_DESC el[2] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "NORMAL", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0 } };
+    if (!vb || !pb || FAILED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(vb), ID3D10Blob_GetBufferSize(vb), NULL, &g_sm.vs)) ||
+        FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(pb), ID3D10Blob_GetBufferSize(pb), NULL, &g_sm.ps)) ||
+        FAILED(ID3D11Device_CreateInputLayout(dev, el, 2, ID3D10Blob_GetBufferPointer(vb), ID3D10Blob_GetBufferSize(vb), &g_sm.il))) {
+        LOG("[fx] smooth shading: shader failed, off\n"); g_sm.failed = 1; return 0;
+    }
+    ID3D10Blob_Release(vb); ID3D10Blob_Release(pb);
+    g_sm.cb = make_buffer(96, D3D11_BIND_CONSTANT_BUFFER);
+    D3D11_DEPTH_STENCIL_DESC dd = {0}; dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_LESS;
+    ID3D11Device_CreateDepthStencilState(dev, &dd, &g_sm.ds);
+    D3D11_RASTERIZER_DESC rd = {0}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
+    ID3D11Device_CreateRasterizerState(dev, &rd, &g_sm.rs);
+    return 1;
+}
+
+/* Returns the normals' view, or NULL (nothing to smooth). c: the constants of the effect passes. */
+static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
+    int nq = g_sm.nq, nt = g_sm.nt;
+    if (!g_sm.on || !nt || !g_fx.have_cam || !fx_sm_init()) return NULL;
+    if (nq > g_sm.capw) {
+        g_sm.capw = nq * 2;
+        g_sm.grp = realloc(g_sm.grp, (size_t)g_sm.capw * 4); g_sm.P = realloc(g_sm.P, (size_t)g_sm.capw * 12);
+        g_sm.start = realloc(g_sm.start, ((size_t)g_sm.capw + 1) * 4);
+        g_sm.ntab = 1; while (g_sm.ntab < g_sm.capw * 2) g_sm.ntab <<= 1;
+        g_sm.tab = realloc(g_sm.tab, (size_t)g_sm.ntab * 4);
+    }
+    if (nt > g_sm.capf) { g_sm.capf = nt * 2; g_sm.fn = realloc(g_sm.fn, (size_t)g_sm.capf * 12); g_sm.list = realloc(g_sm.list, (size_t)g_sm.capf * 12); }
+    /* view space as P() of the passes gives it, and the groups of vertices at one place */
+    const float *M = g_sm.M; float ox = g_fx.vpo[0] - g_fx.cam[2], oy = g_fx.vpo[1] - g_fx.cam[3];
+    memset(g_sm.tab, 0xFF, (size_t)g_sm.ntab * 4);
+    int ng = 0;
+    for (int i = 0; i < nq; i++) {
+        const float *q = g_sm.q[i];
+        float w = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15] * q[3];
+        g_sm.P[i][0] = (M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3] * q[3] + ox * w) / g_fx.cam[0];
+        g_sm.P[i][1] = (M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7] * q[3] + oy * w) / g_fx.cam[1];
+        g_sm.P[i][2] = w;
+        uint32_t b[3]; memcpy(b, q, 12);
+        uint32_t h = (b[0] * 0x9E3779B1u ^ b[1] * 0x85EBCA77u ^ b[2] * 0xC2B2AE3Du) & (uint32_t)(g_sm.ntab - 1);
+        for (;;) {
+            uint32_t k = g_sm.tab[h];
+            if (k == 0xFFFFFFFFu) { g_sm.tab[h] = (uint32_t)i; g_sm.grp[i] = (uint32_t)ng++; break; }
+            if (!memcmp(g_sm.q[k], q, 12)) { g_sm.grp[i] = g_sm.grp[k]; break; }
+            h = (h + 1) & (uint32_t)(g_sm.ntab - 1);
+        }
+    }
+    /* triangle normals toward the camera, length = area; then the triangles of every group */
+    memset(g_sm.start, 0, ((size_t)ng + 1) * 4);
+    for (int t = 0; t < nt; t++) {
+        const uint32_t *ti = &g_sm.tri[t * 3]; const float *a = g_sm.P[ti[0]], *b = g_sm.P[ti[1]], *d = g_sm.P[ti[2]];
+        float u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e[3] = { d[0] - a[0], d[1] - a[1], d[2] - a[2] };
+        float *n = g_sm.fn[t];
+        n[0] = u[1] * e[2] - u[2] * e[1]; n[1] = u[2] * e[0] - u[0] * e[2]; n[2] = u[0] * e[1] - u[1] * e[0];
+        if (n[0] * a[0] + n[1] * a[1] + n[2] * a[2] > 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
+        for (int k = 0; k < 3; k++) g_sm.start[g_sm.grp[ti[k]] + 1]++;
+    }
+    for (int g = 0; g < ng; g++) g_sm.start[g + 1] += g_sm.start[g];
+    for (int t = nt - 1; t >= 0; t--) for (int k = 0; k < 3; k++) { uint32_t g = g_sm.grp[g_sm.tri[t * 3 + k]]; g_sm.list[g_sm.start[g + 1] - 1] = (uint32_t)t; g_sm.start[g + 1]--; }
+    /* start[g + 1] is now the first entry of g; the last group ends at nt * 3 */
+    int need = nt * 3 * 32;
+    if (need > g_sm.vbcap) {
+        if (g_sm.vb) ID3D11Buffer_Release(g_sm.vb);
+        g_sm.vbcap = need * 2; g_sm.vb = make_buffer((UINT)g_sm.vbcap, D3D11_BIND_VERTEX_BUFFER);
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (!g_sm.vb || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_sm.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return NULL;
+    float *o = (float *)m.pData; int joined = 0;
+    for (int t = 0; t < nt; t++) {
+        const float *f0 = g_sm.fn[t]; float l0 = sqrtf(f0[0] * f0[0] + f0[1] * f0[1] + f0[2] * f0[2]);
+        /* a big triangle is the level, whatever its vertex colours say: alpha 2/3 = not a character */
+        const float *pa = g_sm.P[g_sm.tri[t * 3]], *pb = g_sm.P[g_sm.tri[t * 3 + 1]], *pc = g_sm.P[g_sm.tri[t * 3 + 2]];
+        float el[3] = {0, 0, 0}, big;
+        for (int k = 0; k < 3; k++) { float e0 = pa[k] - pb[k], e1 = pb[k] - pc[k], e2 = pc[k] - pa[k]; el[0] += e0 * e0; el[1] += e1 * e1; el[2] += e2 * e2; }
+        big = el[0] > el[1] ? el[0] : el[1]; if (el[2] > big) big = el[2];
+        float fa = big < g_sm.tri2 ? 1.0f : 0.667f;
+        for (int k = 0; k < 3; k++, o += 8) {
+            uint32_t vi = g_sm.tri[t * 3 + k], g = g_sm.grp[vi];
+            uint32_t a = g_sm.start[g + 1], b = g + 1 < (uint32_t)ng ? g_sm.start[g + 2] : (uint32_t)nt * 3;
+            float n[3] = { f0[0], f0[1], f0[2] };
+            if (l0 > 1e-12f && b - a <= 48) for (uint32_t j = a; j < b; j++) {
+                uint32_t t2 = g_sm.list[j]; if ((int)t2 == t) continue;
+                const float *f = g_sm.fn[t2]; float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+                if (l > 1e-12f && f[0] * f0[0] + f[1] * f0[1] + f[2] * f0[2] > g_sm.cosc * l * l0) { n[0] += f[0]; n[1] += f[1]; n[2] += f[2]; joined++; }
+            }
+            memcpy(o, g_sm.q[vi], 16); o[4] = n[0]; o[5] = n[1]; o[6] = n[2]; o[7] = fa;
+        }
+    }
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_sm.vb, 0);
+    if (g_sm.zw != g_fx.aw || g_sm.zh != g_fx.ah) {
+        if (g_sm.ztex) { ID3D11DepthStencilView_Release(g_sm.dsv); ID3D11Texture2D_Release(g_sm.ztex); }
+        g_sm.zw = g_fx.aw; g_sm.zh = g_fx.ah;
+        D3D11_TEXTURE2D_DESC d = {0};
+        d.Width = g_sm.zw; d.Height = g_sm.zh; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_D32_FLOAT; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_sm.ztex);
+        ID3D11Device_CreateDepthStencilView(dev, (ID3D11Resource *)g_sm.ztex, NULL, &g_sm.dsv);
+        fx_tex(&g_sm.n, g_sm.zw, g_sm.zh, DXGI_FORMAT_R10G10B10A2_UNORM);
+    }
+    if (g_sm.log && frame_no % 300 == 150) LOG("[fx] smooth: %d triangles, %d vertices at %d places, %d neighbours joined, %d draws of another camera left out\n", nt, nq, ng, joined, g_sm.skipped);
+    float vc[24]; memcpy(vc, g_sm.M, 64); memcpy(vc + 16, g_sm.vp, 16); memcpy(vc + 20, g_sm.zs, 16);
+    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_sm.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, vc, 96); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_sm.cb, 0); }
+    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, c, 80); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_fx.cb, 0); }
+    static const float zero[4] = {0, 0, 0, 0};
+    ID3D11DeviceContext_ClearRenderTargetView(ctx, g_sm.n.rtv, zero);
+    ID3D11DeviceContext_ClearDepthStencilView(ctx, g_sm.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &g_sm.n.rtv, g_sm.dsv);
+    D3D11_VIEWPORT vp = {0, 0, (float)g_sm.zw, (float)g_sm.zh, 0, 1};
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    UINT stride = 32, off = 0;
+    ID3D11DeviceContext_IASetInputLayout(ctx, g_sm.il);
+    ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 1, &g_sm.vb, &stride, &off);
+    ID3D11DeviceContext_VSSetShader(ctx, g_sm.vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &g_sm.cb);
+    ID3D11DeviceContext_PSSetShader(ctx, g_sm.ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &g_fx.cb);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &z->srv);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, g_sm.ds, 0);
+    ID3D11DeviceContext_RSSetState(ctx, g_sm.rs);
+    ID3D11DeviceContext_Draw(ctx, (UINT)nt * 3, 0);
+    ID3D11ShaderResourceView *none = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &none);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);                      /* as the passes need it */
+    ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    return g_sm.n.srv;
 }
 
 /* Lights. The game has none: torches, fires, crystals and spells are additive sprites over vertex-coloured
@@ -805,6 +1172,31 @@ static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean) {
     if (lo[2] < 1.0f) return;                              /* behind or through the camera */
     float ext = sqrtf((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
     if (ext < 0.2f || ext > g_fx.lmax) return;            /* big additive shapes are decals and light shafts, not lamps */
+    /* A texture that makes many big additive shapes in one frame is a layer of the level, not a lamp. The ice realm lays
+     * a shine over its ice: 37 additive quads of one texture in a Docks frame, 33 of them over 8 units, energy 70 to 220
+     * each (a lantern has 4). As lamps they lit Docks 30 percent (Enhanced) to 65 percent (Ray traced) brighter than the
+     * game. Counted per texture and frame; 12 or more big ones in the last frame = none of its draws is a lamp.
+     * GT_FXFLATLIGHT=1: lamps again (to compare). */
+    static int flat_ok = -1; if (flat_ok < 0) flat_ok = getenv("GT_FXFLATLIGHT") != NULL;
+    if (!flat_ok && mean) {
+        static struct { const float *key; int now, prev; } lay[24]; static int nlay; static uint32_t lay_frame;
+        if (lay_frame != frame_no) {
+            lay_frame = frame_no;
+            int k = 0;
+            for (int i = 0; i < nlay; i++) if (lay[i].now) { lay[k].key = lay[i].key; lay[k].prev = lay[i].now; lay[k++].now = 0; }
+            nlay = k;
+        }
+        int li = 0;
+        while (li < nlay && lay[li].key != mean) li++;
+        if (li == nlay && ext > 8.0f && nlay < 24) { lay[nlay].key = mean; lay[nlay].now = lay[nlay].prev = 0; nlay++; }
+        if (li < nlay) {
+            if (ext > 8.0f) lay[li].now++;
+            if (lay[li].prev >= 12) {
+                static uint32_t lf; if (g_fx.log && lf != frame_no && frame_no % 300 == 149) { lf = frame_no; LOG("[fx] f%u: a texture with %d big additive shapes a frame is no lamp\n", frame_no, lay[li].prev); }
+                return;
+            }
+        }
+    }
     float c[3], lum = 0;
     for (int k = 0; k < 3; k++) { c[k] = col[k] / n * 2 * (mean ? mean[k] : 0.3f); lum += c[k]; }
     if (lum < 0.02f) return;
@@ -831,8 +1223,12 @@ static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean) {
 
 /* Hand the triangles of a solid 3D draw to the ray tracer. Left out: glows (additive), decals and everything else
  * that writes no depth. mask = the solid parts of a see-through texture (fences, leaves), NULL = all solid;
- * tw, th = size to divide the coordinates by (1 for normalized ones). */
-static void fx_rt_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const uint32_t *mask, int tw, int th) {
+ * tw, th = size to divide the coordinates by (1 for normalized ones). base = the texture's mean colour (TexEntry.base; 0 =
+ * none: a middle grey), which with the vertices' baked light is the colour a ray brings back from the triangle.
+ * anim = the texture is one frame of an animation: with a strong and bright colour it is lava (Gates: BB5C00) or the like and
+ * sends light by itself, GT_RTGIEMIT percent of its colour (300; 0 = none). Water is paler or darker (Docks 3E806F), the
+ * Swamp's writes no depth and is not here at all. */
+static void fx_rt_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const uint32_t *mask, int tw, int th, uint32_t base, int anim) {
     if (!g_fx.on || !g_fx.rt || g_fx.applied || topo != KTOPO_TRIS) return;
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || !cur_zs) return;
     if (!(KREG(K_DEPTH_TEST_EN) & 1) || !(KREG(K_DEPTH_MASK) & 1) || !(KREG(K_COLOR_MASK) & 0x010101)) return;
@@ -847,7 +1243,18 @@ static void fx_rt_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *
     if (KREG(K_TEXMAT_EN) & 1)
         for (int i = 0; i < 4; i++) { c.T[i] = kf(K_TEXTURE_MATRIX + i * 4) / tw; c.T[4 + i] = kf(K_TEXTURE_MATRIX + 16 + i * 4) / th; }
     c.wrap = ((KREG(K_TEX_ADDRESS(0)) & 0xF) >= 3) | ((KREG(K_TEX_ADDRESS(0)) >> 8 & 0xF) >= 3) << 1;
-    rt_vk_add(M, kf(K_VIEWPORT_OFFSET), kf(K_VIEWPORT_OFFSET + 4), v[0].a[0], sizeof *v, nv, idx, ni, mask ? &c : NULL);
+    uint32_t emit = 0;
+    if (anim && base && g_fx.gi_emit > 0) {
+        int r = base >> 16 & 255, g = base >> 8 & 255, b = base & 255, mx = r > g ? r : g, mn = r < g ? r : g;
+        if (b > mx) mx = b; if (b < mn) mn = b;
+        if (mx >= 150 && (mx - mn) * 10 >= mx * 6) { emit = (uint32_t)(g_fx.gi_emit * 32 + 0.5f); if (emit > 255) emit = 255; }
+        if (emit && g_fx.log) {                              /* GT_FXLOG=1: each colour that sends light, once */
+            static uint32_t seen[32]; static int ns; int k = 0;
+            while (k < ns && seen[k] != (base & 0xF0F0F0)) k++;
+            if (k == ns && ns < 32) { seen[ns++] = base & 0xF0F0F0; LOG("[fx] f%u: a surface of colour %06X sends light (%u triangles in this draw, vertex colour %.2f %.2f %.2f)\n", frame_no, base & 0xFFFFFF, ni / 3, v[0].a[3][0], v[0].a[3][1], v[0].a[3][2]); }
+        }
+    }
+    rt_vk_add(M, kf(K_VIEWPORT_OFFSET), kf(K_VIEWPORT_OFFSET + 4), v[0].a[0], sizeof *v, nv, idx, ni, mask ? &c : NULL, v[0].a[3], base ? base & 0xFFFFFF : 0x707070, emit);
 }
 
 static float stain_f32(uint32_t a);
@@ -892,8 +1299,9 @@ static void fx_sun(float sun[4]) {
     sun[3] = g_fx.sun > 1 ? 1 : g_fx.sun;
 }
 
+static float g_rt_refl;      /* fx_water_surface: the reach of this frame's reflection rays, 0 = none */
 /* Trace this frame's rays: 1 = the result is in g_fx.t5. c = the constants of fx_pass. */
-static int fx_rt_trace(ZSurface *z, const float *c, const float lp[32][4], int n) {
+static int fx_rt_trace(ZSurface *z, const float *c, const float lp[32][4], const float lc[32][4], int n) {
     g_fx.t5 = NULL;
     if (!g_fx.rt) return 0;
     ID3D11RenderTargetView *g = rt_vk_gbuf(g_fx.aw, g_fx.ah);
@@ -907,15 +1315,60 @@ static int fx_rt_trace(ZSurface *z, const float *c, const float lp[32][4], int n
     p.nlights = n < g_fx.rt_lights ? n : g_fx.rt_lights; p.rays = g_fx.rt_rays;
     p.check = g_fx.view == 6;
     p.ao_rad = g_fx.rt_rad; p.ao_rays = g_fx.ao > 0 ? g_fx.rt_ao : 0;
+    p.gi_rays = g_fx.gi != 0 ? g_fx.gi_rays : 0; p.gi_reach = g_fx.gi_reach; p.gi_lamps = g_fx.gi_lamps; p.gi_split = g_fx.gi_split;
+    p.gi_bounces = g_fx.gi_bounces; p.gi_bsplit = g_fx.gi_bsplit;
+    if (g_fx.gi_acc < 1) {          /* with a history: another pixel of every 2 x 2 and other directions each frame */
+        static const int px[4] = {0, 1, 1, 0}, py[4] = {0, 1, 0, 1};
+        p.gi_px = px[frame_no & 3]; p.gi_py = py[frame_no & 3]; p.gi_seed = frame_no;
+        p.gi_shift = (float)fmod(frame_no * 0.6180339887, 1.0);
+    }
     for (int i = 0; i < p.nlights; i++) {
         float e = g_fx.lights[i].ext, r = e * 0.3f;
-        memcpy(p.lp[i], lp[i], 16);
+        memcpy(p.lp[i], lp[i], 16); memcpy(p.lc[i], lc[i], 16);
         p.ls[i][0] = r < 0.4f ? 0.4f : r > 3 ? 3 : r;
         p.ls[i][1] = 1 + e * 0.6f;               /* a flame sits in its brazier: the bowl must not block it */
     }
-    fx_sun(p.sun); p.sun_reach = g_fx.sun_reach;
+    fx_sun(p.sun); p.sun_reach = g_fx.sun_reach; p.refl_reach = g_rt_refl;
     g_fx.t5 = rt_vk_trace(&p);
     return g_fx.t5 != NULL;
+}
+
+/* The bounced light of this frame joins its history (pass 10): the picture for the light pass, or NULL. c = the constants
+ * of fx_pass (16-19 are set here and put back). The last frame's place of a point comes from the game's camera, as the fog's
+ * world axes do: view = sum of T[i] * (world[i] - eye[i]). A camera that jumped (a point 30 units ahead lands more than 15
+ * away), no last frame or a new size: no history in this frame. */
+static ID3D11ShaderResourceView *fx_gi_history(ZSurface *z, float *c) {
+    if (g_fx.gi == 0 || (!g_fx.t5 && !g_fx.gi_test)) { g_fx.gi_have = 0; return NULL; }
+    if (!g_fx.gia[0].tex) { fx_tex(&g_fx.gia[0], g_fx.aw, g_fx.ah, DXGI_FORMAT_R16G16B16A16_FLOAT); fx_tex(&g_fx.gia[1], g_fx.aw, g_fx.ah, DXGI_FORMAT_R16G16B16A16_FLOAT); g_fx.gi_have = 0; }
+    float T[3][3], eye[3], *rp = g_fx.gi_rp;
+    int hist = g_fx.gi_have && g_fx.gi_acc < 1 && frame_no - g_fx.gi_frame <= 2;
+    for (int i = 0; i < 3; i++) { float e[3] = { i == 0, i == 1, i == 2 }; fx_dir(e, T[i]); eye[i] = stain_f32(0xBEB614u + i * 4); }
+    memset(rp, 0, 48);
+    for (int i = 0; i < 3 && hist; i++) {
+        float l2 = T[i][0] * T[i][0] + T[i][1] * T[i][1] + T[i][2] * T[i][2];
+        if (!(l2 > 1e-9f)) { hist = 0; break; }
+        for (int r = 0; r < 3; r++) {
+            for (int k = 0; k < 3; k++) rp[r * 4 + k] += g_fx.gi_T[i][r] * T[i][k] / l2;
+            rp[r * 4 + 3] += g_fx.gi_T[i][r] * (eye[i] - g_fx.gi_eye[i]);
+        }
+    }
+    if (hist) {
+        float dx = rp[2] * 30 + rp[3], dy = rp[6] * 30 + rp[7], dz = rp[10] * 30 + rp[11] - 30;
+        if (!(dx * dx + dy * dy + dz * dz < 225)) hist = 0;
+    }
+    memcpy(g_fx.gi_T, T, sizeof T); memcpy(g_fx.gi_eye, eye, sizeof eye);
+    float k[4]; memcpy(k, c + 16, 16);
+    c[16] = (hist ? g_fx.gi_acc : 1) * (g_fx.view == 20 ? -1 : 1);
+    c[17] = c[18] = 0;
+    if (g_fx.gi_acc < 1) { static const float px[4] = {0, 1, 1, 0}, py[4] = {0, 1, 0, 1}; c[17] = px[frame_no & 3]; c[18] = py[frame_no & 3]; }      /* as fx_rt_trace */
+    c[19] = (float)g_fx.gi_asplit;
+    int cur = g_fx.gi_cur ^= 1;
+    fx_pass(10, &g_fx.gia[cur], NULL, g_fx.aw, g_fx.ah, g_fx.gia[cur ^ 1].srv, z->srv, NULL, NULL, c);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    memcpy(c + 16, k, 16);
+    if (g_fx.log && frame_no % 300 == 149) LOG("[fx] f%u bounced light: history %s, camera moved %.2f\n", frame_no, hist ? "kept" : "none", sqrtf(rp[3] * rp[3] + rp[7] * rp[7] + rp[11] * rp[11]));
+    g_fx.gi_have = 1; g_fx.gi_frame = frame_no;
+    return g_fx.gia[cur].srv;
 }
 
 /* The frame's lights -> the 32 strongest, smoothed, into the constant buffer (and to the ray tracer). */
@@ -989,7 +1442,7 @@ static void fx_lights_upload(ZSurface *z, const float *c20) {
         g_fx.nprev = n;
     }
     L.ln[0] = (float)n; L.ln[1] = g_fx.shadow > 0 ? 8.0f : 0.0f; L.ln[2] = g_fx.shadow > 1 ? 1.0f : g_fx.shadow;
-    if (fx_rt_trace(z, c20, L.lp, g_fx.shadow > 0 ? n : 0)) { L.ln[3] = 1; if (L.ln[1] > 0) L.ln[1] = (float)g_fx.rt_lights; }
+    if (fx_rt_trace(z, c20, L.lp, L.lc, g_fx.shadow > 0 ? n : 0)) { L.ln[3] = 1; if (L.ln[1] > 0) L.ln[1] = (float)g_fx.rt_lights; }
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.lcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         memcpy(m.pData, &L, sizeof L);
@@ -1057,6 +1510,197 @@ static void fx_fog(Surface *s, ZSurface *z, ID3D11ShaderResourceView *color, con
     g_fx.t6 = g_fx.a1.srv;
 }
 
+/* Reflections on water (GT_REFLECT=1, with Enhanced or Ray traced lighting). The game draws water as big level
+ * triangles that lie flat, are blended (source alpha, 1 - source alpha) and write no depth; their texture is one of some
+ * 30 frames of an animation, so a list of textures cannot name it. Other water (the ice realm's) is drawn solid, also
+ * with an animation. fx_wat_draw keeps the blended triangles without depth write and those with an animated texture
+ * (tex_anim_note), fx_water takes of them the flat ones with an edge of GT_REFLECTTRI world units (10) or more (smoke, shadows and
+ * blood stains are smaller). The materials list (pbr_mat_find) can give a texture a "reflect" value of its own: more
+ * than 0 = always, 0 = never. fx_water draws them at the size of the light pass into wt.s (normal * the
+ * value, view depth; not where the scene is nearer), and pass 8 follows the mirrored view ray through the depth picture
+ * and takes the scene's colour where it goes in, plus the glints of the lights on the ripples (wt.r: colour * share + glints, share). The last pass mixes that into the scene.
+ * GT_REFLECTAMT percent (100), GT_REFLECTRIPPLE percent (100), GT_REFLECTREACH world units (70), GT_REFLECTLOG=1.
+ * With Ray traced lighting (GT_REFLECTRT=0: not, 2: right half only; GT_FXVIEW=17: who answered) the depth picture is not alone: where the mirrored ray leaves the picture
+ * or goes behind something, a traced ray (rt_vk.c; the scene there has shapes, no colours) says what is there. Nothing: the
+ * water stays as it is. A surface the picture shows after all: its colour. A surface outside the picture or hidden in it:
+ * the colour of the triangle the ray hit (its texture's mean colour * its baked vertex light; GT_FXVIEW=18 shows it)
+ * at GT_REFLECTDARK percent (80) of the mirror's share. fx_water_surface runs before the rays (wt.s
+ * and the mirrored rays, pass 9), fx_water after them (pass 8). */
+static struct {
+    int on, log, failed, rt, rays, surf; float amt, ripple, reach, t, tri2, dark;
+    float (*q)[4]; int nq, capq; uint32_t *tri; float *str; int nt, capt; int have; float M[16], vp[4], zs[4];
+    ID3D11Buffer *vb; int vbcap; ID3D11PixelShader *ps; ID3D11Texture2D *ztex; ID3D11DepthStencilView *dsv; int zw, zh;
+    FxTex s, r; int drawn;
+} g_wt;
+
+static void fx_wat_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const VSConst *vc, float refl, int anim) {
+    if (!g_wt.on || !g_fx.lit || g_fx.applied || topo != KTOPO_TRIS || !idx || ni < 3) return;
+    if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || !cur_zs || !(KREG(K_DEPTH_TEST_EN) & 1)) return;
+    if (refl < 0 && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1) return;                   /* additive: light, not a surface */
+    if (refl < 0 && !anim && (!(KREG(K_BLEND_EN) & 1) || KREG(K_BLEND_SFACTOR) != 0x302 || KREG(K_BLEND_DFACTOR) != 0x303 || (KREG(K_DEPTH_MASK) & 1))) return;
+    const float *M = vc->M;
+    if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] < 1e-12f) return;
+    if (!g_wt.have) { memcpy(g_wt.M, M, sizeof g_wt.M); memcpy(g_wt.vp, vc->vp, 16); memcpy(g_wt.zs, vc->zs, 16); g_wt.have = 1; }
+    else if (memcmp(g_wt.M, M, sizeof g_wt.M)) return;
+    if (g_wt.nq + (int)nv > g_wt.capq) { g_wt.capq = (g_wt.nq + (int)nv) * 2 + 1024; g_wt.q = realloc(g_wt.q, (size_t)g_wt.capq * sizeof *g_wt.q); }
+    if (g_wt.nt + (int)(ni / 3) > g_wt.capt) {
+        g_wt.capt = (g_wt.nt + (int)(ni / 3)) * 2 + 1024;
+        g_wt.tri = realloc(g_wt.tri, (size_t)g_wt.capt * 12); g_wt.str = realloc(g_wt.str, (size_t)g_wt.capt * 4);
+    }
+    for (uint32_t i = 0; i < nv; i++) memcpy(g_wt.q[g_wt.nq + i], v[i].a[0], 16);
+    for (uint32_t i = 0; i + 2 < ni; i += 3) {
+        if (idx[i] >= nv || idx[i + 1] >= nv || idx[i + 2] >= nv) continue;
+        g_wt.str[g_wt.nt] = refl;
+        uint32_t *t = &g_wt.tri[g_wt.nt++ * 3];
+        t[0] = g_wt.nq + idx[i]; t[1] = g_wt.nq + idx[i + 1]; t[2] = g_wt.nq + idx[i + 2];
+    }
+    g_wt.nq += (int)nv;
+}
+
+static const char *wt_ps_src =
+    "#ifdef MS\n"
+    "Texture2DMS<float, MS> dz : register(t1);\n"
+    "float D(int2 p) { return dz.Load(p, 0); }\n"
+    "#else\n"
+    "Texture2D<float> dz : register(t1);\n"
+    "float D(int2 p) { return dz.Load(int3(p, 0)); }\n"
+    "#endif\n"
+    "cbuffer F : register(b0) { float4 cam; float4 zp; float4 sz; float4 par; float4 dir; };\n"
+    "float4 main(float4 pos:SV_Position, float4 n:NORMAL, float w:DEPTH) : SV_Target {\n"
+    "  float d = D(clamp(int2(pos.xy * par.w), int2(0, 0), int2(sz.zw) - 1));\n"
+    "  if (d < 0.99999 && w > zp.y / (d - zp.x) + 0.02 * w + 0.15) discard;\n"      /* something stands in front of the water */
+    "  return float4(normalize(n.xyz) * n.w, w); }\n";
+
+/* The water of this frame into wt.s, and its mirrored rays to the ray tracer. c: the constants of the effect passes. */
+static void fx_water_surface(ZSurface *z, const float *c20) {
+    int nt = g_wt.nt;
+    g_wt.drawn = g_wt.surf = g_wt.rays = 0; g_rt_refl = 0;
+    if (!g_wt.on || !nt || !g_fx.lit || !g_fx.have_cam || g_wt.failed || !fx_sm_init()) return;
+    if (!g_wt.ps) {
+        char ms[24] = "", src[2048];
+        if (g_msaa > 1) snprintf(ms, sizeof ms, "#define MS %d\n", g_msaa);
+        snprintf(src, sizeof src, "%s%s", ms, wt_ps_src);
+        ID3DBlob *pb = compile(src, "ps_4_0");
+        if (!pb || FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(pb), ID3D10Blob_GetBufferSize(pb), NULL, &g_wt.ps))) {
+            LOG("[fx] reflections: shader failed, off\n"); g_wt.failed = 1; return;
+        }
+        ID3D10Blob_Release(pb);
+    }
+    int need = nt * 3 * 32;
+    if (need > g_wt.vbcap) {
+        if (g_wt.vb) ID3D11Buffer_Release(g_wt.vb);
+        g_wt.vbcap = need * 2; g_wt.vb = make_buffer((UINT)g_wt.vbcap, D3D11_BIND_VERTEX_BUFFER);
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (!g_wt.vb || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_wt.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    const float *M = g_wt.M; float ox = g_fx.vpo[0] - g_fx.cam[2], oy = g_fx.vpo[1] - g_fx.cam[3];
+    float *o = (float *)m.pData, mn[3] = {0, 0, 0}, up[3], ey[3] = {0, 1, 0};
+    fx_dir(ey, up);
+    { float l = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]); if (l > 1e-9f) { up[0] /= l; up[1] /= l; up[2] /= l; } }
+    int kept = 0;
+    for (int t = 0; t < nt; t++) {
+        float P[3][3];
+        for (int k = 0; k < 3; k++) {
+            const float *q = g_wt.q[g_wt.tri[t * 3 + k]];
+            float w = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15] * q[3];
+            P[k][0] = (M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3] * q[3] + ox * w) / g_fx.cam[0];
+            P[k][1] = (M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7] * q[3] + oy * w) / g_fx.cam[1];
+            P[k][2] = w;
+        }
+        float u[3] = { P[1][0] - P[0][0], P[1][1] - P[0][1], P[1][2] - P[0][2] }, e[3] = { P[2][0] - P[0][0], P[2][1] - P[0][1], P[2][2] - P[0][2] };
+        float n[3] = { u[1] * e[2] - u[2] * e[1], u[2] * e[0] - u[0] * e[2], u[0] * e[1] - u[1] * e[0] };
+        if (n[0] * P[0][0] + n[1] * P[0][1] + n[2] * P[0][2] > 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
+        float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), st = g_wt.str[t];
+        if (l < 1e-12f) continue;
+        for (int k = 0; k < 3; k++) n[k] /= l;
+        if (st < 0) {                                        /* not in the list: water by its shape */
+            float f[3] = { P[2][0] - P[1][0], P[2][1] - P[1][1], P[2][2] - P[1][2] };
+            float e0 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2], e1 = e[0] * e[0] + e[1] * e[1] + e[2] * e[2], e2 = f[0] * f[0] + f[1] * f[1] + f[2] * f[2];
+            if (e1 > e0) e0 = e1; if (e2 > e0) e0 = e2;
+            if (e0 < g_wt.tri2 || fabsf(n[0] * up[0] + n[1] * up[1] + n[2] * up[2]) < 0.97f) continue;
+            st = 1;
+        }
+        kept++;
+        for (int k = 0; k < 3; k++) mn[k] += n[k];
+        for (int k = 0; k < 3; k++, o += 8) { memcpy(o, g_wt.q[g_wt.tri[t * 3 + k]], 16); o[4] = n[0]; o[5] = n[1]; o[6] = n[2]; o[7] = st; }
+    }
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_wt.vb, 0);
+    if (g_wt.log && frame_no % 300 == 150) LOG("[fx] reflections: %d of %d blended triangles are water, mean normal (view) %.2f %.2f %.2f, up %.2f %.2f %.2f\n", kept, nt, kept ? mn[0] / kept : 0, kept ? mn[1] / kept : 0, kept ? mn[2] / kept : 0, up[0], up[1], up[2]);
+    if (!kept) return;
+    nt = kept;
+    if (g_wt.zw != g_fx.aw || g_wt.zh != g_fx.ah) {
+        if (g_wt.ztex) { ID3D11DepthStencilView_Release(g_wt.dsv); ID3D11Texture2D_Release(g_wt.ztex); }
+        g_wt.zw = g_fx.aw; g_wt.zh = g_fx.ah;
+        D3D11_TEXTURE2D_DESC d = {0};
+        d.Width = g_wt.zw; d.Height = g_wt.zh; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_D32_FLOAT; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_wt.ztex);
+        ID3D11Device_CreateDepthStencilView(dev, (ID3D11Resource *)g_wt.ztex, NULL, &g_wt.dsv);
+        fx_tex(&g_wt.s, g_wt.zw, g_wt.zh, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        fx_tex(&g_wt.r, g_wt.zw, g_wt.zh, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    }
+    float vc[24], c[20]; memcpy(vc, g_wt.M, 64); memcpy(vc + 16, g_wt.vp, 16); memcpy(vc + 20, g_wt.zs, 16); memcpy(c, c20, sizeof c);
+    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_sm.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, vc, 96); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_sm.cb, 0); }
+    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, c, 80); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_fx.cb, 0); }
+    static const float zero[4] = {0, 0, 0, 0};
+    ID3D11DeviceContext_ClearRenderTargetView(ctx, g_wt.s.rtv, zero);
+    ID3D11DeviceContext_ClearDepthStencilView(ctx, g_wt.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &g_wt.s.rtv, g_wt.dsv);
+    D3D11_VIEWPORT vp = {0, 0, (float)g_wt.zw, (float)g_wt.zh, 0, 1};
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    UINT stride = 32, off = 0;
+    ID3D11DeviceContext_IASetInputLayout(ctx, g_sm.il);
+    ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 1, &g_wt.vb, &stride, &off);
+    ID3D11DeviceContext_VSSetShader(ctx, g_sm.vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &g_sm.cb);
+    ID3D11DeviceContext_PSSetShader(ctx, g_wt.ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &g_fx.cb);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &z->srv);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, g_sm.ds, 0);
+    ID3D11DeviceContext_RSSetState(ctx, g_sm.rs);
+    ID3D11DeviceContext_Draw(ctx, (UINT)nt * 3, 0);
+    ID3D11ShaderResourceView *none = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &none);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);                      /* as the passes need it */
+    ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    if (!g_fx.fog) {                                                       /* the world's axes for the ripples (fx_fog fills them too) */
+        struct { float wx[4], wy[4], wz[4], rest[20]; } G; memset(&G, 0, sizeof G);
+        float *row[3] = { G.wx, G.wy, G.wz };
+        for (int i = 0; i < 3; i++) {
+            float e[3] = { i == 0, i == 1, i == 2 }, T[3];
+            fx_dir(e, T);
+            float l2 = T[0] * T[0] + T[1] * T[1] + T[2] * T[2];
+            for (int k = 0; k < 3; k++) row[i][k] = l2 > 1e-9f ? T[k] / l2 : 0;
+            row[i][3] = stain_f32(0xBEB614u + i * 4);
+        }
+        if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.fcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, &G, sizeof G); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_fx.fcb, 0); }
+    }
+    g_wt.t += 1.0f / 60;
+    g_wt.surf = 1;
+    ID3D11RenderTargetView *rays = g_fx.rt && g_wt.rt ? rt_vk_water(g_wt.zw, g_wt.zh) : NULL;
+    if (!rays) return;
+    c[16] = g_wt.t; c[17] = 0.06f * g_wt.ripple; c[18] = g_wt.reach; c[19] = g_wt.amt;
+    fx_pass(9, NULL, rays, g_wt.zw, g_wt.zh, NULL, z->srv, g_wt.s.srv, NULL, c);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    g_wt.rays = 1; g_rt_refl = g_wt.reach;
+}
+
+/* Returns the reflections' view, or NULL (no water in this frame). After fx_water_surface and the rays. */
+static ID3D11ShaderResourceView *fx_water(ZSurface *z, ID3D11ShaderResourceView *color, const float *c20) {
+    if (!g_wt.surf) return NULL;
+    float c[20]; memcpy(c, c20, sizeof c);
+    int rays = g_wt.rays && g_fx.t5;                                       /* t5: the rays' result of this frame */
+    c[12] = rays ? g_wt.dark : 0; c[13] = rays ? (float)g_wt.rt : 0;
+    c[16] = g_wt.t; c[17] = 0.06f * g_wt.ripple; c[18] = g_wt.reach; c[19] = g_fx.view == 16 ? -1 : g_fx.view == 17 ? -2 : g_fx.view == 18 ? -3 : g_wt.amt;
+    fx_pass(8, &g_wt.r, NULL, g_wt.zw, g_wt.zh, color, z->srv, g_wt.s.srv, rays ? rt_vk_water_srv() : NULL, c);
+    if (g_wt.log && frame_no % 300 == 150) LOG("[fx] reflections: traced rays %s\n", rays ? "on" : "off");
+    g_wt.drawn = 1;
+    return g_wt.r.srv;
+}
+
 /* Run the effects on the scene in s (depth in z). Leaves the pipeline state for the next draw to set again. */
 static void fx_apply(Surface *s, ZSurface *z) {
     g_fx.applied = 1;
@@ -1071,6 +1715,12 @@ static void fx_apply(Surface *s, ZSurface *z) {
         fx_tex(&g_fx.ao1, g_fx.aw, g_fx.ah, DXGI_FORMAT_R8_UNORM);
         fx_tex(&g_fx.lt, g_fx.aw, g_fx.ah, DXGI_FORMAT_R11G11B10_FLOAT);
         fx_tex(&g_fx.lt1, g_fx.aw, g_fx.ah, DXGI_FORMAT_R11G11B10_FLOAT);
+        for (int i = 0; i < 2; i++) if (g_fx.gia[i].tex) {                   /* fx_gi_history makes them new */
+            ID3D11Texture2D_Release(g_fx.gia[i].tex); ID3D11RenderTargetView_Release(g_fx.gia[i].rtv); ID3D11ShaderResourceView_Release(g_fx.gia[i].srv);
+            memset(&g_fx.gia[i], 0, sizeof g_fx.gia[i]);
+        }
+        fx_tex(&g_fx.sp, g_fx.aw, g_fx.ah, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        fx_tex(&g_fx.sp1, g_fx.aw, g_fx.ah, DXGI_FORMAT_R16G16B16A16_FLOAT);
         fx_tex(&g_fx.col, s->hw, s->hh, DXGI_FORMAT_B8G8R8A8_UNORM);
         fx_tex(&g_fx.b0, s->hw / 4, s->hh / 4, DXGI_FORMAT_B8G8R8A8_UNORM);
         fx_tex(&g_fx.b1, s->hw / 4, s->hh / 4, DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -1096,9 +1746,11 @@ static void fx_apply(Surface *s, ZSurface *z) {
     ID3D11DeviceContext_OMSetBlendState(ctx, NULL, NULL, 0xFFFFFFFF);
     ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
     ID3D11DeviceContext_RSSetState(ctx, NULL);
+    fx_water_surface(z, c);                                                /* before the rays: they follow the water's mirrored ones */
     fx_lights_upload(z, c);
     if (g_fx.fog) fx_fog(s, z, color, c);
-    if (!g_fx.lit) { c[12] = c[13] = c[16] = 0; goto compose; }
+    g_fx.t10 = NULL;
+    if (!g_fx.lit) { c[12] = c[13] = c[16] = 0; g_fx.pbn = g_fx.spn = 0; goto compose; }
     fx_pass(0, &g_fx.ao0, NULL, g_fx.aw, g_fx.ah, NULL, z->srv, NULL, NULL, c);
     fx_pass(1, &g_fx.ao1, NULL, g_fx.aw, g_fx.ah, g_fx.ao0.srv, z->srv, NULL, NULL, c);
     int qw = s->hw / 4, qh = s->hh / 4;
@@ -1108,17 +1760,80 @@ static void fx_apply(Surface *s, ZSurface *z) {
     fx_pass(3, &g_fx.b1, NULL, qw, qh, g_fx.b0.srv, NULL, NULL, NULL, c);
     c[16] = 0; c[17] = 1.0f / qh;
     fx_pass(3, &g_fx.b0, NULL, qw, qh, g_fx.b1.srv, NULL, NULL, NULL, c);
-    if (g_fx.mat_ms) ID3D11DeviceContext_ResolveSubresource(ctx, (ID3D11Resource *)g_fx.mat, 0, (ID3D11Resource *)g_fx.mat_ms, 0, DXGI_FORMAT_R8G8_UNORM);
-    c[16] = g_fx.mat_srv && g_fx.bump != 0 ? g_fx.bump * 0.9f : 0; c[17] = g_fx.mat_srv ? g_fx.spec : 0;
-    fx_pass(5, &g_fx.lt, NULL, g_fx.aw, g_fx.ah, NULL, z->srv, g_fx.mat_srv, NULL, c);
+    if (g_fx.mat_ms) ID3D11DeviceContext_ResolveSubresource(ctx, (ID3D11Resource *)g_fx.mat, 0, (ID3D11Resource *)g_fx.mat_ms, 0, (DXGI_FORMAT)g_fx.mat_fmt);
+    g_fx.pbn = g_fx.pbr && g_fx.mat_srv && g_fx.mat_fmt == DXGI_FORMAT_R8G8B8A8_UNORM && g_fx.spec > 0;
+    c[16] = g_fx.mat_srv && g_fx.bump != 0 ? g_fx.bump * 0.9f : 0; c[17] = g_fx.mat_srv ? (g_fx.pbn ? -g_fx.spec : g_fx.spec) : 0;
+    { float k16 = c[16], k17 = c[17]; g_fx.t10 = fx_water(z, color, c); c[16] = k16; c[17] = k17; }
+    g_fx.t9 = fx_smooth(z, c);
+    g_fx.spn = g_fx.pbn || (g_fx.smooth && g_fx.mat_srv);
+    g_fx.rt2 = g_fx.spn ? g_fx.sp.rtv : NULL;
+    ID3D11ShaderResourceView *gih = fx_gi_history(z, c);
+    c[19] = g_fx.smooth ? g_fx.form : 0; c[14] = gih ? g_fx.gi : 0;
+    static float rim = -9; static int rim_gen; extern int g_rs_gen; if (rim < -8 || rim_gen != g_rs_gen) { rim_gen = g_rs_gen; const char *e = getenv("GT_RIM"); rim = e ? (float)atof(e) / 100 : 1.0f; }   /* GT_RIM percent: the moon light on the edges of characters */
+    float k23 = g_fx.gi_rp[3]; g_fx.gi_rp[3] = g_fx.smooth ? rim * 3.0f : 0;   /* ra.w: only pass 10 reads ra as a matrix row */
+    fx_pass(5, &g_fx.lt, NULL, g_fx.aw, g_fx.ah, g_fx.pbn ? color : NULL, z->srv, g_fx.mat_srv, gih, c);
+    g_fx.gi_rp[3] = k23;
+    g_fx.rt2 = NULL; g_fx.t9 = NULL; c[19] = g_fx.gain; c[14] = 0.62f;
     c[16] = g_fx.light; c[17] = 0;
     fx_pass(1, &g_fx.lt1, NULL, g_fx.aw, g_fx.ah, g_fx.lt.srv, z->srv, NULL, NULL, c);
+    if (g_fx.spn) fx_pass(1, &g_fx.sp1, NULL, g_fx.aw, g_fx.ah, g_fx.sp.srv, z->srv, NULL, NULL, c);   /* the bump makes single-pixel glints */
 compose:
     c[19] = g_fx.t6 ? (float)s->hw / (g_fx.aw / 2) : 0;
-    g_fx.t4 = g_fx.lt1.srv;
+    g_fx.t4 = g_fx.view >= 10 ? g_fx.lt.srv : g_fx.lt1.srv; g_fx.t8 = g_fx.spn ? g_fx.sp1.srv : NULL;   /* 10, 11: not blurred */
     fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
     if ((g_fx.late_fog = g_fx.t6 != NULL)) ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &g_fx.t6);
-    g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL;
+    g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL; g_fx.t8 = NULL; g_fx.t10 = NULL;
+    s->dirty = 1;
+}
+
+/* Our own in-between frame (ip_draw_frame): only the last pass, with the occlusion, light, bloom and fog this frame made a moment
+ * ago (they are soft and at most half a frame off). The whole fx_apply again would double the effects' cost. */
+static void fx_compose_again(Surface *s, ZSurface *z) {
+    if (!s || !z || !z->srv || !g_fx.have_cam || !g_fx.ready || g_fx.w != s->hw || g_fx.h != s->hh || !g_fx.col.tex) return;
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    ID3D11ShaderResourceView *color = s->srv;
+    if (s->ms) { s->dirty = 1; surface_resolve(s); }
+    else { ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_fx.col.tex, (ID3D11Resource *)s->tex); color = g_fx.col.srv; }
+    uint32_t zfmt = (KREG(K_SURF_FORMAT) >> 4) & 0xF;
+    float zs = 1.0f / (zfmt == 1 ? 65535.0f : 16777215.0f);
+    float c[20] = { g_fx.cam[0], g_fx.cam[1], g_fx.cam[2], g_fx.cam[3],
+                    zs * g_fx.zA, zs * g_fx.zB, s->k, g_fx.rad,
+                    (float)s->w, (float)s->h, (float)s->hw, (float)s->hh,
+                    g_fx.ao, g_fx.bloom, 0.62f, (float)s->hw / g_fx.aw, 0, 0, (float)g_fx.view, g_fx.gain };
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
+    ID3D11DeviceContext_OMSetBlendState(ctx, NULL, NULL, 0xFFFFFFFF);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    static int redo = -1;
+    if (redo < 0) { const char *e = getenv("GT_IPFXREDO"); redo = e ? atoi(e) : 2; }   /* 2: occlusion again (its edges show most; 0.91% off the true frame vs 1.35% without, +30 W), 1 occlusion and light, 3 light only, 0 none */
+    if (g_fx.lit && redo) {   /* as fx_apply, without fog and bloom */
+        if (redo != 3) {
+            fx_pass(0, &g_fx.ao0, NULL, g_fx.aw, g_fx.ah, NULL, z->srv, NULL, NULL, c);
+            fx_pass(1, &g_fx.ao1, NULL, g_fx.aw, g_fx.ah, g_fx.ao0.srv, z->srv, NULL, NULL, c);
+        }
+        if (redo != 2) {
+        if (g_fx.mat_ms) ID3D11DeviceContext_ResolveSubresource(ctx, (ID3D11Resource *)g_fx.mat, 0, (ID3D11Resource *)g_fx.mat_ms, 0, (DXGI_FORMAT)g_fx.mat_fmt);
+        c[16] = g_fx.mat_srv && g_fx.bump != 0 ? g_fx.bump * 0.9f : 0; c[17] = g_fx.mat_srv ? (g_fx.pbn ? -g_fx.spec : g_fx.spec) : 0;
+        g_fx.rt2 = g_fx.pbn && !g_fx.smooth ? g_fx.sp.rtv : NULL;      /* with smooth shading sp stays the real frame's (its normals are that frame's) */
+        c[19] = 0; c[14] = 0;
+        fx_pass(5, &g_fx.lt, NULL, g_fx.aw, g_fx.ah, g_fx.pbn ? color : NULL, z->srv, g_fx.mat_srv, NULL, c);
+        g_fx.rt2 = NULL; c[19] = g_fx.gain; c[14] = 0.62f;
+        c[16] = g_fx.light; c[17] = 0;
+        fx_pass(1, &g_fx.lt1, NULL, g_fx.aw, g_fx.ah, g_fx.lt.srv, z->srv, NULL, NULL, c);
+        if (g_fx.pbn && !g_fx.smooth) fx_pass(1, &g_fx.sp1, NULL, g_fx.aw, g_fx.ah, g_fx.sp.srv, z->srv, NULL, NULL, c);
+        }
+    }
+    if (g_fx.lit) { c[16] = g_fx.light; c[17] = 0; } else c[12] = c[13] = c[16] = 0;
+    ID3D11ShaderResourceView *t6 = g_fx.fog ? g_fx.a1.srv : NULL;
+    g_fx.t6 = t6;
+    c[19] = t6 ? (float)s->hw / (g_fx.aw / 2) : 0;
+    g_fx.t4 = g_fx.lt1.srv; g_fx.t8 = g_fx.lit && g_fx.spn ? g_fx.sp1.srv : NULL;
+    g_fx.t10 = g_fx.lit && g_wt.on && g_wt.drawn ? g_wt.r.srv : NULL;      /* the real frame's reflections */
+    fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
+    if (t6) ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &t6);
+    g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL; g_fx.t8 = NULL; g_fx.t10 = NULL;
     s->dirty = 1;
 }
 
@@ -1244,6 +1959,7 @@ static void gore_draw_stains(void) {
     ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
     ID3D11DeviceContext_PSSetShader(ctx, stain_ps, NULL, 0);
     ID3D11DeviceContext_DrawIndexed(ctx, ni, first, base);
+    ip_rec_stain(g_st.rt, v, nv, ni, first, base, &vc, stain_ps, stain_bs, stain_ds, stain_rs);
     g_st.rt->dirty = 1;
     static int logged;
     if (getenv("GT_GORELOG") && logged++ < 3)
@@ -1280,14 +1996,33 @@ static int gore_on_draw(uint32_t nv) {
     return 1;
 }
 
-/* GT_FX (Lighting: launcher, RECOMP SETTINGS): 0 off, 1 screen-space shadows and occlusion, 2 ray traced (falls back to 1) */
+/* GT_FX (Lighting: launcher, RECOMP SETTINGS): 0 off, 1 screen-space shadows and occlusion, 2 ray traced (falls back to 1),
+ * 3 path traced = 2 with the bounced light (GT_RTGI percent, then 100 unless it is set; with 2 it is 0 unless set) */
 static void fx_mode(void) {
     const char *e = getenv("GT_FX");
-    g_fx.lit = e && (*e == '1' || *e == '2');
+    g_fx.lit = e && (*e == '1' || *e == '2' || *e == '3');
     const char *f = getenv("GT_FOG");
     g_fx.fog = f && (*f == '1' || *f == '2') ? *f - '0' : 0;
     g_fx.on = g_fx.lit || g_fx.fog;
-    g_fx.rt = e && *e == '2';
+    g_fx.rt = e && (*e == '2' || *e == '3');
+    const char *gi = getenv("GT_RTGI");     /* bounced light: percent, below 0 = in the right half of the picture only */
+    g_fx.gi = gi ? (float)atof(gi) / 100 : e && *e == '3' ? 1.0f : 0;
+    const char *pb = getenv("GT_PBR");      /* materials: 1 on (Enhanced or Ray traced lighting) */
+    g_fx.pbr = pb && *pb == '1';
+    const char *rf = getenv("GT_REFLECT");  /* reflections on water: 1 on (the same) */
+    g_wt.on = rf && *rf == '1'; g_wt.log = getenv("GT_REFLECTLOG") != NULL;
+    g_wt.amt = getenv("GT_REFLECTAMT") ? (float)atof(getenv("GT_REFLECTAMT")) / 100 : 1;
+    g_wt.ripple = getenv("GT_REFLECTRIPPLE") ? (float)atof(getenv("GT_REFLECTRIPPLE")) / 100 : 1;
+    g_wt.reach = getenv("GT_REFLECTREACH") ? (float)atof(getenv("GT_REFLECTREACH")) : 70;
+    g_wt.rt = getenv("GT_REFLECTRT") ? atoi(getenv("GT_REFLECTRT")) : 1;        /* 2: in the right half of the picture only */
+    g_wt.dark = getenv("GT_REFLECTDARK") ? (float)atof(getenv("GT_REFLECTDARK")) / 100 : 0.8f;
+    { float e = getenv("GT_REFLECTTRI") ? (float)atof(getenv("GT_REFLECTTRI")) : 10; g_wt.tri2 = e * e; }
+    const char *sm = getenv("GT_SMOOTH");   /* smooth shading: 1 on (the same) */
+    g_fx.smooth = g_sm.on = sm && *sm == '1'; g_sm.log = getenv("GT_SMOOTHLOG") != NULL;
+    float ang = getenv("GT_SMOOTHANGLE") ? (float)atof(getenv("GT_SMOOTHANGLE")) : 62.0f;
+    g_fx.form = getenv("GT_SMOOTHFORM") ? (float)atof(getenv("GT_SMOOTHFORM")) / 100 : 1.0f;
+    { float t = getenv("GT_SMOOTHTRI") ? (float)atof(getenv("GT_SMOOTHTRI")) : 6.0f; g_sm.tri2 = t * t; }
+    g_sm.cosc = cosf((ang < 1 ? 1 : ang > 179 ? 179 : ang) * 0.0174532925f);
 }
 
 static int fx_on_draw(const KVertex *v, uint32_t nv) {
@@ -1314,6 +2049,25 @@ static int fx_on_draw(const KVertex *v, uint32_t nv) {
         g_fx.rt_ao = getenv("GT_RTAO") ? atoi(getenv("GT_RTAO")) : 4;
         if (g_fx.rt_ao < 0) g_fx.rt_ao = 0; if (g_fx.rt_ao > 64) g_fx.rt_ao = 64;
         g_fx.rt_rad = getenv("GT_RTAORAD") ? (float)atof(getenv("GT_RTAORAD")) : 12.0f;
+        /* bounced light (its strength: fx_mode): GT_RTGIRAYS (4), GT_RTGIREACH world units (25) */
+        g_fx.gi_rays = getenv("GT_RTGIRAYS") ? atoi(getenv("GT_RTGIRAYS")) : 4;
+        g_fx.gi_reach = getenv("GT_RTGIREACH") ? (float)atof(getenv("GT_RTGIREACH")) : 25.0f;
+        /* what sends light into it: lava and the like GT_RTGIEMIT percent of their colour (300), the lamps on what a bounce ray
+         * hits GT_RTGILAMPS percent (100); 0 = not. GT_RTGISRC=2: both in the right half of the picture only, 3: in every second band of 64 pixels (to compare) */
+        g_fx.gi_emit = getenv("GT_RTGIEMIT") ? (float)atof(getenv("GT_RTGIEMIT")) / 100 : 3.0f;
+        g_fx.gi_lamps = getenv("GT_RTGILAMPS") ? (float)atof(getenv("GT_RTGILAMPS")) / 100 : 1.0f;
+        g_fx.gi_split = getenv("GT_RTGISRC") ? atoi(getenv("GT_RTGISRC")) - 1 : 0;
+        if (g_fx.gi_split < 0 || g_fx.gi_split > 2) g_fx.gi_split = 0;
+        /* GT_RTGIBOUNCES: surfaces a ray visits (2; 1 = as before; -2: only what comes after the first, to look at), GT_RTGIACC: share of the new frame in the history, percent
+         * (12; 100 = no history). GT_RTGIBNC / GT_RTGIACCS = 2 / 3: the second bounce / the history in the right half / in bands
+         * only. GT_FXVIEW=20: where the history was kept (green) or not (red). GT_RTGITEST=1: the history pass without rays (Linux) */
+        g_fx.gi_bounces = getenv("GT_RTGIBOUNCES") ? atoi(getenv("GT_RTGIBOUNCES")) : 2;
+        if (!g_fx.gi_bounces) g_fx.gi_bounces = 1; if (g_fx.gi_bounces > 4) g_fx.gi_bounces = 4; if (g_fx.gi_bounces < -4) g_fx.gi_bounces = -4;
+        g_fx.gi_acc = getenv("GT_RTGIACC") ? (float)atof(getenv("GT_RTGIACC")) / 100 : 0.12f;
+        if (!(g_fx.gi_acc >= 0.02f)) g_fx.gi_acc = 0.02f; if (g_fx.gi_acc > 1) g_fx.gi_acc = 1;
+        g_fx.gi_bsplit = getenv("GT_RTGIBNC") ? atoi(getenv("GT_RTGIBNC")) - 1 : 0; if (g_fx.gi_bsplit < 0 || g_fx.gi_bsplit > 2) g_fx.gi_bsplit = 0;
+        g_fx.gi_asplit = getenv("GT_RTGIACCS") ? atoi(getenv("GT_RTGIACCS")) - 1 : 0; if (g_fx.gi_asplit < 0 || g_fx.gi_asplit > 2) g_fx.gi_asplit = 0;
+        g_fx.gi_test = getenv("GT_RTGITEST") != NULL;
         g_fx.sun = getenv("GT_RTSUN") ? (float)atof(getenv("GT_RTSUN")) / 100 : 0.45f;
         g_fx.sun_reach = getenv("GT_RTSUNREACH") ? (float)atof(getenv("GT_RTSUNREACH")) : 30.0f;
         g_fx.lmax = getenv("GT_FXLMAX") ? (float)atof(getenv("GT_FXLMAX")) : 16.0f;
@@ -1371,11 +2125,22 @@ static int fx_on_draw(const KVertex *v, uint32_t nv) {
     g_fx.ortho++;
     if (g_fx.applied || g_fx.persp < 8 || cur_rt != g_fx.scene) return 0;
     fx_apply(g_fx.scene, g_fx.zs);
+    ip_rec_fx();
     return 1;
 }
 
 static void fx_on_flip(Surface *s) {
     static int gen = -1; extern int g_rs_gen;
+    {   /* GT_PBRFLIP=N (test): materials on and off every N frames, as the menu does */
+        static int fl = -1; if (fl < 0) { const char *e = getenv("GT_PBRFLIP"); fl = e ? atoi(e) : 0; }
+        if (fl > 0 && g_fx.env && frame_no % fl == 0) { g_fx.pbr = !g_fx.pbr; LOG("[pbr] %s at frame %u\n", g_fx.pbr ? "on" : "off", frame_no); }
+        static int rfl = -1; if (rfl < 0) { const char *e = getenv("GT_REFLECTFLIP"); rfl = e ? atoi(e) : 0; }   /* the same for reflections */
+        static int rtf = -1; if (rtf < 0) { const char *e = getenv("GT_REFLECTRTFLIP"); rtf = e ? atoi(e) : 0; }   /* and for their traced rays */
+        if (rtf > 0 && frame_no % rtf == 0) g_wt.rt = !g_wt.rt;
+        if (rfl > 0 && g_fx.env && frame_no % rfl == 0) { g_wt.on = !g_wt.on; LOG("[fx] reflections %s at frame %u\n", g_wt.on ? "on" : "off", frame_no); }
+        static int sf = -1; if (sf < 0) { const char *e = getenv("GT_SMOOTHFLIP"); sf = e ? atoi(e) : 0; }   /* the same for smooth shading */
+        if (sf > 0 && g_fx.env && frame_no % sf == 0) { g_fx.smooth = g_sm.on = !g_sm.on; LOG("[fx] smooth %s at frame %u\n", g_sm.on ? "on" : "off", frame_no); }
+    }
     if (gen != g_rs_gen) {      /* changed in game: from the next frame on */
         if (gen >= 0 && g_fx.env) {
             fx_mode();
@@ -1387,7 +2152,7 @@ static void fx_on_flip(Surface *s) {
         gen = g_rs_gen;
     }
     if (!g_fx.on) return;
-    if (!g_fx.applied && g_fx.persp >= 8 && s == g_fx.scene) fx_apply(g_fx.scene, g_fx.zs);
+    if (!g_fx.applied && g_fx.persp >= 8 && s == g_fx.scene) { fx_apply(g_fx.scene, g_fx.zs); ip_rec_fx(); }
     rt_vk_frame(frame_no + 1);
     if (g_fx.log && frame_no % 300 == 150) {
         LOG("[fx] f%u: %d 3D draws, %d 2D draws, order %s%c%d; camera f %.1f %.1f centre %.1f %.1f zA %.4g zB %.4g\n", frame_no,
@@ -1396,6 +2161,8 @@ static void fx_on_flip(Surface *s) {
         LOG("[fx] f%u: w of the sampled vertices %.2f to %.2f\n", frame_no, g_fx.wmin, g_fx.wmax);
     }
     g_fx.late_n = g_fx.add_n = 0; g_fx.wmin = g_fx.wmax = 0; g_fx.nl = 0;
+    g_sm.nq = g_sm.nt = g_sm.have = g_sm.skipped = 0;
+    g_wt.nq = g_wt.nt = g_wt.have = 0;
     if (g_fx.late_fog) { ID3D11ShaderResourceView *none = NULL; ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &none); g_fx.late_fog = 0; }
     g_fx.persp = g_fx.ortho = g_fx.applied = g_fx.best_nv = g_fx.have_cam = 0;
     g_fx.order_n = 0; g_fx.order[0] = 0; g_fx.run = 0;
@@ -1404,9 +2171,486 @@ static void fx_on_flip(Surface *s) {
 
 /* ---------------- init ---------------- */
 
-/* The window shows either a DXGI swap chain (swap) or, with swap == NULL, the Vulkan one of vk_present.c. */
+#ifdef _WIN32
+static int display_hz(void); static int blur_on(void);
+static void pc_lock(void) { if (g_pc.cs_ok) EnterCriticalSection(&g_pc.cs); }
+static void pc_unlock(void) { if (g_pc.cs_ok) LeaveCriticalSection(&g_pc.cs); }
+static void pc_clear_queue(void) {   /* under the lock */
+    for (; g_pc.qn; g_pc.qn--, g_pc.qh = (g_pc.qh + 1) % PC_Q) g_pc.slot[g_pc.q[g_pc.qh]].busy--;
+}
+static DWORD WINAPI pc_thread(void *arg) {
+    (void)arg;
+    LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    int tick = 0, every = getenv("GT_PCVB") ? atoi(getenv("GT_PCVB")) : 1;   /* test: a picture every N refreshes (2: 72 Hz on a 144 Hz screen) */
+    if (every < 1 || every > 4) every = 1;
+    while (g_pc.run) {
+        IDXGIOutput *o = NULL;
+        pc_lock();
+        if (swap && (!g_pc.out || tick % 300 == 0)) {   /* the screen the window is on now */
+            IDXGIOutput *n = NULL;
+            if (SUCCEEDED(IDXGISwapChain_GetContainingOutput(swap, &n))) { if (g_pc.out) IDXGIOutput_Release(g_pc.out); g_pc.out = n; }
+        }
+        if ((o = g_pc.out) != NULL) IDXGIOutput_AddRef(o);
+        pc_unlock();
+        tick++;
+        for (int v = 0; v < every; v++)
+            if (!o || FAILED(IDXGIOutput_WaitForVBlank(o))) { Sleep(g_pc.period > 1 ? (DWORD)(g_pc.period / every) : 7); }
+        if (o) IDXGIOutput_Release(o);
+        QueryPerformanceCounter(&t1);
+        double dt = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart;
+        t0 = t1;
+        {   /* the refresh period: the median of the last 15 waits (a late wake-up does not count; a new screen does within 8) */
+            static double h[15]; static int hn, init;
+            if (!init) { for (int i = 0; i < 15; i++) h[i] = g_pc.period; init = 1; }
+            if (dt > g_pc.period * 1.5 && dt < g_pc.period * 4) g_pc.late += (uint32_t)(dt / g_pc.period + 0.5) - 1;
+            if (dt > 1 && dt < 50) h[hn++ % 15] = dt;
+            double c[15]; memcpy(c, h, sizeof c);
+            for (int i = 1; i < 15; i++) for (int j = i; j > 0 && c[j - 1] > c[j]; j--) { double x = c[j]; c[j] = c[j - 1]; c[j - 1] = x; }
+            g_pc.period = c[7];
+        }
+        pc_lock();
+        while (g_pc.qn > (g_pc.keep ? g_pc.keep : 5)) { g_pc.slot[g_pc.q[g_pc.qh]].busy--; g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--; g_pc.drop++; }   /* behind: catch up */
+        if (swap && g_pc.qn) {
+            int k = g_pc.q[g_pc.qh];
+            g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--;
+            ID3D11Texture2D *bb = NULL;
+            if (SUCCEEDED(IDXGISwapChain_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&bb))) {
+                D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(bb, &d);
+                if (d.Width == g_pc.slot[k].w && d.Height == g_pc.slot[k].h && d.Format == g_pc.slot[k].fmt) {
+                    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_pc.slot[k].tex);
+                    ID3D11Texture2D_Release(bb);
+                    IDXGISwapChain_Present(swap, 0, 0);
+                    g_pc.shown++;
+                } else ID3D11Texture2D_Release(bb);
+            }
+            g_pc.slot[k].busy--;
+        } else g_pc.repeat++;
+        pc_unlock();
+    }
+    return 0;
+}
+static void pc_start(void) {
+    if (!g_pc.cs_ok) { InitializeCriticalSection(&g_pc.cs); g_pc.cs_ok = 1; }
+    ID3D10Multithread *mt = NULL;   /* the pacer copies and presents on the same context: every call one at a time */
+    if (SUCCEEDED(ID3D11Device_QueryInterface(dev, &IID_ID3D10Multithread, (void **)&mt))) {
+        ID3D10Multithread_SetMultithreadProtected(mt, TRUE); ID3D10Multithread_Release(mt);
+    } else LOG("[ip] no multithread protection\n");
+    if (g_pc.period < 1) g_pc.period = 1000.0 / display_hz();
+    g_pc.ph = 0; g_pc.fdt = 0; g_pc.last.QuadPart = 0;
+    g_pc.run = 1;
+    g_pc.th = CreateThread(NULL, 0, pc_thread, NULL, 0, NULL);
+    if (g_pc.th) SetThreadPriority(g_pc.th, THREAD_PRIORITY_TIME_CRITICAL);
+    LOG("[ip] pacer on: screen %.2f Hz\n", 1000.0 / g_pc.period);
+}
+static void pc_stop(void) {
+    g_pc.run = 0;
+    if (g_pc.th) { WaitForSingleObject(g_pc.th, 1000); CloseHandle(g_pc.th); g_pc.th = NULL; }
+    pc_clear_queue();
+    if (g_pc.out) { IDXGIOutput_Release(g_pc.out); g_pc.out = NULL; }
+    for (int i = 0; i < PC_SLOTS; i++) {
+        if (g_pc.slot[i].rtv) ID3D11RenderTargetView_Release(g_pc.slot[i].rtv);
+        if (g_pc.slot[i].tex) ID3D11Texture2D_Release(g_pc.slot[i].tex);
+        memset(&g_pc.slot[i], 0, sizeof g_pc.slot[i]);
+    }
+    if (g_pc.real && !g_hdr.on) {
+        if (g_hdr.real_srv) { ID3D11ShaderResourceView_Release(g_hdr.real_srv); g_hdr.real_srv = NULL; g_hdr.srv_of = NULL; }
+        ID3D11Texture2D_Release(g_pc.real); g_pc.real = NULL;
+    }
+    LOG("[ip] pacer off\n");
+}
+/* A free slot of the back buffer's size, reserved (busy 1). Without one the oldest waiting pictures go. */
+static int pc_take(void) {
+    pc_lock();
+    for (;;) {
+        for (int n = 0; n < PC_SLOTS; n++) {
+            int i = (g_pc.next + n) % PC_SLOTS;
+            if (g_pc.slot[i].busy) continue;
+            DXGI_FORMAT fmt = g_hdr.on ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+            if (!g_pc.slot[i].tex || g_pc.slot[i].w != bb_w || g_pc.slot[i].h != bb_h || g_pc.slot[i].fmt != fmt) {
+                if (g_pc.slot[i].rtv) ID3D11RenderTargetView_Release(g_pc.slot[i].rtv);
+                if (g_pc.slot[i].tex) ID3D11Texture2D_Release(g_pc.slot[i].tex);
+                memset(&g_pc.slot[i], 0, sizeof g_pc.slot[i]);
+                D3D11_TEXTURE2D_DESC d = {bb_w, bb_h, 1, 1, fmt, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+                if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_pc.slot[i].tex)) ||
+                    FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_pc.slot[i].tex, NULL, &g_pc.slot[i].rtv))) { pc_unlock(); return -1; }
+                g_pc.slot[i].w = bb_w; g_pc.slot[i].h = bb_h; g_pc.slot[i].fmt = fmt;
+            }
+            g_pc.slot[i].busy = 1; g_pc.next = (i + 1) % PC_SLOTS;
+            pc_unlock();
+            return i;
+        }
+        if (!g_pc.qn) { pc_unlock(); return -1; }
+        g_pc.slot[g_pc.q[g_pc.qh]].busy--; g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--; g_pc.drop++;
+    }
+}
+/* The times of this frame's pictures: one every refresh, a running phase so the steps stay even. */
+static int pc_times(float *ts) {
+    LARGE_INTEGER now;
+    if (!g_pc.f.QuadPart) QueryPerformanceFrequency(&g_pc.f);
+    QueryPerformanceCounter(&now);
+    double dt = g_pc.last.QuadPart ? (double)(now.QuadPart - g_pc.last.QuadPart) * 1000.0 / g_pc.f.QuadPart : 1000.0 / 60;
+    g_pc.last = now;
+    if (dt < 8) dt = 8;
+    if (dt > 50) dt = 50;
+    {   /* the median of the last 9: follows a new rate within a few frames, not one slow frame */
+        static double h[9]; static int hn;
+        if (g_pc.fdt <= 0) for (int i = 0; i < 9; i++) h[i] = dt;
+        h[hn++ % 9] = dt;
+        double c[9]; memcpy(c, h, sizeof c);
+        for (int i = 1; i < 9; i++) for (int j = i; j > 0 && c[j - 1] > c[j]; j--) { double x = c[j]; c[j] = c[j - 1]; c[j - 1] = x; }
+        g_pc.fdt = c[4];
+    }
+    double st = g_pc.period / g_pc.fdt;
+    if (st < 0.125) st = 0.125;
+    if (st > 1) st = 1;
+    if (g_pc.ph <= 0 || g_pc.ph > 1) g_pc.ph = st;
+    int n = 0;
+    while (g_pc.ph <= 1.0001 && n < 8) {
+        ts[n++] = (float)g_pc.ph;
+        if (g_pc.tn < 16) g_pc.tlog[g_pc.tn++] = (float)g_pc.ph;
+        g_pc.ph += st;
+    }
+    g_pc.ph -= 1;
+    return n;
+}
+/* GT_FG=3 at bb_present: the real frame into a slot, this frame's pictures into the queue. */
+static void pc_present(void) {
+    if (!g_pc.built) {   /* no pictures of ours this frame (movies, menus before the first flip): the real one at each time */
+        float ts[8];
+        g_pc.nb = pc_times(ts);
+        for (int i = 0; i < g_pc.nb; i++) g_pc.batch[i] = -1;
+    }
+    int rs = -1, need = 0;
+    for (int i = 0; i < g_pc.nb; i++) need |= g_pc.batch[i] < 0;
+    if (need && g_pc.real && (rs = pc_take()) >= 0) {
+        if (g_hdr.on) hdr_convert(g_hdr.real_srv, g_pc.slot[rs].rtv, g_hdr.d3);
+        else ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_pc.slot[rs].tex, (ID3D11Resource *)g_pc.real);
+    }
+    ID3D11DeviceContext_Flush(ctx);
+    pc_lock();
+    for (int i = 0; i < g_pc.nb; i++) {
+        int k = g_pc.batch[i] < 0 ? rs : g_pc.batch[i];
+        if (k < 0) continue;
+        if (g_pc.qn == PC_Q) { g_pc.slot[g_pc.q[g_pc.qh]].busy--; g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--; g_pc.drop++; }
+        g_pc.q[(g_pc.qh + g_pc.qn++) % PC_Q] = k; g_pc.slot[k].busy++;
+    }
+    for (int i = 0; i < g_pc.nb; i++) if (g_pc.batch[i] >= 0) g_pc.slot[g_pc.batch[i]].busy--;   /* the reservations */
+    if (rs >= 0) g_pc.slot[rs].busy--;
+    int qn = g_pc.qn;
+    pc_unlock();
+    /* About one frame's pictures should wait: more, and the next frame gets a little fewer; less, a little more. Small
+     * enough (a 30th of a frame) not to be seen, large enough that the pacer neither throws pictures away nor runs dry.
+     * Checked in an offline model (75 to 240 Hz, game frames +-4 ms): under 1% refreshes without a new picture. */
+    {   /* the targets follow the pictures per frame (k: 2.4 at 144 Hz, 4 at 240) */
+        int c = (int)ceil(g_pc.fdt / g_pc.period);
+        if (qn > c + 1) g_pc.ph += 0.03;
+        else if (qn < c - 1 && g_pc.ph > 0.04) g_pc.ph -= 0.03;
+        g_pc.keep = c + 3;
+    }
+    g_pc.built = 0; g_pc.nb = 0;
+}
+#endif
+
+/* ---------------- HDR (GT_HDR=1; 2 = also on a screen without HDR, for tests) ----------------
+ * Settings: GT_HDRWHITE paper white in nits (0 or unset: Windows' own SDR white level for that screen), GT_HDRHL highlights 0 off,
+ * 1 medium (default), 2 strong. Only on the DXGI picture: AMD's frame generation and FSR 3 upscaling show through Vulkan, SDR there. */
+static const char *hdr_ps_src =
+    "Texture2D tx : register(t0); cbuffer H : register(b0) { float4 h; };\n"   /* x paper / 80, y peak / paper - 1 (0: none), z knee */
+    "float4 main(float4 pos:SV_Position, float2 uv:TEXCOORD0) : SV_Target {\n"
+    "  float3 c = tx.Load(int3(pos.xy, 0)).rgb;\n"
+    "  float3 l = pow(max(c, 1e-5), 2.2);\n"                                    /* a 2.2 curve: blacks stay black (not the sRGB toe) */
+    "  float y = max(l.r, max(l.g, l.b));\n"                                   /* the brightest channel: orange fire and coloured magic count, not only white */
+    "  float e = max(y - h.z, 0) / (1 - h.z);\n"                                /* 0 below the knee, 1 at full SDR level */
+    "  float k = 1 + h.y * e * e / max(y, 1e-4);\n"                             /* level y + (peak/paper - 1) e^2: smooth at the knee, peak at full */
+    "  return float4(l * k * h.x, 1); }\n";
+/* SDR picture src -> scRGB into dst (back buffer size). expand: the highlights of a 3D frame; menus and movies stay at paper white. */
+static void hdr_convert(ID3D11ShaderResourceView *src, ID3D11RenderTargetView *dst, int expand) {
+    if (!src || !dst || g_hdr.failed) return;
+    if (!g_hdr.ps) {
+        ID3DBlob *b = compile(hdr_ps_src, "ps_5_0");
+        if (b) { ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_hdr.ps); ID3D10Blob_Release(b); }
+        D3D11_BUFFER_DESC bd = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+        ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_hdr.cb);
+        if (!g_hdr.ps || !g_hdr.cb) { g_hdr.failed = 1; LOG("[hdr] shader failed\n"); return; }
+    }
+    float c[4] = { g_hdr.paper / 80.0f, expand && g_hdr.peak > g_hdr.paper ? g_hdr.peak / g_hdr.paper - 1 : 0, g_hdr.knee, 0 };
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_hdr.cb, 0, NULL, c, 0, 0);
+    D3D11_VIEWPORT vp = {0, 0, (float)bb_w, (float)bb_h, 0, 1};
+    ID3D11ShaderResourceView *none = NULL;
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &dst, NULL);
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    ID3D11DeviceContext_OMSetBlendState(ctx, NULL, NULL, 0xFFFFFFFF);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+    ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, g_hdr.ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &g_hdr.cb);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &src);
+    ID3D11DeviceContext_Draw(ctx, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &none);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    dc_gen++;
+}
+/* An SDR texture of the back buffer's size to draw into and read from (ours before conversion, the test). */
+static int hdr_tmp(void) {
+    if (g_hdr.tmp && g_hdr.tw == bb_w && g_hdr.th == bb_h) return 1;
+    if (g_hdr.tmp_rtv) ID3D11RenderTargetView_Release(g_hdr.tmp_rtv);
+    if (g_hdr.tmp_srv) ID3D11ShaderResourceView_Release(g_hdr.tmp_srv);
+    if (g_hdr.tmp) ID3D11Texture2D_Release(g_hdr.tmp);
+    g_hdr.tmp = NULL; g_hdr.tmp_rtv = NULL; g_hdr.tmp_srv = NULL;
+    D3D11_TEXTURE2D_DESC d = {bb_w, bb_h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_hdr.tmp))) return 0;
+    ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_hdr.tmp, NULL, &g_hdr.tmp_rtv);
+    ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)g_hdr.tmp, NULL, &g_hdr.tmp_srv);
+    g_hdr.tw = bb_w; g_hdr.th = bb_h;
+    return g_hdr.tmp_rtv && g_hdr.tmp_srv;
+}
+/* The levels from the settings and the screen. */
+static void hdr_levels(void) {
+    extern int g_rs_gen;
+    static float set_white, set_peak;
+    if (g_hdr.gen != g_rs_gen) {
+        const char *e = getenv("GT_HDR"), *w = getenv("GT_HDRWHITE"), *h = getenv("GT_HDRHL"), *t = getenv("GT_HDRTEST"), *pk = getenv("GT_HDRPEAK");
+        g_hdr.want = e && (*e == '1' || *e == '2'); g_hdr.force = (e && *e == '2') || getenv("GT_HDRFORCE");   /* GT_HDRFORCE: tests, the menu's On on an SDR screen */
+        set_white = w ? (float)atof(w) : 0; set_peak = pk ? (float)atof(pk) : 0;
+        g_hdr.hl = h && *h ? atoi(h) : 1;
+        g_hdr.test = t ? atoi(t) : 0;
+        g_hdr.gen = g_rs_gen; g_hdr.tick = 0;
+    }
+    float white = set_white >= 40 ? set_white : g_hdr.disp_hdr && g_hdr.disp_white >= 40 ? g_hdr.disp_white : 200;
+    float peak = set_peak >= 80 ? set_peak : g_hdr.disp_hdr && g_hdr.disp_peak >= 80 ? g_hdr.disp_peak : 400;
+    if (peak < white) peak = white;
+    g_hdr.paper = white;
+    g_hdr.peak = g_hdr.hl <= 0 ? white : g_hdr.hl == 1 ? white + 0.5f * (peak - white) : peak;
+    g_hdr.knee = g_hdr.hl >= 2 ? 0.55f : 0.65f;
+}
+#ifdef _WIN32
+static void make_bb_rtv(void);
+/* Windows' SDR white level for the screen named gdi (\\.\DISPLAYn), in nits; 0 if unknown. */
+static float hdr_sdr_white(const WCHAR *gdi) {
+    UINT32 np = 0, nm = 0; float w = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || !np) return 0;
+    DISPLAYCONFIG_PATH_INFO *p = calloc(np, sizeof *p); DISPLAYCONFIG_MODE_INFO *m = calloc(nm ? nm : 1, sizeof *m);
+    if (p && m && QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, p, &nm, m, NULL) == ERROR_SUCCESS)
+        for (UINT32 i = 0; i < np; i++) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME sn; memset(&sn, 0, sizeof sn);
+            sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof sn;
+            sn.header.adapterId = p[i].sourceInfo.adapterId; sn.header.id = p[i].sourceInfo.id;
+            if (DisplayConfigGetDeviceInfo(&sn.header) != ERROR_SUCCESS || wcscmp(sn.viewGdiDeviceName, gdi)) continue;
+            DISPLAYCONFIG_SDR_WHITE_LEVEL wl; memset(&wl, 0, sizeof wl);
+            wl.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL; wl.header.size = sizeof wl;
+            wl.header.adapterId = p[i].targetInfo.adapterId; wl.header.id = p[i].targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS) w = wl.SDRWhiteLevel / 1000.0f * 80;
+            break;
+        }
+    free(p); free(m);
+    return w;
+}
+/* Is the screen the window is on in HDR mode now (Windows HDR on)? Its peak and SDR white too. */
+static void hdr_display(void) {
+    IDXGIOutput *o = NULL; IDXGIOutput6 *o6 = NULL;
+    g_hdr.disp_hdr = 0;
+    if (!swap || !g_hwnd) return;
+    {   /* the monitor Windows puts the window on, found among the outputs of every adapter (the screen may hang on another GPU) */
+        HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+        IDXGIFactory1 *fac = NULL;
+        if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&fac))) return;
+        IDXGIAdapter1 *a = NULL;
+        for (UINT i = 0; !o && IDXGIFactory1_EnumAdapters1(fac, i, &a) == S_OK; i++) {
+            IDXGIOutput *t = NULL;
+            for (UINT j = 0; !o && IDXGIAdapter1_EnumOutputs(a, j, &t) == S_OK; j++) {
+                DXGI_OUTPUT_DESC od;
+                if (SUCCEEDED(IDXGIOutput_GetDesc(t, &od)) && od.Monitor == mon) o = t; else IDXGIOutput_Release(t);
+            }
+            IDXGIAdapter1_Release(a);
+        }
+        IDXGIFactory1_Release(fac);
+        if (!o) return;
+    }
+    if (SUCCEEDED(IDXGIOutput_QueryInterface(o, &IID_IDXGIOutput6, (void **)&o6))) {
+        DXGI_OUTPUT_DESC1 d;
+        if (SUCCEEDED(IDXGIOutput6_GetDesc1(o6, &d))) {
+            g_hdr.disp_hdr = d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+            g_hdr.disp_peak = d.MaxLuminance;
+            g_hdr.disp_white = g_hdr.disp_hdr ? hdr_sdr_white(d.DeviceName) : 0;
+        }
+        IDXGIOutput6_Release(o6);
+    }
+    IDXGIOutput_Release(o);
+}
+/* Once a frame, after the present: HDR on or off as the setting and the screen say (moving the window to another screen counts). */
+static void hdr_check(void) {
+    int was_gen = g_hdr.gen;
+    hdr_levels();
+    if (!g_hdr.want && !g_hdr.on) return;   /* off (the default): no screen checks */
+    if (g_hdr.tick++ % 120 == 0 || was_gen != g_hdr.gen) { int dh = g_hdr.disp_hdr; LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0); hdr_display(); QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
+        { static int lg; if (lg++ < 3) LOG("[hdr] screen check %.2f ms\n", (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart); } hdr_levels(); if (dh != g_hdr.disp_hdr) { RECT wr = {0}; GetWindowRect(g_hwnd, &wr);
+        LOG("[hdr] screen: HDR %d, peak %.0f, SDR white %.0f nits (window %ld,%ld to %ld,%ld)\n", g_hdr.disp_hdr, g_hdr.disp_peak, g_hdr.disp_white, wr.left, wr.top, wr.right, wr.bottom); } }
+    int on = g_hdr.want && swap && (g_hdr.disp_hdr || g_hdr.force);
+    if (on == g_hdr.on) return;
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    if (bb_rtv) { ID3D11RenderTargetView_Release(bb_rtv); bb_rtv = NULL; }
+    if (g_hdr.rtv) { ID3D11RenderTargetView_Release(g_hdr.rtv); g_hdr.rtv = NULL; }
+    pc_lock();
+    pc_clear_queue();
+    HRESULT hr = IDXGISwapChain_ResizeBuffers(swap, 0, 0, 0, on ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+    IDXGISwapChain3 *s3 = NULL;
+    if (SUCCEEDED(hr) && SUCCEEDED(IDXGISwapChain_QueryInterface(swap, &IID_IDXGISwapChain3, (void **)&s3))) {
+        DXGI_COLOR_SPACE_TYPE cs = on ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        UINT sup = 0;
+        if (SUCCEEDED(IDXGISwapChain3_CheckColorSpaceSupport(s3, cs, &sup)) && (sup & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT))
+            hr = IDXGISwapChain3_SetColorSpace1(s3, cs);
+        else if (on) hr = E_FAIL;
+        IDXGISwapChain3_Release(s3);
+    } else if (on) hr = E_FAIL;
+    if (FAILED(hr) && on) {
+        LOG("[hdr] this screen or driver takes no scRGB picture (%08lX): SDR\n", hr);
+        IDXGISwapChain_ResizeBuffers(swap, 0, 0, 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+        g_hdr.want = 0; on = 0;   /* until the settings change */
+    }
+    pc_unlock();
+    g_hdr.on = on;
+    make_bb_rtv();
+    dc_gen++;
+    LOG("[hdr] %s: paper white %.0f nits, highlights up to %.0f (screen: HDR %d, peak %.0f, SDR white %.0f)\n", on ? "on" : "off",
+        g_hdr.paper, g_hdr.peak, g_hdr.disp_hdr, g_hdr.disp_peak, g_hdr.disp_white);
+}
+#endif
+static float hdr_half(uint16_t h) {
+    int e = (h >> 10) & 31; float m = (float)(h & 1023), v;
+    v = e == 0 ? ldexpf(m, -24) : e == 31 ? 65504.0f : ldexpf(m + 1024, e - 25);
+    return h & 0x8000 ? -v : v;
+}
+/* GT_HDRTEST=N (with GT_SHOTFROM): every N frames the shown SDR picture converted into an FP16 texture and read back: the brightest
+ * pixel and the share above paper white in the log, and out\shots\hdr_fNNNNN.bmp = the FP16 picture made SDR again (x 80 / paper, 2.2),
+ * next to the SDR one (sdr_fNNNNN.bmp). With GT_HDRWHITE=80 GT_HDRHL=0 the two must be the same. Runs on any screen, also on Linux. */
+static void hdr_test(void) {
+    static ID3D11Texture2D *tt; static ID3D11RenderTargetView *trtv; static UINT w, h;
+    hdr_levels();
+    ID3D11Texture2D *src = bb_texture();
+    if (!src || !hdr_tmp()) { if (src) ID3D11Texture2D_Release(src); return; }
+    D3D11_TEXTURE2D_DESC sd; ID3D11Texture2D_GetDesc(src, &sd);
+    if (sd.Format != DXGI_FORMAT_B8G8R8A8_UNORM || sd.Width != bb_w || sd.Height != bb_h) { ID3D11Texture2D_Release(src); return; }
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_hdr.tmp, (ID3D11Resource *)src);
+    ID3D11Texture2D_Release(src);
+    if (!tt || w != bb_w || h != bb_h) {
+        if (trtv) ID3D11RenderTargetView_Release(trtv);
+        if (tt) ID3D11Texture2D_Release(tt);
+        tt = NULL; trtv = NULL;
+        D3D11_TEXTURE2D_DESC d = {bb_w, bb_h, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &tt))) return;
+        ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)tt, NULL, &trtv);
+        w = bb_w; h = bb_h;
+    }
+    int d3 = gpu_scene_draws >= 300;
+    hdr_convert(g_hdr.tmp_srv, trtv, d3);
+    D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(tt, &d);
+    d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D *st = NULL;
+    if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &st))) return;
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)st, (ID3D11Resource *)tt);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+        uint8_t *out = malloc((size_t)w * h * 4), *mask = malloc((size_t)w * h * 4);
+        double over = 0; float top = 0;
+        for (UINT y = 0; out && y < h; y++) {
+            const uint16_t *row = (const uint16_t *)((const uint8_t *)m.pData + (size_t)y * m.RowPitch);
+            for (UINT x = 0; x < w; x++) {
+                float c[3] = { hdr_half(row[x * 4]), hdr_half(row[x * 4 + 1]), hdr_half(row[x * 4 + 2]) };
+                float nits = 80 * (0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]);
+                if (nits > top) top = nits;
+                if (nits > g_hdr.paper * 1.02f) over++;
+                if (mask) {   /* boosted pixels in red over a grey picture: the light against the same pixel at paper white (max channel) */
+                    float mx = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
+                    float sd = mx * 80 / g_hdr.paper;
+                    uint8_t *q = mask + ((size_t)y * w + x) * 4;
+                    uint8_t g = (uint8_t)(powf(sd > 1 ? 1 : sd, 1 / 2.2f) * 120);
+                    q[0] = q[1] = q[2] = g; q[3] = 255;
+                    if (sd > 1.01f) { q[2] = 255; q[1] = q[0] = (uint8_t)(g / 3); }
+                }
+                uint8_t *o = out + ((size_t)y * w + x) * 4;
+                for (int k = 0; k < 3; k++) {
+                    float v = c[k] * 80 / g_hdr.paper; v = v < 0 ? 0 : v > 1 ? 1 : v;
+                    o[2 - k] = (uint8_t)(powf(v, 1 / 2.2f) * 255 + 0.5f);   /* BGR */
+                }
+                o[3] = 255;
+            }
+        }
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)st, 0);
+        LOG("[hdr] test f%u (%s frame): brightest %.0f nits, %.2f%% above paper white %.0f (highlights up to %.0f)\n", frame_no, d3 ? "3D" : "2D",
+            top, 100.0 * over / ((double)w * h), g_hdr.paper, g_hdr.peak);
+        const char *dir = getenv("GT_SHOTDIR") ? getenv("GT_SHOTDIR") : "out\\shots";
+        CreateDirectoryA(dir, NULL);
+        char path[MAX_PATH];
+        snprintf(path, sizeof path, "%s\\hdr_f%05u.bmp", dir, frame_no);
+        FILE *f = out ? fopen(path, "wb") : NULL;
+        if (f) {
+            uint32_t sz = w * h * 4, v; uint8_t hd[54] = {'B', 'M'};
+            v = 54 + sz; memcpy(hd + 2, &v, 4); v = 54; memcpy(hd + 10, &v, 4); v = 40; memcpy(hd + 14, &v, 4);
+            memcpy(hd + 18, &w, 4); int32_t nh = -(int32_t)h; memcpy(hd + 22, &nh, 4); hd[26] = 1; hd[28] = 32; memcpy(hd + 34, &sz, 4);
+            fwrite(hd, 1, 54, f); fwrite(out, 1, sz, f); fclose(f);
+        }
+        free(out);
+        snprintf(path, sizeof path, "%s\\mask_f%05u.bmp", dir, frame_no);
+        if (mask && (f = fopen(path, "wb")) != NULL) {
+            uint32_t sz = w * h * 4, v; uint8_t hd[54] = {'B', 'M'};
+            v = 54 + sz; memcpy(hd + 2, &v, 4); v = 54; memcpy(hd + 10, &v, 4); v = 40; memcpy(hd + 14, &v, 4);
+            memcpy(hd + 18, &w, 4); int32_t nh = -(int32_t)h; memcpy(hd + 22, &nh, 4); hd[26] = 1; hd[28] = 32; memcpy(hd + 34, &sz, 4);
+            fwrite(hd, 1, 54, f); fwrite(mask, 1, sz, f); fclose(f);
+        }
+        free(mask);
+        /* the SDR picture it came from */
+        ID3D11Texture2D_GetDesc(g_hdr.tmp, &d);
+        d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D *s2 = NULL;
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &s2))) {
+            ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)s2, (ID3D11Resource *)g_hdr.tmp);
+            if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)s2, 0, D3D11_MAP_READ, 0, &m))) {
+                snprintf(path, sizeof path, "%s\\sdr_f%05u.bmp", dir, frame_no);
+                if ((f = fopen(path, "wb")) != NULL) {
+                    uint32_t sz = w * h * 4, v; uint8_t hd[54] = {'B', 'M'};
+                    v = 54 + sz; memcpy(hd + 2, &v, 4); v = 54; memcpy(hd + 10, &v, 4); v = 40; memcpy(hd + 14, &v, 4);
+                    memcpy(hd + 18, &w, 4); int32_t nh = -(int32_t)h; memcpy(hd + 22, &nh, 4); hd[26] = 1; hd[28] = 32; memcpy(hd + 34, &sz, 4);
+                    fwrite(hd, 1, 54, f);
+                    for (UINT y = 0; y < h; y++) fwrite((uint8_t *)m.pData + (size_t)y * m.RowPitch, 1, w * 4, f);
+                    fclose(f);
+                }
+                ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)s2, 0);
+            }
+            ID3D11Texture2D_Release(s2);
+        }
+    }
+    ID3D11Texture2D_Release(st);
+}
+
+/* The window shows either a DXGI swap chain (swap) or, with swap == NULL, the Vulkan one of vk_present.c. With the pacer
+ * (GT_FG=3) the game draws into g_pc.real instead. */
 static ID3D11Texture2D *bb_texture(void) {     /* release it after use */
     ID3D11Texture2D *bb = NULL;
+#ifdef _WIN32
+    if ((g_pc.on || g_hdr.on) && swap) {
+        ID3D11Texture2D *sb = NULL; D3D11_TEXTURE2D_DESC d, r;
+        if (FAILED(IDXGISwapChain_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&sb))) return NULL;
+        ID3D11Texture2D_GetDesc(sb, &d);
+        ID3D11Texture2D_Release(sb);
+        if (g_pc.real) { ID3D11Texture2D_GetDesc(g_pc.real, &r); if (r.Width != d.Width || r.Height != d.Height) { ID3D11Texture2D_Release(g_pc.real); g_pc.real = NULL; } }
+        if (!g_pc.real) {
+            d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; d.Usage = D3D11_USAGE_DEFAULT; d.CPUAccessFlags = 0; d.MiscFlags = 0;
+            d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;   /* the game's picture stays SDR (an FP16 swap chain with HDR) */
+            if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_pc.real))) return NULL;
+        }
+        if (g_hdr.srv_of != g_pc.real) {
+            if (g_hdr.real_srv) ID3D11ShaderResourceView_Release(g_hdr.real_srv);
+            g_hdr.real_srv = NULL;
+            ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)g_pc.real, NULL, &g_hdr.real_srv);
+            g_hdr.srv_of = g_pc.real;
+        }
+        ID3D11Texture2D_AddRef(g_pc.real);
+        return g_pc.real;
+    }
+#endif
     if (swap) IDXGISwapChain_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&bb);
     else if ((bb = vkp_backbuffer()) != NULL) ID3D11Texture2D_AddRef(bb);
     return bb;
@@ -1447,15 +2691,24 @@ static void swap_no_alt_enter(void) {   /* Alt+Enter is ours (borderless), not D
 static void bb_drop(void) {
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
     if (bb_rtv) { ID3D11RenderTargetView_Release(bb_rtv); bb_rtv = NULL; }
+    if (g_hdr.rtv) { ID3D11RenderTargetView_Release(g_hdr.rtv); g_hdr.rtv = NULL; }
+    g_hdr.on = 0;   /* a new swap chain starts SDR */
+    pc_lock();
+    pc_clear_queue();
+    if (g_pc.out) { IDXGIOutput_Release(g_pc.out); g_pc.out = NULL; }
     if (swap) { IDXGISwapChain_Release(swap); swap = NULL; }
+    pc_unlock();
     ID3D11DeviceContext_ClearState(ctx);
     ID3D11DeviceContext_Flush(ctx);
 }
 
+static int g_vk_was_open;   /* the window has shown a Vulkan picture: on some drivers DXGI cannot have it back (see present_path) */
 static int dxgi_open(void) {
     IDXGIDevice *xd = NULL; IDXGIAdapter *ad = NULL; IDXGIFactory *fac = NULL;
     DXGI_SWAP_CHAIN_DESC sd = swap_desc();
     HRESULT hr = ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice, (void **)&xd);
+    { static int tf = -1; if (tf < 0) { const char *e = getenv("GT_DXGIFAIL"); tf = e && *e == '1'; }   /* test: behave like those drivers */
+      if (tf && g_vk_was_open) { if (SUCCEEDED(hr)) IDXGIDevice_Release(xd); hr = E_ACCESSDENIED; } }
     if (SUCCEEDED(hr)) { hr = IDXGIDevice_GetAdapter(xd, &ad); IDXGIDevice_Release(xd); }
     if (SUCCEEDED(hr)) { hr = IDXGIAdapter_GetParent(ad, &IID_IDXGIFactory, (void **)&fac); IDXGIAdapter_Release(ad); }
     if (SUCCEEDED(hr)) { hr = IDXGIFactory_CreateSwapChain(fac, (IUnknown *)dev, &sd, &swap); IDXGIFactory_Release(fac); }
@@ -1466,27 +2719,54 @@ static int dxgi_open(void) {
 }
 
 /* GT_PRESENT=vulkan: the picture goes out through Vulkan. Checked once a frame, so it can change in game; when Vulkan
- * cannot do it or breaks, DXGI takes over until the setting changes again. */
+ * cannot do it or breaks, DXGI takes over until the setting changes again.
+ * The way back can fail: where the driver presents Vulkan itself (not through DXGI), a window that has shown a Vulkan
+ * picture refuses a new DXGI swap chain (access denied). Then no picture was shown any more while the game ran on
+ * (GitHub issue 9: the settings page "froze" after frame generation was switched off). vk_stay: from then on the
+ * window keeps the Vulkan picture, without made-up frames when frame generation is off. */
+static int vk_plain_open(UINT w, UINT h) {
+    if (!vkp_open(dev, ctx, g_hwnd, w, h)) return 0;
+    make_bb_rtv();
+    return 1;
+}
 static void present_path(void) {
-    static int gen = -1, want, fg, broken; extern int g_rs_gen;
+    static int gen = -1, want, fg, broken, vk_stay; extern int g_rs_gen;
     if (gen != g_rs_gen) {
-        const char *e = getenv("GT_PRESENT"), *f = getenv("GT_FG");
-        int nf = f && *f == '1', w = nf || (e && (*e == 'v' || *e == 'V'));
+        const char *e = getenv("GT_PRESENT"), *f = getenv("GT_FG"), *ip = getenv("GT_INTERP");
+        int nf = ip && *ip == '1' ? 2 : f && (*f == '1' || *f == '2') ? *f - '0' : 0, w = nf || (e && (*e == 'v' || *e == 'V'));
+        if (f && *f == '3') {   /* Recomp at the screen's rate needs DXGI (its pacer); with blur or FSR 3 upscaling AMD's makes the frames */
+            nf = blur_on() || g_up.want ? 1 : 0;
+            w = nf;
+        }
+        if (vk_stay) w = 1;
         if (w != want || nf != fg) {
             broken = 0;
-            if (!swap && want && w) { bb_drop(); vkp_close(); dxgi_open(); }       /* frame generation on or off: open it anew */
+            if (!swap && want && w) {                                               /* frame generation on or off: open it anew */
+                UINT bw = bb_w, bh = bb_h;
+                bb_drop(); vkp_close();
+                if (vk_stay) { if (!vk_plain_open(bw, bh)) LOG("[gpu] the Vulkan picture did not reopen\n"); }
+                else if (!dxgi_open()) { vk_stay = 1; LOG("[gpu] DXGI does not come back on this window: the picture stays on Vulkan\n"); if (!vk_plain_open(bw, bh)) LOG("[gpu] the Vulkan picture did not reopen\n"); }
+            }
         }
         want = w; fg = nf; gen = g_rs_gen;
     }
     if (swap && want && !broken) {
         UINT w = bb_w, h = bb_h;
         bb_drop();
-        if (vkp_open(dev, ctx, g_hwnd, w, h)) { make_bb_rtv(); return; }
+        if (vkp_open(dev, ctx, g_hwnd, w, h)) { g_vk_was_open = 1; make_bb_rtv(); return; }
         broken = 1;
         LOG("[gpu] no Vulkan picture here: D3D11 shows it\n");
         dxgi_open();
-    } else if (!swap && !want) { bb_drop(); vkp_close(); dxgi_open(); }
-    else if (!swap && !vkp_backbuffer()) { broken = 1; dxgi_open(); }
+    } else if (!swap && !want) {
+        UINT bw = bb_w, bh = bb_h;
+        bb_drop(); vkp_close();
+        if (!dxgi_open()) {   /* see above: keep the Vulkan picture, the settings now mean "no made-up frames" */
+            vk_stay = 1; want = 1;
+            LOG("[gpu] DXGI does not come back on this window: the picture stays on Vulkan\n");
+            if (!vk_plain_open(bw, bh)) LOG("[gpu] the Vulkan picture did not reopen\n");
+        }
+    }
+    else if (!swap && !vkp_backbuffer() && !vk_stay) { broken = 1; dxgi_open(); }
 }
 #else
 static void present_path(void) {}
@@ -1496,16 +2776,46 @@ static void bb_resize(UINT w, UINT h) {
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
     if (bb_rtv) ID3D11RenderTargetView_Release(bb_rtv);
     bb_rtv = NULL;
-    if (swap) IDXGISwapChain_ResizeBuffers(swap, 0, w, h, DXGI_FORMAT_UNKNOWN, 0);
 #ifdef _WIN32
+    if (g_hdr.rtv) { ID3D11RenderTargetView_Release(g_hdr.rtv); g_hdr.rtv = NULL; }
+    if (swap) { pc_lock(); pc_clear_queue(); IDXGISwapChain_ResizeBuffers(swap, 0, w, h, DXGI_FORMAT_UNKNOWN, 0); pc_unlock(); }
     else if (!vkp_resize(w, h)) { vkp_close(); dxgi_open(); }
+#else
+    if (swap) IDXGISwapChain_ResizeBuffers(swap, 0, w, h, DXGI_FORMAT_UNKNOWN, 0);
 #endif
     if (!bb_rtv) make_bb_rtv();
 }
 
 static void bb_present(void) {
+#ifndef _WIN32
     if (swap) { IDXGISwapChain_Present(swap, 0, 0); return; }
-#ifdef _WIN32
+#else
+    if (g_pc.on && swap) pc_present();
+    else if (swap) {
+        if (g_hdr.on && g_hdr.real_srv) {
+            if (!g_hdr.rtv) {
+                ID3D11Texture2D *sb = NULL;
+                if (SUCCEEDED(IDXGISwapChain_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&sb))) {
+                    ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)sb, NULL, &g_hdr.rtv);
+                    ID3D11Texture2D_Release(sb);
+                }
+            }
+            if (g_hdr.rtv) hdr_convert(g_hdr.real_srv, g_hdr.rtv, g_hdr.d3);
+        }
+        IDXGISwapChain_Present(swap, 0, 0);
+    }
+    g_hdr.d3 = 0;
+    hdr_check();
+    if (g_pc.on != g_pc.want || (g_pc.on && !swap)) {   /* GT_FG=3 on or off: the game draws into the swap chain or g_pc.real from now on */
+        if (g_pc.on) pc_stop();
+        g_pc.on = g_pc.want && swap;
+        if (g_pc.on) pc_start();
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+        if (bb_rtv) { ID3D11RenderTargetView_Release(bb_rtv); bb_rtv = NULL; }
+        make_bb_rtv();
+        dc_gen++;
+    }
+    if (swap) return;
     if (vkp_present()) return;
     LOG("[gpu] the Vulkan picture broke: back to D3D11\n");
     bb_drop(); vkp_close();                    /* present_path opens DXGI before the next frame */
@@ -1688,7 +2998,11 @@ typedef struct {
     uint32_t made_frame;   /* frame the entry was created (GT_HDLAT: HD swap-in latency) */
     int cut;               /* 1 = a good part of it is see-through (fences, leaves) */
     uint32_t mask[128];    /* then: 64x64 bits, 1 = solid (ray tracing) */
+    uint32_t base;         /* mean colour of its solid texels, 0xRRGGBB | 1 << 24 (ray tracing: what a hit looks like); 0 = not known */
     float mean[3]; int has_mean;   /* mean colour * alpha (palettized textures): the colour of the light it emits */
+    uint64_t kh[4];        /* hashes of its pack keys (hdtex_keys), 0 = none: the built-in materials table is keyed by them */
+    int mat_i;             /* line of the materials file for it (pbr_mat_find), -1 none, -2 not looked up yet */
+    int anim; void *an_prev;   /* 3 = one frame of a texture animation (water, lava): see tex_anim_note */
     ID3D11Texture2D *tex; ID3D11ShaderResourceView *srv;
 } TexEntry;
 
@@ -1709,6 +3023,85 @@ static ID3D11ShaderResourceView *tex_srv(TexEntry *e) {
 }
 #define TEX_CACHE 4096
 static TexEntry tcache[TEX_CACHE];
+
+/* Materials file (GT_PBRFILE, default pbr_materials.txt): one texture a line, "<content hash, 16 hex digits, or the pack
+ * key of the texture: the name of its PNG> <metal 0-1>
+ * <smoothness 0-1> [<reflect 0-1>: for GT_REFLECT, more than 0 = mirrors like water, 0 = never]", '#' starts a comment; its lines come before the built-in ones. GT_PBRPICK=1 draws every lit texture in
+ * a colour of its own and logs it with its hash: tools/pbr_pick.py tells the texture at a point of a shot. */
+static const struct { uint64_t h; float metal, smooth, refl; } pbr_builtin[] = {   /* refl: -1 = not said */
+    { 0xA92461C7A9FE16E1ull, 1.0f, 0.55f, -1 },   /* Courtyard: the gold chain of the gate */
+};
+static const struct { uint64_t h; float metal, smooth; } pbr_table[] = {   /* by pack key hash, sorted (tools/hdtex/materials.py) */
+    { 0, 0, 0 },
+#include "pbr_builtin.h"
+};
+static struct { uint64_t h; float metal, smooth, refl; } *pbr_mat; static int pbr_nmat = -1, pbr_cap, pbr_use_table;
+static int pbr_mat_find(TexEntry *e) {
+    if (pbr_nmat < 0) {
+        pbr_nmat = 0;
+        const char *fn = getenv("GT_PBRFILE"); FILE *fp = fopen(fn ? fn : "pbr_materials.txt", "r");
+        char ln[256];
+        pbr_use_table = !(getenv("GT_PBRTABLE") && *getenv("GT_PBRTABLE") == '0');   /* GT_PBRTABLE=0: only the file and the old list */
+        while (fp && fgets(ln, sizeof ln, fp)) {
+            char *c = strchr(ln, '#'); if (c) *c = 0;
+            unsigned long long h; float m, sm, rf = -1; char k[64];
+            if (sscanf(ln, "%63s %f %f %f", k, &m, &sm, &rf) < 3) continue;
+            if (strchr(k, '-')) { h = 0xCBF29CE484222325ull; for (char *q = k; *q; q++) h = (h ^ (uint8_t)*q) * 0x100000001B3ull; }
+            else h = strtoull(k, NULL, 16);
+            if (pbr_nmat == pbr_cap) { pbr_cap = pbr_cap ? pbr_cap * 2 : 64; pbr_mat = realloc(pbr_mat, pbr_cap * sizeof *pbr_mat); }
+            pbr_mat[pbr_nmat].h = h; pbr_mat[pbr_nmat].metal = m < 0 ? 0 : m > 1 ? 1 : m; pbr_mat[pbr_nmat].smooth = sm < 0 ? 0 : sm > 1 ? 1 : sm;
+            pbr_mat[pbr_nmat].refl = rf < 0 ? -1 : rf > 1 ? 1 : rf;
+            pbr_nmat++;
+        }
+        if (fp) { fclose(fp); LOG("[pbr] %d materials from the file\n", pbr_nmat); }
+        for (size_t i = 0; i < sizeof pbr_builtin / sizeof *pbr_builtin; i++) {
+            if (pbr_nmat == pbr_cap) { pbr_cap = pbr_cap ? pbr_cap * 2 : 64; pbr_mat = realloc(pbr_mat, pbr_cap * sizeof *pbr_mat); }
+            pbr_mat[pbr_nmat].h = pbr_builtin[i].h; pbr_mat[pbr_nmat].metal = pbr_builtin[i].metal; pbr_mat[pbr_nmat].smooth = pbr_builtin[i].smooth; pbr_mat[pbr_nmat].refl = pbr_builtin[i].refl;
+            pbr_nmat++;
+        }
+    }
+    if (e->mat_i == -2) {
+        e->mat_i = -1;
+        for (int i = 0; i < pbr_nmat && e->mat_i < 0; i++) {
+            uint64_t h = pbr_mat[i].h;
+            if (h == e->hash || (h && (h == e->kh[0] || h == e->kh[1] || h == e->kh[2] || h == e->kh[3]))) e->mat_i = i;
+        }
+        for (int k = 0; k < 4 && e->mat_i < 0 && pbr_use_table; k++) {   /* the built-in table: binary search */
+            int lo = 1, hi = (int)(sizeof pbr_table / sizeof *pbr_table) - 1;
+            while (e->kh[k] && lo <= hi) {
+                int mid = (lo + hi) / 2;
+                if (pbr_table[mid].h == e->kh[k]) {
+                    if (pbr_nmat == pbr_cap) { pbr_cap = pbr_cap ? pbr_cap * 2 : 64; pbr_mat = realloc(pbr_mat, pbr_cap * sizeof *pbr_mat); }
+                    pbr_mat[pbr_nmat].h = pbr_table[mid].h; pbr_mat[pbr_nmat].metal = pbr_table[mid].metal;
+                    pbr_mat[pbr_nmat].smooth = pbr_table[mid].smooth; pbr_mat[pbr_nmat].refl = -1;
+                    e->mat_i = pbr_nmat++;
+                    { static int said; if (said < 400) { said++; LOG("[pbr] table: %dx%d metal %.2f smooth %.2f (%d found)\n", e->w, e->h, pbr_table[mid].metal, pbr_table[mid].smooth, said); } }
+                    break;
+                }
+                if (pbr_table[mid].h < e->kh[k]) lo = mid + 1; else hi = mid - 1;
+            }
+        }
+    }
+    return e->mat_i;
+}
+/* Texture animations (water, lava) are some 30 textures of one size at rising addresses, a new one every other frame.
+ * A new texture that follows another new one of its size within 8 frames, at a higher address near it, continues its
+ * chain; from three in a row all of the chain count as animated. (Textures of a level all come in one frame.) */
+static void tex_anim_note(TexEntry *v) {
+    static TexEntry *ring[16]; static int rn;
+    v->anim = 0; v->an_prev = NULL;
+    for (int i = 0; i < 16; i++) {
+        TexEntry *p = ring[i];
+        if (!p || p == v || !p->srv || p->w != v->w || p->h != v->h || p->fmt != v->fmt) continue;
+        uint32_t df = v->made_frame - p->made_frame;
+        if (df < 1 || df > 8 || v->addr <= p->addr || v->addr - p->addr > 0x40000) continue;
+        v->an_prev = p; v->anim = p->anim < 3 ? p->anim + 1 : 3;
+        if (v->anim == 3) { TexEntry *q = p; for (int k = 0; k < 64 && q && q->anim && q->anim < 3; k++) { q->anim = 3; q = (TexEntry *)q->an_prev; } }
+        break;
+    }
+    if (!v->anim) v->anim = 1;
+    ring[rn++ & 15] = v;
+}
 #define TEX_MEMO 16384   /* per-frame memo: 1024 direct-mapped slots collided so often that ~150 MB were rehashed per frame */
 typedef struct { uint32_t frame, addr, fmt, pal_addr, pitch; TexEntry *e; } TexMemo;
 static TexMemo tmemo[TEX_MEMO];
@@ -1829,6 +3222,14 @@ static ID3D11ShaderResourceView *create_texture(TexEntry *e, TexFmt f, int level
             memcpy(bufs[l], g_mem + (src & 0x03FFFFFF), sz);
             init[l].pSysMem = bufs[l]; init[l].SysMemPitch = bw * bsz; init[l].SysMemSlicePitch = 0;
             src += sz;
+            if (l == 0 && bw * bh) {                          /* base colour: the mean of every block's two end colours (RGB 565) */
+                uint64_t sm[3] = {0, 0, 0};
+                for (uint32_t k = 0; k < bw * bh; k++) {
+                    const uint8_t *q = (const uint8_t *)bufs[l] + k * bsz + bsz - 8;
+                    for (int j = 0; j < 2; j++) { uint32_t c = q[j * 2] | q[j * 2 + 1] << 8; sm[0] += (c >> 11) * 255 / 31; sm[1] += (c >> 5 & 63) * 255 / 63; sm[2] += (c & 31) * 255 / 31; }
+                }
+                e->base = 1u << 24 | (uint32_t)(sm[0] / (bw * bh * 2)) << 16 | (uint32_t)(sm[1] / (bw * bh * 2)) << 8 | (uint32_t)(sm[2] / (bw * bh * 2));
+            }
         } else {
             uint32_t *out = malloc((size_t)lw * lh * 4);
             const uint8_t *base = g_mem + (src & 0x03FFFFFF);
@@ -1847,6 +3248,9 @@ static ID3D11ShaderResourceView *create_texture(TexEntry *e, TexFmt f, int level
             if (l == 0) {
                 int c = 0;
                 for (int k = 0; k < lw * lh; k++) c += (out[k] >> 24) < 0x20;
+                uint64_t sm[3] = {0, 0, 0}; int ns = lw * lh - c;      /* base colour: the mean of what is not see-through */
+                for (int k = 0; ns && k < lw * lh; k++) if ((out[k] >> 24) >= 0x20) { sm[0] += out[k] & 255; sm[1] += out[k] >> 8 & 255; sm[2] += out[k] >> 16 & 255; }      /* texels are A B G R */
+                if (ns) e->base = 1u << 24 | (uint32_t)(sm[0] / ns) << 16 | (uint32_t)(sm[1] / ns) << 8 | (uint32_t)(sm[2] / ns);
                 e->cut = c * 16 > lw * lh;
                 for (int k = 0; e->cut && k < 64 * 64; k++)
                     if ((out[((k >> 6) * 2 + 1) * lh / 128 * lw + ((k & 63) * 2 + 1) * lw / 128] >> 24) >= 0x40) e->mask[k >> 5] |= 1u << (k & 31);
@@ -1993,8 +3397,9 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         }
     }
     v->addr = addr; v->fmt = fmtw; v->pitch = pitch; v->w = w; v->h = h; v->pal_addr = pal_addr; v->pal_len = pal_len;
-    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no;
-    v->has_mean = 0; v->cut = 0; memset(v->mask, 0, sizeof v->mask);
+    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no; v->mat_i = -2;
+    memset(v->kh, 0, sizeof v->kh);
+    v->has_mean = 0; v->cut = 0; v->base = 0; memset(v->mask, 0, sizeof v->mask);
     if (f.kind == TF_I8 && pal_len && addr + (uint32_t)w * h <= RAM_SIZE) {   /* texel order does not matter for a mean */
         uint32_t hist[256] = {0};
         for (uint32_t k = 0; k < (uint32_t)w * h; k++) hist[g_mem[addr + k]]++;
@@ -2014,16 +3419,19 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         for (int k = 0; k < 3; k++) v->mean[k] = (float)(sum[k] / (255.0 * w * h));
         v->has_mean = 1;
     }
-    if (f.kind == TF_I8 && f.swizzled && pal_len && hdtex_enabled() && (addr & 0x03FFFFFF) + (uint32_t)w * h <= RAM_SIZE &&
+    if (f.kind == TF_I8 && f.swizzled && pal_len && (addr & 0x03FFFFFF) + (uint32_t)w * h <= RAM_SIZE &&
         pal_addr + pal_len * 4 <= RAM_SIZE) {
         uint8_t *lin = malloc((size_t)w * h);
         uint32_t *xs = malloc(w * 4), *ys = malloc(h * 4);
         swizzle_tables(w, h, xs, ys);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) lin[y * w + x] = g_mem[addr + (xs[x] | ys[y])];
-        v->hd = hdtex_find(lin, w, h, (const uint32_t *)(g_mem + pal_addr), pal_len);
-        v->hd_id = v->hd;
-        { extern char hdtex_last_key[48]; snprintf(v->key, sizeof v->key, "%s", hdtex_last_key); }
+        hdtex_keys(lin, w, h, (const uint32_t *)(g_mem + pal_addr), pal_len, v->kh);
+        if (hdtex_enabled()) {
+            v->hd = hdtex_find(lin, w, h, (const uint32_t *)(g_mem + pal_addr), pal_len);
+            v->hd_id = v->hd;
+            { extern char hdtex_last_key[48]; snprintf(v->key, sizeof v->key, "%s", hdtex_last_key); }
+        }
         free(lin); free(xs); free(ys);
     }
     if (f.kind == TF_I8 && f.swizzled) {   /* GT_TEXRAW=1: dump palettized textures (texture-pack research) */
@@ -2048,6 +3456,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         }
     }
     v->srv = create_texture(v, f, levels, palette);
+    tex_anim_note(v);
     tex_last[i] = v;
     mm->frame = frame_no; mm->addr = addr; mm->fmt = fmtw; mm->pal_addr = pal_addr; mm->pitch = pitch; mm->e = v;
     return tex_srv(v);
@@ -2092,6 +3501,8 @@ static ID3D11SamplerState *get_sampler(int i, int clamp) {
 typedef struct {
     uint32_t ctl, cicw[8], cocw[8], aicw[8], aocw[8], fcw0, fcw1;
     uint8_t stage[4];   /* 0 none, 1 2D, 2 2D rect (unnormalized), 3 pass-through */
+    uint8_t pbr;        /* 1: write roughness and metal of texture 0 to the material buffer (GT_PBR) */
+    uint8_t chr;        /* 1: mark what has grey vertex colours (characters, monsters, things that move) in it (GT_SMOOTH) */
 } PsKey;
 
 typedef struct { PsKey key; ID3D11PixelShader *ps; } PsEntry;
@@ -2157,7 +3568,7 @@ static char *gen_ps(const PsKey *k) {
     Str s = {0};
     sp(&s, "Texture2D tx0:register(t0); Texture2D tx1:register(t1); Texture2D tx2:register(t2); Texture2D tx3:register(t3);\n"
            "SamplerState sm0:register(s0); SamplerState sm1:register(s1); SamplerState sm2:register(s2); SamplerState sm3:register(s3);\n"
-           "cbuffer P:register(b0) { float4 C0[8]; float4 C1[8]; float4 fogc; float4 at; float4 tsz[4]; float4 rea; float4 fgz; }; Texture2D fgt:register(t7);\n"
+           "cbuffer P:register(b0) { float4 C0[8]; float4 C1[8]; float4 fogc; float4 at; float4 tsz[4]; float4 rea; float4 fgz; float4 mtl; float4 mid; }; Texture2D fgt:register(t7);\n"
            "struct PI { float4 pos:SV_Position; float4 d:COLOR0; float4 s:COLOR1; float4 t0:TEXCOORD0; float4 t1:TEXCOORD1;\n"
            "            float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; float fog:FOG; };\n"
            "struct PO { float4 c:SV_Target0; float4 m:SV_Target1; float4 r:SV_Target2; };\n"
@@ -2228,7 +3639,25 @@ static char *gen_ps(const PsKey *k) {
            "  if (fgz.z > 0) { float2 q = i.pos.xy * fgz.xy - 0.5, f = frac(q); int3 b = int3(int2(floor(q)), 0);\n"      /* drawn after the fog pass */
            "    float4 fg = lerp(lerp(fgt.Load(b), fgt.Load(b + int3(1, 0, 0)), f.x), lerp(fgt.Load(b + int3(0, 1, 0)), fgt.Load(b + int3(1, 1, 0)), f.x), f.y);\n"
            "    o.rgb = o.rgb * fg.a + (fgz.z > 1 ? 0 : fg.rgb); }\n"
-           "  PO po; po.c = o; po.m = float4(dot(t0.rgb, float3(0.299, 0.587, 0.114)), 1, 0, o.a);\n"
+           "  PO po; po.c = o; po.m = float4(dot(t0.rgb, float3(0.299, 0.587, 0.114)), 1, 0, o.a);\n");
+    /* materials: smoothness from the texture (bright blue-white = ice is smooth; flat areas, close to the texture's mean
+     * three mips up, a little smoother than busy ones; the rest is rough stone, wood and cloth), metal 0. Colour alone
+     * cannot tell metal: gold trims here are grey textures tinted by the vertex colour, as torch-lit stone is, and wood
+     * has the hue of gold. The materials file (pbr_mat_load) sets metal and smoothness per texture: mtl = (listed, metal, smoothness) */
+    if (k->pbr) sp(&s,
+           "  { float2 u0 = i.t0.xy / (i.t0.w != 0 ? i.t0.w : 1)%s; float3 tb = tx0.SampleBias(sm0, u0, 3).rgb, al = t0.rgb;\n"
+           "    float mx = max(al.r, max(al.g, al.b)), mn = min(al.r, min(al.g, al.b)), st = mx > 0.02 ? (mx - mn) / mx : 0;\n"
+           "    float ice = smoothstep(0.45, 0.7, mx) * smoothstep(0.1, 0.25, st) * saturate((al.b - al.r) * 4);\n"
+           "    float fl = 1 - saturate(abs(po.m.r - dot(tb, float3(0.299, 0.587, 0.114))) * 6);\n"
+           "    po.m.g = 0.8 + 0.2 * (mtl.x > 0 ? mtl.y : 0); po.m.b = mtl.x > 0 ? mtl.z : saturate(0.3 + 0.25 * fl + 0.4 * ice);\n"
+           "    if (rea.x == 2) po.m.b = 0;\n"          /* additive (fire, spells): adds nothing to the smoothness under it */
+           "    if (mid.w > 0) po.c = float4(mid.rgb, 1); }\n",
+           k->stage[0] == 2 ? " * tsz[0].xy" : "");
+    if (getenv("GT_VCOLVIEW")) sp(&s, "  po.c.rgb = i.d.rgb;\n");   /* debug: the vertex colours alone */
+    /* the level's vertices carry its baked, coloured light; what the game lights itself (heroes, monsters, things that
+     * move) has grey ones */
+    if (k->chr) sp(&s, "  %sif (max(abs(i.d.r - i.d.g), abs(i.d.g - i.d.b)) < 0.02) po.m.g = 0.6;\n", k->pbr ? "" : "po.m.g = 0.8; ");
+    sp(&s,
            "  float ra = rea.x == 0 ? 1 : rea.x == 2 ? max(o.r, max(o.g, o.b)) * (rea.y ? o.a : 1) : o.a; po.r = float4(rea.zzz * ra, ra);\n"
            "  return po;\n}\n");
     return s.p;
@@ -2373,7 +3802,7 @@ static void apply_states(void) {
         e = getenv("GT_CULLFLIP"); cull_flip = e && *e == '1';
     }
     uint32_t ff = KREG(K_FRONT_FACE) ? KREG(K_FRONT_FACE) : 0x900;
-    uint32_t rk[8] = {cull_on && (KREG(K_CULL_EN) & 1), KREG(K_CULL_FACE), ff, g_zoom > 1.0f};
+    uint32_t rk[8] = {cull_on && (KREG(K_CULL_EN) & 1), KREG(K_CULL_FACE), ff, g_zoom != 1.0f || g_pan[0] != 0 || g_pan[1] != 0};
     ID3D11RasterizerState *rs = find_state(rast_states, n_rast, rk);
     if (!rs) {
         D3D11_RASTERIZER_DESC d = {0};
@@ -2397,7 +3826,7 @@ static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_
     UINT vbytes = nv * sizeof(KVertex), need = vbytes + ((ni * 4 + (UINT)sizeof(KVertex) - 1) & ~((UINT)sizeof(KVertex) - 1));
     D3D11_MAPPED_SUBRESOURCE m;
     D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
-    if (vbuf_pos + need > VBUF_SIZE) { vbuf_pos = 0; mode = D3D11_MAP_WRITE_DISCARD; }
+    if (vbuf_pos + need > VBUF_SIZE) { ip_wrap(); vbuf_pos = 0; mode = D3D11_MAP_WRITE_DISCARD; }
     if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vbuf, 0, mode, 0, &m))) return 0;
     KVertex *o = (KVertex *)((uint8_t *)m.pData + vbuf_pos);
     if (gain == 1.0f) memcpy(o, v, vbytes);
@@ -2422,16 +3851,22 @@ static void zoom_frame(void) {
     static int pct = -1, gen;
     if (pct < 0 || gen != g_rs_gen) { gen = g_rs_gen; const char *e = getenv("GT_ZOOM"); pct = e ? atoi(e) : 100; if (pct < 100) pct = 100; if (pct > 200) pct = 200; }
     float y;
-    float z = pct > 100 && gpu_scene_draws >= 300 && hud_players_floor(&y) ? pct / 100.0f : 1.0f;
-    if (z != g_zoom) LOG("[gpu] camera zoom %.2f\n", z);
+    extern float g_cam_live[3];   /* live camera: zoom factor and picture shift from the pad (hle.c fill_state); GT_CAMLIVE=zoom,x,y sets a start value (tests) */
+    static int live0; if (!live0) { live0 = 1; const char *e = getenv("GT_CAMLIVE"); if (e) sscanf(e, "%f,%f,%f", &g_cam_live[0], &g_cam_live[1], &g_cam_live[2]); }
+    int lvl = gpu_scene_draws >= 300 && hud_players_floor(&y);
+    float z = lvl ? pct / 100.0f * g_cam_live[0] : 1.0f;
+    if (z < 0.6f) z = 0.6f; if (z > 2.0f) z = 2.0f;
+    g_pan[0] = lvl ? g_cam_live[1] : 0; g_pan[1] = lvl ? g_cam_live[2] : 0;
+    if (z != g_zoom && g_cam_live[0] == 1.0f) LOG("[gpu] camera zoom %.2f\n", z);
     g_zoom = z;
+    z *= 1 + (fabsf(g_pan[0]) > fabsf(g_pan[1]) ? fabsf(g_pan[0]) : fabsf(g_pan[1])); if (z < 1.0f) z = 1.0f;   /* what the culling must cover */
     static int cull = -1; if (cull < 0) { const char *e = getenv("GT_ZOOMCULL"); cull = !(e && *e == '0'); }   /* GT_ZOOMCULL=0: debug, culling not widened */
     extern float g_cull_zoom; g_cull_zoom = cull ? 1.0f / z : 1.0f;
 }
 static void comp_load(void) {
     float *M = g_comp;
     for (int i = 0; i < 16; i++) M[i] = kf(K_COMPOSITE + i * 4);
-    if (g_zoom == 1.0f || !cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return;
+    if ((g_zoom == 1.0f && g_pan[0] == 0 && g_pan[1] == 0) || !cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return;
     float s2 = M[12] * M[12] + M[13] * M[13] + M[14] * M[14];
     if (s2 < 1e-12f) return;
     float bx = (M[0] * M[12] + M[1] * M[13] + M[2] * M[14]) / s2, by = (M[4] * M[12] + M[5] * M[13] + M[6] * M[14]) / s2;
@@ -2439,6 +3874,7 @@ static void comp_load(void) {
     for (int j = 0; j < 4; j++) {   /* screen x' = centre + (x - centre) / zoom */
         M[j] = M[j] * k + bx * (1 - k) * M[12 + j];
         M[4 + j] = M[4 + j] * k + by * (1 - k) * M[12 + j];
+        M[j] += g_pan[0] * bx * M[12 + j]; M[4 + j] += g_pan[1] * by * M[12 + j];   /* live camera: the picture moves by this part of half a screen */
     }
 }
 static int mv_on_draw(void);
@@ -2463,6 +3899,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     static int nodraw = -1;
     if (nodraw < 0) { const char *e = getenv("GT_NODRAW"); nodraw = e && *e && *e != '0'; }
     if (nodraw || !ready() || !ni) return;
+    ip_mv0 = -1;
     {   /* Cinematic letterbox: the game frames some moments (Sumner speaking in the Tower, the crystals at the start)
          * with full-width black bars, an 8x8 black texture blitted over the top / bottom of the 4:3 screen; nothing
          * is drawn in them. On a wide screen they are boxes floating over the picture: dropped. Matched: a 2D (ortho)
@@ -2511,6 +3948,43 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     if ((size_t)nv * sizeof(KVertex) + (size_t)ni * 4 + sizeof(KVertex) > VBUF_SIZE) return;
     bind_targets();
     comp_load();
+    {   /* Wide picture: a blended 2D picture that covers the whole 4:3 screen over a 3D scene (the weapon splash that fades in
+         * before a level's map, a fade to black, a flash) reached only the middle, so the level stayed visible left and right
+         * of it. The same draw is repeated over both sides: black with the picture's alpha when it is textured, its own colour
+         * when it is not. GT_WIDESIDES=0: off (test). */
+        static int in_side, on = -1;
+        if (on < 0) { const char *e = getenv("GT_WIDESIDES"); on = !(e && *e == '0'); }
+        if (on && !in_side && cur_rt && cur_rt->k > 1 && scene_cnt >= 300 && nv == 4 && (KREG(K_BLEND_EN) & 1) &&
+            kf(K_COMPOSITE + 56) == 0.0f && kf(K_COMPOSITE + 48) == 0.0f && kf(K_COMPOSITE + 52) == 0.0f) {
+            float x0 = 9, x1 = -9, y0 = 9, y1 = -9;
+            for (int k = 0; k < 4; k++) {
+                float x = v[k].a[0][0], y = v[k].a[0][1];
+                x0 = x < x0 ? x : x0; x1 = x > x1 ? x : x1; y0 = y < y0 ? y : y0; y1 = y > y1 ? y : y1;
+            }
+            /* the picture comes as one quad or as 2 x 2 tiles: each piece that touches the left or right edge of the 4:3 screen
+             * and is a big part of it gets its side */
+            int tl = x0 <= -0.99f && x0 >= -1.05f, tr = x1 >= 0.99f;
+            if ((tl || tr) && x1 - x0 >= 0.9f && y1 - y0 >= 0.6f) {
+                int tex = (KREG(K_SHADER_STAGE_PROG) & 0x1F) != 0;
+                float kk = cur_rt->k, mid = (x0 + x1) * 0.5f;
+                in_side = 1;
+                for (int side = 0; side < 2; side++) {
+                    if (side == 0 ? !tl : !tr) continue;
+                    KVertex q[4];
+                    memcpy(q, v, sizeof q);
+                    for (int k = 0; k < 4; k++) {
+                        int left = v[k].a[0][0] < mid;
+                        q[k].a[0][0] = side == 0 ? (left ? -kk : -1.0f) : (left ? 1.0f : kk);
+                        if (tex) { q[k].a[3][0] = q[k].a[3][1] = q[k].a[3][2] = 0; q[k].a[9][0] = v[0].a[9][0]; q[k].a[9][1] = v[0].a[9][1]; }
+                    }
+                    draw_impl(topo, q, 4, idx, ni);
+                }
+                in_side = 0;
+                bind_targets();
+                comp_load();
+            }
+        }
+    }
     {   /* perspective draws of this frame (the w row of the composite matrix is not constant) */
         float a = kf(K_COMPOSITE + 48), b = kf(K_COMPOSITE + 52), c = kf(K_COMPOSITE + 56);
         if (a * a + b * b + c * c > 1e-12f) scene_cnt++;
@@ -2599,6 +4073,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)vs_cb, 0, NULL, &vc, 0, 0);
         dc.vc = vc; dc.vc_ok = 1;
     }
+    fx_sm_draw(topo, v, nv, idx, ni, &vc);
 
     /* textures + pixel shader key */
     PsKey key;
@@ -2632,8 +4107,29 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         key.stage[t] = rect ? 2 : 1;
         pc.tsz[t][0] = 1.0f / tw; pc.tsz[t][1] = 1.0f / th;
     }
+    key.pbr = g_fx.pbr && g_fx.lit && (key.stage[0] == 1 || key.stage[0] == 2);
+    key.chr = g_fx.smooth && g_fx.lit;
+    if (g_wt.on && g_fx.lit && tex_last[0] && key.stage[0]) {
+        int mi = pbr_mat_find(tex_last[0]); float rf = mi >= 0 ? pbr_mat[mi].refl : -1;
+        if (rf != 0) fx_wat_draw(topo, v, nv, idx, ni, &vc, rf, tex_last[0]->anim >= 3);
+    }
+    if (key.pbr && tex_last[0]) {
+        TexEntry *t = tex_last[0];
+        int mi = pbr_mat_find(t);
+        if (mi >= 0) { pc.mtl[0] = 1; pc.mtl[1] = pbr_mat[mi].metal; pc.mtl[2] = pbr_mat[mi].smooth; }
+        static int pick = -1; if (pick < 0) pick = getenv("GT_PBRPICK") != NULL;
+        if (pick) {   /* GT_PBRPICK=1: every lit texture in a colour of its own, logged once with its hash (for the materials file) */
+            uint32_t q = (uint32_t)(t->hash ^ t->hash >> 32) * 0x9E3779B1u;
+            pc.mid[0] = (q >> 24 & 0xFF) / 255.0f; pc.mid[1] = (q >> 16 & 0xFF) / 255.0f; pc.mid[2] = (q >> 8 & 0xFF) / 255.0f; pc.mid[3] = 1;
+            { static uint64_t seen[2048]; static int ns; int dup = 0;
+                for (int j = 0; j < ns; j++) if (seen[j] == t->hash) { dup = 1; break; }
+                if (!dup && ns < 2048) { seen[ns++] = t->hash; LOG("[pbr] pick a%07X f%u %016llX colour %02X%02X%02X %dx%d texmat %d blend %d %X/%X zmask %d atest %d nv %u key %s\n", t->addr, frame_no, (unsigned long long)t->hash, q >> 24 & 0xFF, q >> 16 & 0xFF, q >> 8 & 0xFF, t->w, t->h,
+                    (int)(KREG(K_TEXMAT_EN) & 1), (int)(KREG(K_BLEND_EN) & 1), KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), (int)(KREG(K_DEPTH_MASK) & 1), (int)(KREG(K_ALPHA_TEST_EN) & 1), nv, t->key); } }
+        }
+    }
     fx_rt_draw(topo, v, nv, idx, ni, srvs[0] && tex_last[0] && tex_last[0]->cut ? tex_last[0]->mask : NULL,
-               key.stage[0] == 2 ? (int)(1 / pc.tsz[0][0] + 0.5f) : 1, key.stage[0] == 2 ? (int)(1 / pc.tsz[0][1] + 0.5f) : 1);
+               key.stage[0] == 2 ? (int)(1 / pc.tsz[0][0] + 0.5f) : 1, key.stage[0] == 2 ? (int)(1 / pc.tsz[0][1] + 0.5f) : 1,
+               srvs[0] && tex_last[0] ? tex_last[0]->base : srvs[0] ? 0 : 0xFFFFFF, srvs[0] && tex_last[0] && tex_last[0]->anim >= 3);
     mv_rec_draw(topo, v, nv, idx, ni, srvs[0] ? tex_last[0] : NULL, srvs[0], key.stage[0] == 2 ? (int)(1 / pc.tsz[0][0] + 0.5f) : 1,
                 key.stage[0] == 2 ? (int)(1 / pc.tsz[0][1] + 0.5f) : 1);
     fx_light_draw(v, nv, srvs[0] && tex_last[0] && tex_last[0]->has_mean ? tex_last[0]->mean : NULL);
@@ -2751,6 +4247,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     if (memcmp(dc.srv, srvs, sizeof srvs)) { DC_RAW(PSSetShaderResources, 0, 4, srvs); memcpy(dc.srv, srvs, sizeof srvs); }
     if (memcmp(dc.smp, smps, sizeof smps)) { DC_RAW(PSSetSamplers, 0, 4, smps); memcpy(dc.smp, smps, sizeof smps); }
     ID3D11DeviceContext_DrawIndexed(ctx, ni, first, base);
+    ip_rec_draw(topo, v, nv, ni, first, base, ip_mv0);
     mv_draw_again(ni, first, base);
     {   /* GT_FLASHLOG=1 (debug): per frame, the stage-0 textures drawn with the hit-flash setup (stage 1 = t1 * v0) */
         static int fl = -1; static uint32_t fl_frame, fl_tex[64]; static int fl_n;
@@ -2822,6 +4319,7 @@ static void clear_impl(uint32_t flags) {
                     KREG(K_CLEAR_RECT_V), KREG(K_COLOR_CLEAR), KREG(K_COLOR_OFFSET), 10);
     }
     bind_targets();
+    ip_rec_clear(flags);
     if (flags & 0xF0) {
         float c[4];
         argb_to_f4(KREG(K_COLOR_CLEAR), c);
@@ -3042,7 +4540,7 @@ static void mv_rec_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t 
     d.T[0] = 1.0f / tw; d.T[5] = 1.0f / th;
     if (KREG(K_TEXMAT_EN) & 1)
         for (int i = 0; i < 4; i++) { d.T[i] = kf(K_TEXTURE_MATRIX + i * 4) / tw; d.T[4 + i] = kf(K_TEXTURE_MATRIX + 16 + i * 4) / th; }
-    mv_add(&d);
+    ip_mv0 = mv_add(&d);
 }
 
 static const char *mv_ps_src =
@@ -3349,7 +4847,7 @@ static int mv_on_draw(void) {
         g_mv.log = getenv("GT_MVLOG") && *getenv("GT_MVLOG") == '1';
         g_mv.view = getenv("GT_MVVIEW") ? atoi(getenv("GT_MVVIEW")) : 0;
         g_mv.win = g_mv.log || g_mv.view;
-        g_mv.want = g_mv.win || g_up.want || blur_on();
+        g_mv.want = g_mv.win || g_up.want || blur_on() || ip_multi_want();
     }
     if (!g_mv.want || g_mv.hud_on || !cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return 0;
     float a = kf(K_COMPOSITE + 48), b = kf(K_COMPOSITE + 52), c = kf(K_COMPOSITE + 56);
@@ -3367,7 +4865,7 @@ static void mv_on_flip(Surface *s) {
 }
 static void mv_after_flip(void) {
     ID3D11Texture2D *sh[3];
-    int win = g_mv.log || g_mv.view || vkp_fg_targets(sh), want = win || g_up.want || blur_on();
+    int win = g_mv.log || g_mv.view || vkp_fg_targets(sh), want = win || g_up.want || blur_on() || ip_multi_want();
     g_mv.win = win; g_mv.found = 0;
     if (!g_mv.want) { g_mv.want = want; return; }
     g_mv.want = want;
@@ -3378,6 +4876,402 @@ static void mv_after_flip(void) {
     } else g_mv.have_prev = 0;
     mv_flip();
     g_mv.st.ok = 0; g_mv.hud_on = g_mv.persp = 0; g_mv.scene = NULL;
+}
+
+/* ---------------- our own in-between frames (GT_INTERP=1, with the Vulkan picture) ----------------
+ * Every clear and draw of the 640x480 surfaces is kept: its state, its constants and a copy of its vertices (ip_buf takes the
+ * ring's bytes as they are, one copy per stretch of the ring). At the flip the ones of the shown surface are drawn once more
+ * into a surface of our own, with every 3D vertex moved half a frame back: strips that mvec.c found in the last frame to half
+ * way between there and here, the rest (particles, the HUD's 3D bits) with the camera only, and the view half way too. 2D
+ * draws stay where they are. The picture is then shown like the real one, HUD and all, and AMD's frame generation swap chain
+ * shows it between the last frame and this one instead of the frame it would make (vk_fg.c). The scene effects run on it as on
+ * the real one (ip_rec_fx). Not yet with motion blur or FSR 3 upscaling: those frames go to AMD's own. */
+#define IP_BYTES (96u << 20)
+#define IP_MAX_V (IP_BYTES / sizeof(KVertex))
+#define IP_MAX_OP 32768
+typedef struct {
+    Surface *rt; int clear, has_z, has_mat, persp, topo, mv0;   /* clear: 1 a clear, 2 the scene effects (fx_apply) */
+    UINT first; INT base; uint32_t ni, nv;
+    ID3D11PixelShader *ps; ID3D11ShaderResourceView *srv[4]; ID3D11SamplerState *smp[4];
+    void *bs, *ds, *rs; uint32_t blend_color; UINT sref; int vc, pc;
+    uint32_t flags, ccol, ch, cv, cz, zfmt;                    /* a clear: the registers it read */
+} IpOp;
+static struct {
+    int rec, over, failed, frames, made, skipped, cuts, multi, same, shown;
+    ID3D11Buffer *vb, *pb; ID3D11VertexShader *vs; ID3D11InputLayout *il;
+    UINT src0, dst0, end;                                     /* the ring from src0 to vbuf_pos goes to dst0; end: bytes used */
+    IpOp *op; uint32_t n; VSConst *vc; PSConst *pc; uint32_t nvc, npc;
+    float (*pos)[4], (*mid)[4];
+    Surface s; ZSurface z; FxTex out; ID3D11Texture2D *shared;
+    uint64_t moved, still;
+    __typeof__(g_fx) fx, keep;                                /* the effects' state as the real frame ran them; ours meanwhile */
+} g_ip;
+
+static void ip_flush(void) {   /* the ring's bytes since src0 into ip_buf, before the ring starts again */
+    if (!g_ip.rec || g_ip.over || vbuf_pos <= g_ip.src0) { g_ip.src0 = vbuf_pos; return; }
+    UINT len = vbuf_pos - g_ip.src0;
+    if (g_ip.dst0 + len > IP_BYTES) { g_ip.over = 1; return; }
+    D3D11_BOX b = {g_ip.src0, 0, 0, vbuf_pos, 1, 1};
+    ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)g_ip.vb, 0, g_ip.dst0, 0, 0, (ID3D11Resource *)vbuf, 0, &b);
+    g_ip.dst0 += len; g_ip.src0 = vbuf_pos; g_ip.end = g_ip.dst0;
+}
+static void ip_wrap(void) { ip_flush(); g_ip.src0 = 0; }
+
+static int ip_init(void) {
+    if (g_ip.vb) return 1;
+    if (g_ip.failed) return 0;
+    g_ip.failed = 1;
+    g_ip.op = malloc(IP_MAX_OP * sizeof *g_ip.op); g_ip.vc = malloc(IP_MAX_OP * sizeof *g_ip.vc); g_ip.pc = malloc(IP_MAX_OP * sizeof *g_ip.pc);
+    g_ip.pos = malloc(IP_MAX_V * sizeof *g_ip.pos); g_ip.mid = malloc(IP_MAX_V * sizeof *g_ip.mid);
+    if (!g_ip.op || !g_ip.vc || !g_ip.pc || !g_ip.pos || !g_ip.mid) return 0;
+    D3D11_BUFFER_DESC bd = {IP_BYTES, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER, 0, 0, 0};
+    if (FAILED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_ip.vb))) return 0;
+    bd.ByteWidth = (UINT)(IP_MAX_V * 16); bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    if (FAILED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_ip.pb))) return 0;
+    /* the game's vertex shader with the position from a second stream */
+    char src[4096];
+    const char *a = strstr(vs_src, "float4 a0:A0;"), *p = strstr(vs_src, "float4 p = i.a0;");
+    if (!a || !p) return 0;
+    snprintf(src, sizeof src, "%.*sfloat4 mp:P; %.*sfloat4 p = i.mp;%s", (int)(a - vs_src), vs_src, (int)(p - a), a,
+             p + strlen("float4 p = i.a0;"));
+    ID3DBlob *b = compile(src, "vs_5_0");
+    if (!b) return 0;
+    ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_ip.vs);
+    static const int attrs[] = {0, 3, 4, 5, 9, 10, 11, 12};
+    D3D11_INPUT_ELEMENT_DESC el[9];
+    for (int i = 0; i < 8; i++) {
+        el[i].SemanticName = "A"; el[i].SemanticIndex = attrs[i]; el[i].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        el[i].InputSlot = 0; el[i].AlignedByteOffset = attrs[i] * 16; el[i].InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
+        el[i].InstanceDataStepRate = 0;
+    }
+    el[8] = el[0]; el[8].SemanticName = "P"; el[8].SemanticIndex = 0; el[8].InputSlot = 1; el[8].AlignedByteOffset = 0;
+    HRESULT hr = ID3D11Device_CreateInputLayout(dev, el, 9, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), &g_ip.il);
+    ID3D10Blob_Release(b);
+    if (FAILED(hr) || !g_ip.vs) return 0;
+    g_ip.failed = 0;
+    LOG("[ip] our own in-between frames: on\n");
+    return 1;
+}
+
+static void ip_rec_clear(uint32_t flags) {
+    if (!g_ip.rec || g_ip.over || !cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return;
+    if (g_ip.n == IP_MAX_OP) { g_ip.over = 1; return; }
+    IpOp *o = &g_ip.op[g_ip.n++];
+    memset(o, 0, sizeof *o);
+    o->rt = cur_rt; o->clear = 1; o->has_z = cur_zs != NULL; o->flags = flags;
+    o->ccol = KREG(K_COLOR_CLEAR); o->ch = KREG(K_CLEAR_RECT_H); o->cv = KREG(K_CLEAR_RECT_V);
+    o->cz = KREG(K_ZSTENCIL_CLEAR); o->zfmt = (KREG(K_SURF_FORMAT) >> 4) & 0xF;
+}
+
+static void ip_rec_fx(void) {   /* the scene effects ran on the real frame: run them on ours at the same place */
+    if (!g_ip.rec || g_ip.over || !g_fx.scene) return;
+    if (g_ip.n == IP_MAX_OP) { g_ip.over = 1; return; }
+    IpOp *o = &g_ip.op[g_ip.n++];
+    memset(o, 0, sizeof *o);
+    o->rt = g_fx.scene; o->clear = 2;
+    g_ip.fx = g_fx;
+}
+
+/* One draw as it was set: the game's (ip_rec_draw, from dc) or a stain's (gore_draw_stains). */
+static void ip_rec_core(Surface *rt, int topo, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, int mv0, int has_z, int has_mat,
+                        ID3D11PixelShader *ps, ID3D11ShaderResourceView *const srv[4], ID3D11SamplerState *const smp[4], void *bs, uint32_t blend_color,
+                        void *ds, UINT sref, void *rs, const VSConst *vc, const PSConst *pc) {
+    if (!g_ip.rec || g_ip.over || !rt || rt->w != 640 || rt->h != 480) return;
+    if (g_ip.n == IP_MAX_OP) { g_ip.over = 1; return; }
+    INT delta = (INT)g_ip.dst0 - (INT)g_ip.src0;              /* both are whole vertices */
+    INT b = base + delta / (INT)sizeof(KVertex);
+    if (b < 0 || (UINT)b + nv > IP_MAX_V || (INT)vbuf_pos + delta > (INT)IP_BYTES) { g_ip.over = 1; return; }
+    IpOp *o = &g_ip.op[g_ip.n++];
+    o->rt = rt; o->clear = 0; o->has_z = has_z; o->has_mat = has_mat; o->topo = topo; o->mv0 = mv0;
+    o->persp = vc->M[12] * vc->M[12] + vc->M[13] * vc->M[13] + vc->M[14] * vc->M[14] > 1e-12f;
+    o->first = first + delta / 4; o->base = b; o->ni = ni; o->nv = nv;
+    o->ps = ps; o->bs = bs; o->ds = ds; o->rs = rs; o->blend_color = blend_color; o->sref = sref;
+    for (int i = 0; i < 4; i++) { o->srv[i] = srv[i]; o->smp[i] = smp[i]; if (o->srv[i]) ID3D11ShaderResourceView_AddRef(o->srv[i]); }
+    if (!g_ip.nvc || memcmp(&g_ip.vc[g_ip.nvc - 1], vc, sizeof *vc)) g_ip.vc[g_ip.nvc++] = *vc;
+    if (!g_ip.npc || memcmp(&g_ip.pc[g_ip.npc - 1], pc, sizeof *pc)) g_ip.pc[g_ip.npc++] = *pc;
+    o->vc = (int)g_ip.nvc - 1; o->pc = (int)g_ip.npc - 1;
+    for (uint32_t i = 0; i < nv; i++) memcpy(g_ip.pos[b + i], v[i].a[0], 16);
+}
+static void ip_rec_draw(int topo, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, int mv0) {
+    if (!g_ip.rec) return;
+    ip_rec_core(cur_rt, topo, v, nv, ni, first, base, mv0, dc.dsv != NULL, dc.rt[1] != NULL, dc.ps, dc.srv, dc.smp, dc.bs, dc.blend_color,
+                dc.ds, dc.sref, dc.rs, &dc.vc, &dc.pc);
+}
+static void ip_rec_stain(Surface *rt, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, const VSConst *vc,
+                         ID3D11PixelShader *ps, void *bs, void *ds, void *rs) {
+    static ID3D11ShaderResourceView *const no_srv[4]; static ID3D11SamplerState *const no_smp[4];
+    if (!g_ip.rec) return;
+    ip_rec_core(rt, KTOPO_TRIS, v, nv, ni, first, base, -1, 1, 0, ps, no_srv, no_smp, bs, 0, ds, 0, rs, vc, &dc.pc);
+}
+
+static void ip_clear(const IpOp *o, Surface *s) {
+    if (o->flags & 0xF0) {
+        float c[4];
+        argb_to_f4(o->ccol, c);
+        int x0 = o->ch & 0xFFF, x1 = (o->ch >> 16) & 0xFFF, y0 = o->cv & 0xFFF, y1 = (o->cv >> 16) & 0xFFF;
+        if (x1 >= s->w - 1 && y1 >= s->h - 1 && x0 == 0 && y0 == 0) ID3D11DeviceContext_ClearRenderTargetView(ctx, s->rtv, c);
+        else {
+            ID3D11DeviceContext1 *c1 = NULL;
+            if (SUCCEEDED(ID3D11DeviceContext_QueryInterface(ctx, &IID_ID3D11DeviceContext1, (void **)&c1))) {
+                float sc = (float)s->hh / s->h;
+#define PX(v) (int)((v) * sc + 0.5f)
+                int off = (s->hw - PX(s->w)) / 2;
+                D3D11_RECT r = {off + PX(x0), PX(y0), off + PX(x1 + 1), PX(y1 + 1)};
+#undef PX
+                if (s->k > 1 && x0 <= 32 && x1 >= s->w - 33) { r.left = 0; r.right = s->hw; }
+                ID3D11DeviceContext1_ClearView(c1, (ID3D11View *)s->rtv, c, &r, 1);
+                ID3D11DeviceContext1_Release(c1);
+            } else ID3D11DeviceContext_ClearRenderTargetView(ctx, s->rtv, c);
+        }
+    }
+    if ((o->flags & 3) && o->has_z) {
+        float z = o->zfmt == 1 ? (o->cz & 0xFFFF) / 65535.f : (o->cz >> 8) / 16777215.f;
+        UINT f = ((o->flags & 1) ? D3D11_CLEAR_DEPTH : 0) | ((o->flags & 2) ? D3D11_CLEAR_STENCIL : 0);
+        ID3D11DeviceContext_ClearDepthStencilView(ctx, g_ip.z.dsv, f, z, (UINT8)(o->cz & 0xFF));
+    }
+}
+
+static void ip_targets(const Surface *src) {   /* a surface and a depth like the game's, ours */
+    Surface *s = &g_ip.s;
+    if (s->tex && s->hw == src->hw && s->hh == src->hh && !s->ms == !src->ms) return;
+    if (s->tex) { ID3D11Texture2D_Release(s->tex); ID3D11RenderTargetView_Release(s->rtv); ID3D11ShaderResourceView_Release(s->srv); }
+    if (s->ms) ID3D11Texture2D_Release(s->ms);
+    memset(s, 0, sizeof *s);
+    D3D11_TEXTURE2D_DESC d = {0};
+    d.Width = src->hw; d.Height = src->hh; d.MipLevels = 1; d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Device_CreateTexture2D(dev, &d, NULL, &s->tex);
+    if (src->ms) { d.SampleDesc.Count = g_msaa; d.BindFlags = D3D11_BIND_RENDER_TARGET; ID3D11Device_CreateTexture2D(dev, &d, NULL, &s->ms); }
+    ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)(s->ms ? s->ms : s->tex), NULL, &s->rtv);
+    ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)s->tex, NULL, &s->srv);
+    zs_make(&g_ip.z, src->hw, src->hh);
+}
+
+/* Our frame at time t (0 the last frame, 1 this one) into out, or into vk_present.c's picture when out is NULL. 0: not made;
+ * g_ip.same: a cut, the real frame was drawn. */
+static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
+    float A[9], b[3]; const float (*pq)[4] = NULL;
+    int hist = mv_interp(A, b, &pq);
+    static int same_env = -1;
+    if (same_env < 0) { const char *e = getenv("GT_IPSAME"); same_env = e && *e == '1'; }   /* debug: nothing moves, ours must equal the real frame */
+    /* A cut (no last frame, or a camera that jumped so that hardly a strip found its partner): the real frame twice */
+    uint32_t nm = 0, nv = 0;
+    if (hist)
+        for (uint32_t i = 0; i < g_ip.n; i++) {
+            const IpOp *o = &g_ip.op[i];
+            if (o->clear || o->rt != s || !o->persp || o->mv0 < 0) continue;
+            for (uint32_t k = 0; k < o->nv; k++) { nv++; nm += pq[o->mv0 + k][3] == 1; }
+        }
+    int same = same_env || !hist || nm * 4 < nv;
+    g_ip.same = same;
+    if (same) g_ip.cuts++;
+    {
+        static int lg = -1;
+        if (lg < 0) lg = getenv("GT_IPLOG") != NULL;
+        if (lg && same) LOG("[ip] f%u: the real frame again (last frame %d, %u of %u vertices matched, camera move %.2f turn %.2f)\n", frame_no, hist, nm, nv,
+                            g_mv.st.cam_move, g_mv.st.cam_turn);
+    }
+    ip_targets(s);
+    if (!g_ip.s.rtv || !g_ip.z.dsv) return 0;
+    g_ip.s.w = s->w; g_ip.s.h = s->h; g_ip.s.k = s->k; g_ip.s.hw = s->hw; g_ip.s.hh = s->hh;
+    /* the vertices at time t: from where they were in the last frame toward here */
+    uint32_t top = 0;
+    for (uint32_t i = 0; i < g_ip.n; i++) {
+        const IpOp *o = &g_ip.op[i];
+        if (o->clear || o->rt != s) continue;
+        for (uint32_t k = 0; k < o->nv; k++) {
+            const float *p = g_ip.pos[o->base + k]; float *m = g_ip.mid[o->base + k];
+            if (!o->persp || same) { memcpy(m, p, 16); continue; }
+            m[3] = p[3];
+            if (o->mv0 >= 0 && pq[o->mv0 + k][3] > 0) {   /* between its two places in view space */
+                const float *e = pq[o->mv0 + k];
+                for (int c = 0; c < 3; c++) m[c] = e[c] + t * (p[c] - e[c]);
+                if (e[3] == 1) g_ip.moved++; else g_ip.still++;
+                continue;
+            }
+            g_ip.still++;   /* not in mvec.c (glows, smoke, late particles): the camera only */
+            float e[3];
+            for (int c = 0; c < 3; c++) e[c] = A[c * 3] * p[0] + A[c * 3 + 1] * p[1] + A[c * 3 + 2] * p[2] + b[c];
+            for (int c = 0; c < 3; c++) m[c] = e[c] + t * (p[c] - e[c]);
+        }
+        if ((uint32_t)o->base + o->nv > top) top = (uint32_t)o->base + o->nv;
+    }
+    if (!top) return 0;
+    {   /* GT_IPLOG=1: every frame, how far the vertices moved */
+        static int lg = -1;
+        if (lg < 0) lg = getenv("GT_IPLOG") != NULL;
+        if (lg && hist && !same) {
+            double dm = 0; uint32_t nm = 0, nmax = 0; float big = 0;
+            for (uint32_t i = 0; i < g_ip.n; i++) {
+                const IpOp *o = &g_ip.op[i];
+                if (o->clear || o->rt != s || !o->persp || o->mv0 < 0) continue;
+                for (uint32_t k = 0; k < o->nv; k++) {
+                    const float *p = g_ip.pos[o->base + k], *e = pq[o->mv0 + k];
+                    if (e[3] != 1) continue;
+                    float d = sqrtf((p[0] - e[0]) * (p[0] - e[0]) + (p[1] - e[1]) * (p[1] - e[1]) + (p[2] - e[2]) * (p[2] - e[2]));
+                    dm += d; nm++; if (d > big) big = d; if (d > 8) nmax++;
+                }
+            }
+            LOG("[ip] f%u vkp %u: %u ops, %u matched vertices, mean move %.3f, biggest %.2f, %u over 8; camera move %.2f turn %.2f\n", frame_no,
+                g_ip.frames, g_ip.n, nm, nm ? dm / nm : 0.0, big, nmax, g_mv.st.cam_move, g_mv.st.cam_turn);
+        }
+    }
+    D3D11_BOX box = {0, 0, 0, top * 16, 1, 1};
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ip.pb, 0, &box, g_ip.mid, 0, 0);
+
+    dc_gen++;
+    int has_z = -1, has_mat = -1, vc = -1, pc = -1, topo = -1, bound = 0;
+    const IpOp *last = NULL;
+    for (uint32_t i = 0; i < g_ip.n; i++) {
+        const IpOp *o = &g_ip.op[i];
+        if (o->rt != s) continue;
+        if (o->clear == 1) { ip_clear(o, &g_ip.s); continue; }
+        if (o->clear == 2) {   /* the scene effects, with the state the real frame had for them */
+            ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+            static int full = -1;
+            if (full < 0) { const char *e = getenv("GT_IPFX"); full = e && *e == '1'; }   /* test: all of the effects again */
+            g_ip.keep = g_fx; g_fx = g_ip.fx; g_fx.applied = 0;
+            if (full) fx_apply(&g_ip.s, &g_ip.z); else fx_compose_again(&g_ip.s, &g_ip.z);
+            { static int nlog; if (nlog++ < 3) LOG("[ip] effects on ours: camera %d, depth view %p, lights %d, fog %d lit %d\n", g_fx.have_cam, (void *)g_ip.z.srv, g_fx.nl, g_fx.fog, g_fx.lit); }
+            g_fx = g_ip.keep;
+            bound = 0; has_z = has_mat = vc = pc = topo = -1; last = NULL;
+            continue;
+        }
+        if (!bound) {
+            UINT strides[2] = {sizeof(KVertex), 16}, offs[2] = {0, 0};
+            ID3D11Buffer *vbs[2] = {g_ip.vb, g_ip.pb};
+            ID3D11DeviceContext_IASetInputLayout(ctx, g_ip.il);
+            ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 2, vbs, strides, offs);
+            ID3D11DeviceContext_IASetIndexBuffer(ctx, g_ip.vb, DXGI_FORMAT_R32_UINT, 0);
+            ID3D11DeviceContext_VSSetShader(ctx, g_ip.vs, NULL, 0);
+            ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
+            ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &ps_cb);
+            D3D11_VIEWPORT vp = {0, 0, (float)s->hw, (float)s->hh, 0, 1};
+            ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+            bound = 1;
+        }
+        if (has_z != o->has_z || has_mat != o->has_mat) {
+            has_z = o->has_z; has_mat = o->has_mat;
+            ID3D11RenderTargetView *rt2[2] = {g_ip.s.rtv, has_mat ? fx_mat_rtv(&g_ip.s) : NULL};
+            ID3D11DeviceContext_OMSetRenderTargets(ctx, rt2[1] ? 2 : 1, rt2, has_z ? g_ip.z.dsv : NULL);
+            last = NULL;
+        }
+        if (vc != o->vc) { vc = o->vc; ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)vs_cb, 0, NULL, &g_ip.vc[vc], 0, 0); }
+        if (pc != o->pc) { pc = o->pc; ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)ps_cb, 0, NULL, &g_ip.pc[pc], 0, 0); }
+        if (topo != o->topo) {
+            topo = o->topo;
+            ID3D11DeviceContext_IASetPrimitiveTopology(ctx, topo == KTOPO_TRIS ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST :
+                                                       topo == KTOPO_LINES ? D3D11_PRIMITIVE_TOPOLOGY_LINELIST : D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+        }
+        if (!last || last->ps != o->ps) ID3D11DeviceContext_PSSetShader(ctx, o->ps, NULL, 0);
+        if (!last || memcmp(last->srv, o->srv, sizeof o->srv)) ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 4, (ID3D11ShaderResourceView *const *)o->srv);
+        if (!last || memcmp(last->smp, o->smp, sizeof o->smp)) ID3D11DeviceContext_PSSetSamplers(ctx, 0, 4, (ID3D11SamplerState *const *)o->smp);
+        if (!last || last->bs != o->bs || last->blend_color != o->blend_color) {
+            uint32_t bc = o->blend_color;
+            float bf[4] = {((bc >> 16) & 0xFF) / 255.f, ((bc >> 8) & 0xFF) / 255.f, (bc & 0xFF) / 255.f, (bc >> 24) / 255.f};
+            ID3D11DeviceContext_OMSetBlendState(ctx, (ID3D11BlendState *)o->bs, bf, 0xFFFFFFFF);
+        }
+        if (!last || last->ds != o->ds || last->sref != o->sref) ID3D11DeviceContext_OMSetDepthStencilState(ctx, (ID3D11DepthStencilState *)o->ds, o->sref);
+        if (!last || last->rs != o->rs) ID3D11DeviceContext_RSSetState(ctx, (ID3D11RasterizerState *)o->rs);
+        ID3D11DeviceContext_DrawIndexed(ctx, o->ni, o->first, o->base);
+        last = o;
+    }
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    ID3D11ShaderResourceView *none = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &none);   /* the late fog of our effects pass */
+    dc.vc_ok = dc.pc_ok = 0;
+    dc_gen++;
+    g_ip.s.dirty = 1;
+    surface_resolve(&g_ip.s);
+    /* shown like the real frame: into the window, or into the picture vk_present.c hands to the frame generation */
+    if (!out) {
+        ID3D11Texture2D *tx = vkp_ip_target();
+        if (!tx) return 0;
+        if (tx != g_ip.shared) { mv_wrap(&g_ip.out, tx); g_ip.shared = tx; }
+        out = g_ip.out.rtv;
+    }
+    if (!out) return 0;
+    ID3D11RenderTargetView *keep = bb_rtv;
+    bb_rtv = out; bb_fixed = 1;
+    present_surface(&g_ip.s);
+    invui_draw_again(dev, ctx, bb_rtv, bb_w, bb_h, s->k, compile);
+    bb_rtv = keep; bb_fixed = 0;
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    dc_gen++;
+    return 1;
+}
+
+/* The screen's refresh rate (GT_IPHZ overrides it, for tests). */
+static int display_hz(void) {
+    const char *e = getenv("GT_IPHZ");
+    if (e && atoi(e) > 0) return atoi(e);
+    int hz = 60;
+#ifdef _WIN32
+    MONITORINFOEXW mi; mi.cbSize = sizeof mi;
+    DEVMODEW dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+    if (g_hwnd && GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi) &&
+        EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = (int)dm.dmDisplayFrequency;
+#endif
+    return hz;
+}
+/* At the flip, after the real frame is drawn and before mvec.c forgets it. */
+static void ip_on_flip(Surface *s) {
+    if (g_ip.rec) {
+        ip_flush();
+        if (g_ip.multi) {   /* GT_FG=3: one picture of ours for each refresh until the next real frame (pc_present queues them) */
+#ifdef _WIN32
+            if (!g_mv.found && s && g_mv.persp >= 8 && g_mv.scene == s) { mv_camera(); g_mv.found = mv_match(dev, ctx, &g_mv.v, compile, &g_mv.st); }
+            float ts[8];
+            int n = pc_times(ts), ok = s && g_pc.on && !g_ip.over && g_mv.found;
+            for (int i = 0; i < n; i++) {
+                g_pc.batch[i] = -1;
+                if (!ok || ts[i] > 0.98f) continue;   /* at the real frame's time: the real one */
+                int k = pc_take();
+                ID3D11RenderTargetView *dst = k < 0 ? NULL : !g_hdr.on ? g_pc.slot[k].rtv : hdr_tmp() ? g_hdr.tmp_rtv : NULL;
+                if (dst && ip_draw_frame(s, ts[i], dst) && !g_ip.same) {
+                    if (g_hdr.on) hdr_convert(g_hdr.tmp_srv, g_pc.slot[k].rtv, g_hdr.d3);
+                    g_pc.batch[i] = k; g_ip.made++; continue;
+                }
+                if (k >= 0) { pc_lock(); g_pc.slot[k].busy--; pc_unlock(); }
+                ok = 0;   /* a cut: the real frame at every time */
+            }
+            if (!ok) g_ip.skipped++;
+            g_pc.nb = n; g_pc.built = 1; g_ip.shown += n;
+#endif
+        } else {
+            int ok = s && !g_ip.over && !vkp_fg_mid() && ip_draw_frame(s, 0.5f, NULL);
+            if (ok) { vkp_ip_ready(); g_ip.made++; } else g_ip.skipped++;
+        }
+        for (uint32_t i = 0; i < g_ip.n; i++) for (int k = 0; k < 4; k++) if (g_ip.op[i].srv[k]) ID3D11ShaderResourceView_Release(g_ip.op[i].srv[k]);
+        if (++g_ip.frames % 300 == 0) {
+            LOG("[ip] of the last 300 frames %d made (%d after a cut: the real one again), %d not; %u draws, vertices moved with their strip %.0f%%%s\n",
+                g_ip.made, g_ip.cuts, g_ip.skipped, g_ip.n, g_ip.moved + g_ip.still ? 100.0 * g_ip.moved / (double)(g_ip.moved + g_ip.still) : 0.0,
+                g_ip.multi ? "; screen rate" : "");
+#ifdef _WIN32
+            if (g_ip.multi) {
+                char tl[200]; int o = 0;
+                for (int k = 0; k < g_pc.tn && o < 180; k++) o += snprintf(tl + o, sizeof tl - o, " %.3f", g_pc.tlog[k]);
+                tl[o] = 0;
+                LOG("[ip] pacer: %d pictures for 300 frames, screen %.2f Hz; refreshes: %u a new picture, %u nothing new, %u missed; %u thrown away; times%s\n",
+                    g_ip.shown, 1000.0 / g_pc.period, g_pc.shown, g_pc.repeat, g_pc.late, g_pc.drop, tl);
+                g_pc.shown = g_pc.repeat = g_pc.late = g_pc.drop = 0; g_pc.tn = 0;
+            }
+#endif
+            g_ip.made = g_ip.skipped = g_ip.cuts = 0; g_ip.moved = g_ip.still = 0; g_ip.shown = 0;
+        }
+    }
+    /* the next frame */
+    g_ip.n = g_ip.nvc = g_ip.npc = 0; g_ip.over = 0; g_ip.dst0 = g_ip.end = 0; g_ip.src0 = vbuf_pos;
+    {   /* GT_FG=3 needs a screen faster than 72 Hz: at 60 every picture would be ours, a frame late */
+        static int hz, tick;
+        if (tick++ % 120 == 0) hz = display_hz();
+        g_ip.multi = ip_multi_want() && swap && !g_up.want && !blur_on() && hz >= 72;
+    }
+#ifdef _WIN32
+    g_pc.want = g_ip.multi;
+#endif
+    g_ip.rec = (vkp_ip_target() || g_ip.multi) && !g_up.want && !blur_on() && ip_init();   /* FSR 3 upscaling draws the scene into g_up.lo: not replayed (yet) */
 }
 
 /* ---------------- FSR 3 upscaling (GT_FSR=4 to 7, vk_up.c) ----------------
@@ -3641,6 +5535,22 @@ static void flip_impl(uint32_t addr) {
     }
     Surface *s = find_rt(addr);
     gpu_scene_draws = scene_cnt; scene_cnt = 0;
+    {   /* Wide picture, a frame without 3D (loading screen, splash, a 2D menu): the game draws and clears only the 4:3 middle, so
+         * the sides kept the last level frame. They are made black. GT_WIDESIDES=0: off (test). */
+        static int ws = -1; if (ws < 0) { const char *e = getenv("GT_WIDESIDES"); ws = !(e && *e == '0'); }
+        ID3D11DeviceContext1 *c1 = NULL;
+        if (ws && s && s->k > 1 && s->rtv && gpu_scene_draws == 0 && SUCCEEDED(ID3D11DeviceContext_QueryInterface(ctx, &IID_ID3D11DeviceContext1, (void **)&c1))) {
+            static const float black[4] = {0, 0, 0, 1};
+            int off = (s->hw - (int)((float)s->hh / s->h * s->w + 0.5f)) / 2;
+            if (off > 0) {
+                D3D11_RECT r[2] = {{0, 0, off, s->hh}, {s->hw - off, 0, s->hw, s->hh}};
+                ID3D11DeviceContext1_ClearView(c1, (ID3D11View *)s->rtv, black, r, 2);
+                s->dirty = 1;
+            }
+            ID3D11DeviceContext1_Release(c1);
+        }
+    }
+    g_hdr.d3 = gpu_scene_draws >= 300;   /* HDR: highlights only in level frames */
     zoom_frame();
     Surface *scene = g_up.on && s == g_up.full ? &g_up.lo : s;
     if (g_stain_n && !g_st.done && g_st.frame == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
@@ -3677,6 +5587,7 @@ static void flip_impl(uint32_t addr) {
     }
 #endif
     if (s) invui_draw(dev, ctx, bb_rtv, bb_w, bb_h, s->k, 1, compile);   /* GT_INVUI=1: HD inventory (invui.c) */
+    ip_on_flip(s);
     mv_after_flip();
     if (s && shot_bb && shot_every > 0 && frame_no % shot_every == 0 && (int)frame_no >= shot_from) {
         ID3D11Texture2D *bb = bb_texture();
@@ -3686,6 +5597,8 @@ static void flip_impl(uint32_t addr) {
         }
     }
     touch_draw();
+    hdr_levels();
+    if (s && g_hdr.test > 0 && frame_no % g_hdr.test == 0 && (int)frame_no >= shot_from) hdr_test();
     bb_present();
     last_flip_tick = GetTickCount();
     if (frame_no % 300 == 0) {

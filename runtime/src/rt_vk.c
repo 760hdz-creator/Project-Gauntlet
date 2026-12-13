@@ -6,6 +6,8 @@
  *   2. D3D11 writes normal + view depth into a shared texture (rt_vk_gbuf) and signals a shared fence.
  *   3. Vulkan builds the acceleration structures, casts the rays and writes a second shared texture (rt_vk_trace);
  *      D3D11 waits for it on the GPU and reads it in the same frame.
+ * Reflections on water: D3D11 writes the mirrored view ray of every water pixel into a third shared texture
+ *   (rt_vk_water) before step 3; the result says whether that ray hits the scene, and how far away.
  * vulkan-1.dll is loaded at run time. No Vulkan, no ray query, or another GPU than D3D11's: rt_vk_available() = 0.
  * GT_RTDEBUG=1 validation layer, GT_RTLOG=1 numbers every 300 frames (with the alignment check). */
 #ifdef _WIN32
@@ -21,7 +23,7 @@
 typedef struct { VkBuffer b; VkDeviceMemory m; VkDeviceSize size; VkDeviceAddress a; void *p; } Buf;
 typedef struct {
     VkCommandBuffer cb; VkFence fence; int busy;
-    Buf vtx, idx, cidx, ctri, cmask, inst, ubo, stats, blas_b, tlas_b, scratch;
+    Buf vtx, idx, cidx, ctri, cmask, col, inst, ubo, stats, blas_b, tlas_b, scratch;
     VkAccelerationStructureKHR blas, tlas;
     VkDescriptorSet set; VkQueryPool q;
     uint32_t tris;
@@ -42,9 +44,9 @@ static struct {
     Slot s[SLOTS]; int cur;
     int level, slow;               /* quality steps taken back on a slower GPU (pace) */
     uint32_t nc, nmask; const uint32_t *mask_of[MAX_MASKS];
-    uint32_t nv, ni, draws, dropped, frame;
-    Shared g, r; int w, h;
-    ID3D11RenderTargetView *g_rtv; ID3D11ShaderResourceView *r_srv;
+    uint32_t nv, ni, draws, dropped, frame, glow;
+    Shared g, r, wt; int w, h;
+    ID3D11RenderTargetView *g_rtv, *w_rtv; ID3D11ShaderResourceView *r_srv, *w_srv;
     int fresh;                     /* the result image is still in the UNDEFINED layout */
 } R;
 
@@ -91,15 +93,17 @@ static int buf_make(Buf *b, VkDeviceSize size, VkBufferUsageFlags usage, int hos
 static int init(void) {
     R.log = getenv("GT_RTLOG") && *getenv("GT_RTLOG") == '1';
     /* pipeline */
-    VkDescriptorSetLayoutBinding b[7] = {
+    VkDescriptorSetLayoutBinding b[9] = {
         {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},
         {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},
         {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
         {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
-        {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT}};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 7, b};
+        {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
+        {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},
+        {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT}};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 9, b};
     VK(pCreateDescriptorSetLayout(g_vkd.vk, &dl, NULL, &R.dsl));
     VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &R.dsl};
     VK(pCreatePipelineLayout(g_vkd.vk, &pi, NULL, &R.pl));
@@ -110,8 +114,8 @@ static int init(void) {
     cp.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; cp.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     cp.stage.module = mod; cp.stage.pName = "main"; cp.layout = R.pl;
     VK(pCreateComputePipelines(g_vkd.vk, VK_NULL_HANDLE, 1, &cp, NULL, &R.pipe));
-    VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, SLOTS}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SLOTS * 2},
-                                  {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SLOTS}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SLOTS * 3}};
+    VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, SLOTS}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SLOTS * 3},
+                                  {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SLOTS}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SLOTS * 4}};
     VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, SLOTS, 4, ps};
     VkDescriptorPool pool;
     VK(pCreateDescriptorPool(g_vkd.vk, &dp, NULL, &pool));
@@ -131,6 +135,7 @@ static int init(void) {
         if (!buf_make(&s->vtx, MAX_VERTS * 12ull, geo, 1) || !buf_make(&s->idx, MAX_IDX * 4ull, geo, 1) ||
             !buf_make(&s->cidx, MAX_CUT * 12ull, geo, 1) || !buf_make(&s->ctri, MAX_CUT * sizeof(CutTri), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1) ||
             !buf_make(&s->cmask, MAX_MASKS * 512ull, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1) ||
+            !buf_make(&s->col, (MAX_IDX / 3 + MAX_CUT) * 8ull, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1) ||     /* solid triangles, then cut-out ones; colour + normal each */
             !buf_make(&s->inst, sizeof(VkAccelerationStructureInstanceKHR), geo, 1) ||
             !buf_make(&s->ubo, 1024, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, 1) ||
             !buf_make(&s->stats, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1)) return 0;
@@ -169,7 +174,8 @@ static int slot_ready(Slot *s) {
     return 1;
 }
 
-void rt_vk_add(const float *M, float ox, float oy, const float *pos, int stride, uint32_t nv, const uint32_t *idx, uint32_t ni, const RtCut *cut) {
+void rt_vk_add(const float *M, float ox, float oy, const float *pos, int stride, uint32_t nv, const uint32_t *idx, uint32_t ni, const RtCut *cut,
+               const float *dif, uint32_t base, uint32_t emit) {
     if (R.state <= 0) return;
     Slot *s = &R.s[R.cur];
     if (!R.nv && !slot_ready(s)) return;
@@ -194,10 +200,38 @@ void rt_vk_add(const float *M, float ox, float oy, const float *pos, int stride,
         o[1] = y0 * q[0] + y1 * q[1] + y2 * q[2] + y3;
         o[2] = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15];
     }
-    uint32_t *d = cut ? (uint32_t *)s->cidx.p + R.nc * 3 : (uint32_t *)s->idx.p + R.ni, base = R.nv;
+    uint32_t *d = cut ? (uint32_t *)s->cidx.p + R.nc * 3 : (uint32_t *)s->idx.p + R.ni, vb = R.nv;
     R.nv += nv; R.draws++;
     if (cut) ni -= ni % 3;
-    for (uint32_t i = 0; i < ni; i++) d[i] = idx[i] + base;
+    for (uint32_t i = 0; i < ni; i++) d[i] = idx[i] + vb;
+    uint32_t *co = (uint32_t *)s->col.p + (cut ? MAX_IDX / 3 + R.nc : R.ni / 3) * 2;  /* rt_light.comp: 0xBBGGRR | light it sends << 24, then its normal */
+    if (emit) R.glow += ni / 3;
+    const float bc[3] = { (float)(base >> 16 & 255), (float)(base >> 8 & 255), (float)(base & 255) };
+    for (uint32_t i = 0; i + 2 < ni; i += 3) {
+        uint32_t c = 0;
+        for (int k = 0; k < 3; k++) {
+            float m = 1;
+            if (dif) { m = 0; for (int j = 0; j < 3; j++) m += ((const float *)((const char *)dif + (size_t)idx[i + j] * stride))[k]; m *= 2.0f / 3; }      /* the game's baked light: 0.5 = the texture as it is */
+            float x = bc[k] * (m < 0 ? 0 : m);
+            c |= (uint32_t)(x > 255 ? 255 : x) << (k * 8);
+        }
+        *co++ = c | emit << 24;
+        /* the triangle's normal, in the space of the stored vertices with x and y * 512 (they are in pixels * w, so about
+         * that much smaller than z), as an octahedron: 16 bits each */
+        float P[3][3], n[3];
+        for (int j = 0; j < 3; j++) {
+            const float *q = (const float *)((const char *)pos + (size_t)idx[i + j] * stride);
+            P[j][0] = x0 * q[0] + x1 * q[1] + x2 * q[2] + x3; P[j][1] = y0 * q[0] + y1 * q[1] + y2 * q[2] + y3;
+            P[j][2] = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15];
+        }
+        for (int j = 0; j < 3; j++) { P[1][j] -= P[0][j]; P[2][j] -= P[0][j]; }
+        n[0] = 512 * (P[1][1] * P[2][2] - P[1][2] * P[2][1]); n[1] = 512 * (P[1][2] * P[2][0] - P[1][0] * P[2][2]); n[2] = P[1][0] * P[2][1] - P[1][1] * P[2][0];
+        float l1 = (n[0] < 0 ? -n[0] : n[0]) + (n[1] < 0 ? -n[1] : n[1]) + (n[2] < 0 ? -n[2] : n[2]);
+        if (!(l1 > 1e-30f)) { n[0] = n[1] = 0; n[2] = 1; l1 = 1; }
+        float ex = n[0] / l1, ey = n[1] / l1;
+        if (n[2] < 0) { float ax = ex < 0 ? -ex : ex, ay = ey < 0 ? -ey : ey; ex = (1 - ay) * (ex < 0 ? -1 : 1); ey = (1 - ax) * (ey < 0 ? -1 : 1); }
+        *co++ = (uint32_t)((ex * 0.5f + 0.5f) * 65535 + 0.5f) | (uint32_t)((ey * 0.5f + 0.5f) * 65535 + 0.5f) << 16;
+    }
     if (!cut) { R.ni += ni; return; }
     CutTri *c = (CutTri *)s->ctri.p + R.nc;
     for (uint32_t i = 0; i < ni; i += 3, c++) {
@@ -219,20 +253,30 @@ ID3D11RenderTargetView *rt_vk_gbuf(int w, int h) {
         for (int i = 0; i < SLOTS; i++) if (!slot_ready(&R.s[i])) return NULL;
         if (R.g_rtv) ID3D11RenderTargetView_Release(R.g_rtv);
         if (R.r_srv) ID3D11ShaderResourceView_Release(R.r_srv);
-        R.g_rtv = NULL; R.r_srv = NULL; R.w = R.h = 0;
-        vkd_shared_free(&R.g); vkd_shared_free(&R.r);
+        if (R.w_rtv) ID3D11RenderTargetView_Release(R.w_rtv);
+        if (R.w_srv) ID3D11ShaderResourceView_Release(R.w_srv);
+        R.g_rtv = R.w_rtv = NULL; R.r_srv = R.w_srv = NULL; R.w = R.h = 0;
+        vkd_shared_free(&R.g); vkd_shared_free(&R.r); vkd_shared_free(&R.wt);
         if (!vkd_shared_make(&R.g, w, h, DXGI_FORMAT_R32G32B32A32_FLOAT, RT_BIND, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT) ||
+            !vkd_shared_make(&R.wt, w, h, DXGI_FORMAT_R32G32B32A32_FLOAT, RT_BIND, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT) ||
             !vkd_shared_make(&R.r, w, h, DXGI_FORMAT_R32G32B32A32_UINT, RT_BIND, VK_FORMAT_R32G32B32A32_UINT, VK_IMAGE_USAGE_STORAGE_BIT)) {
             fail("shared textures", 0);
             return NULL;
         }
         ID3D11Device_CreateRenderTargetView(g_vkd.dev, (ID3D11Resource *)R.g.tex, NULL, &R.g_rtv);
         ID3D11Device_CreateShaderResourceView(g_vkd.dev, (ID3D11Resource *)R.r.tex, NULL, &R.r_srv);
+        ID3D11Device_CreateRenderTargetView(g_vkd.dev, (ID3D11Resource *)R.wt.tex, NULL, &R.w_rtv);
+        ID3D11Device_CreateShaderResourceView(g_vkd.dev, (ID3D11Resource *)R.wt.tex, NULL, &R.w_srv);
+        static const float zero[4] = {0, 0, 0, 0};            /* no water until rt_vk_water's caller draws some */
+        if (R.w_rtv) ID3D11DeviceContext_ClearRenderTargetView(g_vkd.ctx, R.w_rtv, zero);
         R.w = w; R.h = h; R.fresh = 1;
         LOG("[rt] shared textures %dx%d\n", w, h);
     }
     return R.g_rtv;
 }
+
+ID3D11RenderTargetView *rt_vk_water(int w, int h) { return rt_vk_gbuf(w, h) ? R.w_rtv : NULL; }
+ID3D11ShaderResourceView *rt_vk_water_srv(void) { return R.state > 0 ? R.w_srv : NULL; }
 
 /* Grow an acceleration structure and its buffer when this frame needs more. */
 static int as_fit(Buf *b, VkAccelerationStructureKHR *as, VkAccelerationStructureTypeKHR type, VkDeviceSize need) {
@@ -246,8 +290,8 @@ static int as_fit(Buf *b, VkAccelerationStructureKHR *as, VkAccelerationStructur
 }
 
 static void image_barriers(VkCommandBuffer cb, int acquire) {
-    VkImageMemoryBarrier m[2];
-    for (int i = 0; i < 2; i++) {          /* 0 = normals + depth (read), 1 = result (written) */
+    VkImageMemoryBarrier m[3];
+    for (int i = 0; i < 3; i++) {          /* 0 = normals + depth (read), 1 = result (written), 2 = water rays (read, then the hits' colours written) */
         int undef = acquire && R.fresh && i == 1;
         memset(&m[i], 0, sizeof m[i]);
         m[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -255,15 +299,15 @@ static void image_barriers(VkCommandBuffer cb, int acquire) {
         m[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
         m[i].srcQueueFamilyIndex = undef ? VK_QUEUE_FAMILY_IGNORED : acquire ? VK_QUEUE_FAMILY_EXTERNAL : g_vkd.qf;
         m[i].dstQueueFamilyIndex = undef ? VK_QUEUE_FAMILY_IGNORED : acquire ? g_vkd.qf : VK_QUEUE_FAMILY_EXTERNAL;
-        m[i].image = i ? R.r.img : R.g.img;
+        m[i].image = i == 1 ? R.r.img : i ? R.wt.img : R.g.img;
         m[i].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         m[i].subresourceRange.levelCount = m[i].subresourceRange.layerCount = 1;
-        VkAccessFlags a = i ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT;
+        VkAccessFlags a = i == 1 ? VK_ACCESS_SHADER_WRITE_BIT : i ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT;
         if (acquire) m[i].dstAccessMask = a; else m[i].srcAccessMask = a;
     }
     /* acquire: the same stage as the semaphore wait, so the barrier cannot run before D3D11's signal */
     pCmdPipelineBarrier(cb, acquire ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        acquire ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 2, m);
+                        acquire ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 3, m);
     if (acquire) R.fresh = 0;
 }
 
@@ -280,15 +324,18 @@ static void log_slot(Slot *s) {   /* the numbers of the slot's last trace (its f
 ID3D11ShaderResourceView *rt_vk_trace(const RtParams *p) {
     if (R.state <= 0 || !R.r_srv || R.ni < 3) return NULL;
     Slot *s = &R.s[R.cur];
-    struct { float cam[4], sz[4], par[4], ao[4], lp[16][4], ls[16][4], sun[4], sun2[4]; } *u = s->ubo.p;
+    struct { float cam[4], sz[4], par[4], ao[4], lp[16][4], ls[16][4], sun[4], sun2[4], gi2[4], gi3[4], lc[16][4]; } *u = s->ubo.p;
     int log = R.log && R.frame % 300 == 299, check = log || p->check;       /* every 300 frames: alignment check and timings */
     memcpy(u->cam, p->cam, 16); memcpy(u->sz, p->sz, 16);
-    static const struct { int lights, rays, ao; } q_max[3] = {{16, 16, 64}, {8, 2, 3}, {4, 1, 2}};
+    static const struct { int lights, rays, ao, gi; } q_max[3] = {{16, 16, 64, 16}, {8, 2, 3, 2}, {4, 1, 2, 1}};
 #define CAP(v, m) (float)((v) < (m) ? (v) : (m))
     u->par[0] = p->step; u->par[1] = p->k; u->par[2] = CAP(p->nlights, q_max[R.level].lights); u->par[3] = CAP(p->rays, q_max[R.level].rays);
     u->ao[0] = p->ao_rad; u->ao[1] = CAP(p->ao_rays, q_max[R.level].ao); u->ao[2] = (float)check; u->ao[3] = 0;
-    memcpy(u->sun, p->sun, 16); u->sun2[0] = p->sun_reach; u->sun2[1] = u->sun2[2] = u->sun2[3] = 0;
-    memcpy(u->lp, p->lp, sizeof u->lp); memcpy(u->ls, p->ls, sizeof u->ls);
+    memcpy(u->sun, p->sun, 16); u->sun2[0] = p->sun_reach; u->sun2[1] = p->refl_reach;
+    u->sun2[2] = CAP(p->gi_rays, q_max[R.level].gi); u->sun2[3] = p->gi_reach;
+    memcpy(u->lp, p->lp, sizeof u->lp); memcpy(u->ls, p->ls, sizeof u->ls); memcpy(u->lc, p->lc, sizeof u->lc);
+    u->gi2[0] = p->gi_lamps; u->gi2[1] = (float)p->gi_split; u->gi2[2] = (float)(R.level && p->gi_bounces > 0 ? 1 : p->gi_bounces); u->gi2[3] = (float)p->gi_bsplit;
+    u->gi3[0] = (float)p->gi_px; u->gi3[1] = (float)p->gi_py; u->gi3[2] = p->gi_shift; u->gi3[3] = (float)(p->gi_seed & 0xFFFF);
     memset(s->stats.p, 0, 64);
     s->tris = R.ni / 3 + R.nc;
 
@@ -340,19 +387,21 @@ ID3D11ShaderResourceView *rt_vk_trace(const RtParams *p) {
     }
 
     VkWriteDescriptorSetAccelerationStructureKHR wa = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, NULL, 1, &s->tlas};
-    VkDescriptorImageInfo im[2] = {{VK_NULL_HANDLE, R.g.view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, R.r.view, VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo bf[4] = {{s->ubo.b, 0, VK_WHOLE_SIZE}, {s->stats.b, 0, VK_WHOLE_SIZE}, {s->ctri.b, 0, VK_WHOLE_SIZE}, {s->cmask.b, 0, VK_WHOLE_SIZE}};
-    static const VkDescriptorType dt[7] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VkDescriptorImageInfo im[3] = {{VK_NULL_HANDLE, R.g.view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, R.r.view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, R.wt.view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkDescriptorBufferInfo bf[5] = {{s->ubo.b, 0, VK_WHOLE_SIZE}, {s->stats.b, 0, VK_WHOLE_SIZE}, {s->ctri.b, 0, VK_WHOLE_SIZE}, {s->cmask.b, 0, VK_WHOLE_SIZE},
+                                    {s->col.b, 0, VK_WHOLE_SIZE}};
+    static const VkDescriptorType dt[9] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-    VkWriteDescriptorSet wd[7];
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    VkWriteDescriptorSet wd[9];
     memset(wd, 0, sizeof wd);
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 9; i++) {
         wd[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wd[i].dstSet = s->set; wd[i].dstBinding = i;
         wd[i].descriptorCount = 1; wd[i].descriptorType = dt[i];
-        if (i == 0) wd[i].pNext = &wa; else if (i < 3) wd[i].pImageInfo = &im[i - 1]; else wd[i].pBufferInfo = &bf[i - 3];
+        if (i == 0) wd[i].pNext = &wa; else if (i < 3) wd[i].pImageInfo = &im[i - 1]; else if (i == 7) wd[i].pImageInfo = &im[2]; else wd[i].pBufferInfo = &bf[i == 8 ? 4 : i - 3];
     }
-    pUpdateDescriptorSets(g_vkd.vk, 7, wd, 0, NULL);
+    pUpdateDescriptorSets(g_vkd.vk, 9, wd, 0, NULL);
 
     VkCommandBufferBeginInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     if (pResetCommandBuffer(s->cb, 0) != VK_SUCCESS || pBeginCommandBuffer(s->cb, &cbi) != VK_SUCCESS) { fail("command buffer", 0); return NULL; }
@@ -391,12 +440,12 @@ ID3D11ShaderResourceView *rt_vk_trace(const RtParams *p) {
     if (FAILED(g_vkd.ctx4->lpVtbl->Wait(g_vkd.ctx4, g_vkd.fence, done))) { fail("D3D11 fence wait", 0); return NULL; }
     if (log && slot_ready(s)) {
         log_slot(s);
-        LOG("[rt] f%u: %u draws, %u vertices, %u draws dropped\n", R.frame, R.draws, R.nv, R.dropped);
+        LOG("[rt] f%u: %u draws, %u vertices, %u draws dropped, %u triangles send light\n", R.frame, R.draws, R.nv, R.dropped, R.glow);
     }
     R.cur = (R.cur + 1) % SLOTS;
-    R.nv = R.ni = R.nc = R.nmask = R.draws = 0;
+    R.nv = R.ni = R.nc = R.nmask = R.draws = R.glow = 0;
     return R.state > 0 ? R.r_srv : NULL;
 }
 
-void rt_vk_frame(uint32_t frame_no) { R.frame = frame_no; R.nv = R.ni = R.nc = R.nmask = R.draws = R.dropped = 0; }
+void rt_vk_frame(uint32_t frame_no) { R.frame = frame_no; R.nv = R.ni = R.nc = R.nmask = R.draws = R.dropped = R.glow = 0; }
 #endif

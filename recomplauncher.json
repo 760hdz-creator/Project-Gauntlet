@@ -110,11 +110,12 @@
     },
     {
       "id": "lighting", "label": "Lighting", "group": "Graphics",
-      "help": "Enhanced: torches and spells light the rooms. Ray traced: the same with real shadows (Windows, RTX or RX 6000 and newer cards; others get Enhanced).",
+      "help": "Enhanced: torches and spells light the rooms. Ray traced: the same with real shadows. Path traced: light also bounces, lava lights the rock around it (both: Windows, RTX or RX 6000 and newer cards; others get Enhanced).",
       "choices": [
         { "label": "Original", "set": { "settings/GT_FX": "0" } },
         { "label": "Enhanced", "set": { "settings/GT_FX": "1" } },
-        { "label": "Ray traced", "set": { "settings/GT_FX": "2" } }
+        { "label": "Ray traced", "set": { "settings/GT_FX": "2" } },
+        { "label": "Path traced", "set": { "settings/GT_FX": "3" } }
       ],
       "defaults": { "settings/GT_FX": "0" }
     },
@@ -206,13 +207,73 @@
       "defaults": { "settings/GT_COLOR": "0" }
     },
     {
+      "id": "pbr", "label": "Materials", "group": "Graphics",
+      "help": "Wet stone, polished floors and metal catch the light of torches. Needs Enhanced or Ray traced lighting.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_PBR": "0" } },
+        { "label": "On", "set": { "settings/GT_PBR": "1" } }
+      ],
+      "defaults": { "settings/GT_PBR": "0" }
+    },
+    {
+      "id": "smooth", "label": "Smooth characters", "group": "Graphics",
+      "help": "Heroes and monsters get round shading instead of flat faces. Needs Enhanced or Ray traced lighting.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_SMOOTH": "0" } },
+        { "label": "On", "set": { "settings/GT_SMOOTH": "1" } }
+      ],
+      "defaults": { "settings/GT_SMOOTH": "0" }
+    },
+    {
+      "id": "reflect", "label": "Water reflections", "group": "Graphics",
+      "help": "Water, ice water and lava mirror what stands at their edge and glint under torches. Needs Enhanced or Ray traced lighting.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_REFLECT": "0" } },
+        { "label": "On", "set": { "settings/GT_REFLECT": "1" } }
+      ],
+      "defaults": { "settings/GT_REFLECT": "0" }
+    },
+    {
       "id": "framegen", "label": "Frame generation", "group": "Graphics",
-      "help": "AMD FSR 3 puts a made-up frame between every two real ones, so 60 looks like 120. For monitors of 120 Hz and up (Windows, with a Vulkan graphics card).",
+      "help": "Frames between the game's own 60, for monitors faster than 60 Hz (Windows). AMD FSR 3 guesses one from the two pictures, so 60 looks like 120 (needs a Vulkan graphics card). Recomp draws the game's own 3D scene again for every refresh of your screen: 2 or 3 between real frames at 144 Hz, 3 at 240 Hz (sharper; with motion blur or FSR 3 upscaling on it uses AMD's).",
       "choices": [
         { "label": "Off", "set": { "settings/GT_FG": "0" } },
-        { "label": "On", "set": { "settings/GT_FG": "1" } }
+        { "label": "AMD FSR 3", "set": { "settings/GT_FG": "1" } },
+        { "label": "Recomp", "set": { "settings/GT_FG": "3" } }
       ],
       "defaults": { "settings/GT_FG": "0" }
+    },
+    {
+      "id": "hdr", "label": "HDR", "group": "Graphics",
+      "help": "Brighter highlights (fire, crystals, magic, lights) on a screen with Windows HDR on; on other screens it stays off by itself. Not while AMD FSR 3 frame generation shows the picture (chosen, or standing in for Recomp with motion blur or FSR 3 upscaling on).",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_HDR": "0" } },
+        { "label": "On", "set": { "settings/GT_HDR": "1" } }
+      ],
+      "defaults": { "settings/GT_HDR": "0" }
+    },
+    {
+      "id": "hdrwhite", "label": "HDR paper white", "group": "Graphics",
+      "help": "How bright white is with HDR. Auto takes the SDR brightness set in Windows for that screen.",
+      "choices": [
+        { "label": "Auto", "set": { "settings/GT_HDRWHITE": "0" } },
+        { "label": "100 nits", "set": { "settings/GT_HDRWHITE": "100" } },
+        { "label": "150 nits", "set": { "settings/GT_HDRWHITE": "150" } },
+        { "label": "200 nits", "set": { "settings/GT_HDRWHITE": "200" } },
+        { "label": "250 nits", "set": { "settings/GT_HDRWHITE": "250" } },
+        { "label": "300 nits", "set": { "settings/GT_HDRWHITE": "300" } }
+      ],
+      "defaults": { "settings/GT_HDRWHITE": "0" }
+    },
+    {
+      "id": "hdrhl", "label": "HDR highlights", "group": "Graphics",
+      "help": "How far the brightest parts of a level go above white: Medium half way to the screen's peak, Strong all the way.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_HDRHL": "0" } },
+        { "label": "Medium", "set": { "settings/GT_HDRHL": "1" } },
+        { "label": "Strong", "set": { "settings/GT_HDRHL": "2" } }
+      ],
+      "defaults": { "settings/GT_HDRHL": "1" }
     },
     {
       "id": "fxaa", "label": "FXAA", "group": "Graphics",

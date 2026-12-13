@@ -20,7 +20,8 @@ static struct {
     ffxContext sc_ctx, fg_ctx; VkSwapchainKHR sc; uint32_t w, h;
     struct ffxQueryDescSwapchainReplacementFunctionsVK fn;
     VkImage hud; VkDeviceMemory hud_m;        /* our own copy: D3D11 is already drawing the next frame when the library reads it */
-    uint64_t id, shown; int scenes, reset, on, errors; LARGE_INTEGER last, t0; uint32_t frames, made, resets;
+    VkImage mid; VkDeviceMemory mid_m; int use_mid, was_mid;   /* GT_INTERP: our in-between frame, shown instead of AMD's; was_mid: the last one was ours */
+    uint64_t id, shown; int scenes, reset, on, errors; LARGE_INTEGER last, t0; uint32_t frames, made, resets, ours;
     /* test */
     int test, odd, pairs, got_mid, got_gen, have_prev, n; VkBuffer b; VkDeviceMemory bm; uint8_t *p; uint8_t *prev; double e[4]; double worst;
 } G;
@@ -112,19 +113,20 @@ static struct FfxApiResource res(VkImage img, uint32_t fmt, uint32_t state) {
     return r;
 }
 
-static int make_image(void) {
+static int make_image1(VkImage *img, VkDeviceMemory *mem) {
     VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_B8G8R8A8_UNORM; ii.extent.width = G.w; ii.extent.height = G.h; ii.extent.depth = 1;
     ii.mipLevels = ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    VK(pCreateImage(g_vkd.vk, &ii, NULL, &G.hud));
+    VK(pCreateImage(g_vkd.vk, &ii, NULL, img));
     VkMemoryRequirements mr;
-    pGetImageMemoryRequirements(g_vkd.vk, G.hud, &mr);
+    pGetImageMemoryRequirements(g_vkd.vk, *img, &mr);
     int t = vkd_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, (uint32_t)(t < 0 ? 0 : t)};
-    VK(pAllocateMemory(g_vkd.vk, &ai, NULL, &G.hud_m));
-    VK(pBindImageMemory(g_vkd.vk, G.hud, G.hud_m, 0));
+    VK(pAllocateMemory(g_vkd.vk, &ai, NULL, mem));
+    VK(pBindImageMemory(g_vkd.vk, *img, *mem, 0));
     return 1;
 }
+static int make_image(void) { return make_image1(&G.hud, &G.hud_m) && make_image1(&G.mid, &G.mid_m); }
 
 static int make_test(void) {       /* host memory for the held-back, the made-up and the real frame */
     VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -220,6 +222,8 @@ void fg_free(void) {
     ev_present = ev_pacer = NULL;
     if (G.hud) pDestroyImage(g_vkd.vk, G.hud, NULL);
     if (G.hud_m) pFreeMemory(g_vkd.vk, G.hud_m, NULL);
+    if (G.mid) pDestroyImage(g_vkd.vk, G.mid, NULL);
+    if (G.mid_m) pFreeMemory(g_vkd.vk, G.mid_m, NULL);
     if (G.b) pDestroyBuffer(g_vkd.vk, G.b, NULL);
     if (G.bm) pFreeMemory(g_vkd.vk, G.bm, NULL);
     free(G.prev);
@@ -238,9 +242,9 @@ VkResult fg_present(const VkPresentInfoKHR *pi) {
     if (++G.frames % 300 == 0 && G.fn.pOutGetLastPresentCountFFXAPI) {
         uint64_t n = G.fn.pOutGetLastPresentCountFFXAPI(G.sc);
         double s = (double)(t.QuadPart - G.t0.QuadPart) / f.QuadPart;
-        if (G.t0.QuadPart) LOG("[fg] %.1f drawn, %.1f shown per second; of the last 300 frames %u got one made in between, %u resets, %d errors\n", 300 / s,
-            (double)(n - G.shown) / s, G.made, G.resets, G.errors);
-        G.shown = n; G.t0 = t; G.made = G.resets = 0;
+        if (G.t0.QuadPart) LOG("[fg] %.1f drawn, %.1f shown per second; of the last 300 frames %u got one made in between (%u of them ours), %u resets, %d errors\n", 300 / s,
+            (double)(n - G.shown) / s, G.made, G.ours, G.resets, G.errors);
+        G.shown = n; G.t0 = t; G.made = G.resets = G.ours = 0;
     }
     return r;
 }
@@ -255,7 +259,21 @@ static VkImageMemoryBarrier barrier(VkImage img, VkAccessFlags sa, VkAccessFlags
 ffxReturnCode_t fg_make_frame(ffxDispatchDescFrameGeneration *d, void *u) {
     (void)u;
     if (G.reset) d->reset = true;
-    ffxReturnCode_t r = L.Dispatch(&G.fg_ctx, &d->header);
+    ffxReturnCode_t r = FFX_API_RETURN_OK;
+    /* GT_INTERP: our own frame (copied in fg_frame) instead of AMD's. Without async workloads the library records this on the
+     * game queue, where G.mid was filled, and runs it before the next frame's copy into G.mid. */
+    if (!G.use_mid && G.was_mid) d->reset = true;          /* AMD's history is as old as our run of frames */
+    G.was_mid = G.use_mid;
+    if (G.use_mid) {
+        VkImage img = (VkImage)d->outputs[0].resource;
+        VkImageMemoryBarrier b = barrier(img, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        pCmdPipelineBarrier(d->commandList, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+        VkImageCopy rc = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {G.w, G.h, 1}};
+        pCmdCopyImage(d->commandList, G.mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img, VK_IMAGE_LAYOUT_GENERAL, 1, &rc);
+        b = barrier(img, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+        pCmdPipelineBarrier(d->commandList, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+        d->reset = false; G.ours++;
+    } else r = L.Dispatch(&G.fg_ctx, &d->header);
     if (r != FFX_API_RETURN_OK) { if (G.errors++ < 5) LOG("[fg] making a frame failed (%u)\n", r); return r; }
     G.made++; G.resets += d->reset;
     if (G.test && !d->reset) {
@@ -269,8 +287,9 @@ ffxReturnCode_t fg_make_frame(ffxDispatchDescFrameGeneration *d, void *u) {
     return r;
 }
 
-int fg_frame(VkCommandBuffer cb, const Shared *hud, const Shared *mv, const Shared *z, const VkpScene *s) {
+int fg_frame(VkCommandBuffer cb, const Shared *hud, const Shared *mv, const Shared *z, const Shared *mid, const VkpScene *s) {
     G.id++;
+    G.use_mid = 0;
     LARGE_INTEGER t, f;
     QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
     float ms = G.last.QuadPart ? (float)(1000.0 * (t.QuadPart - G.last.QuadPart) / f.QuadPart) : 16.7f;
@@ -291,6 +310,15 @@ int fg_frame(VkCommandBuffer cb, const Shared *hud, const Shared *mv, const Shar
     pCmdCopyImage(cb, hud->img, gen, G.hud, dst, 1, &rc);
     b = barrier(G.hud, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, dst, rd);
     pCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    if (mid) {   /* GT_INTERP: keep our in-between frame for make_frame, which runs after this command buffer */
+        const VkImageLayout src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        b = barrier(G.mid, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, dst);
+        pCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+        pCmdCopyImage(cb, mid->img, gen, G.mid, dst, 1, &rc);
+        b = barrier(G.mid, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, dst, src);
+        pCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+        G.use_mid = 1;
+    }
 
     if (!configure(1)) return 0;
     struct ffxDispatchDescFrameGenerationPrepareCameraInfo ci;
@@ -348,8 +376,8 @@ void fg_test_done(int mid) {
         if (e > 1.5 && e < 6) {                                     /* only where something moves */
             double a = diff(m, g), b = diff(m, c);
             G.e[0] += a; G.e[1] += e; G.e[2] += b; G.n++;
-            if (a > G.worst) G.worst = a;
-            if (G.test > 1 && G.n % G.test == 1) { save("a_before", G.prev); save("b_made", g); save("c_true", m); save("d_after", c); }
+            if (G.test > 1 && (G.n % G.test == 1 || a > G.worst)) {   /* every Nth pair and each new worst one */ save("a_before", G.prev); save("b_made", g); save("c_true", m); save("d_after", c); }
+            if (a > G.worst) { G.worst = a; LOG("[fg] test: worst so far %.3f%% at pair %d, fg frame %llu (%s)\n", a, G.pairs, (unsigned long long)G.id, G.was_mid ? "ours" : "AMD's"); }
             if (G.n % 20 == 0) {
                 LOG("[fg] test, %d moving pairs so far: difference to the true frame in between %.3f%% made by FSR (worst %.3f%%), %.3f%% frame before, %.3f%% frame after\n",
                     G.n, G.e[0] / G.n, G.worst, G.e[1] / G.n, G.e[2] / G.n);

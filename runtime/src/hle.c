@@ -621,6 +621,39 @@ static void fill_state(uint32_t dst, int port) {
             }
         }
     }
+    /* Live camera (gpu_d3d11.c zoom_frame): while the left stick is held down (L3), the right stick moves the picture
+     * and the triggers zoom (LT out, RT in); L3 + R3 goes back to the set view. The game and the item wheel do not see
+     * the right stick, R3 and the triggers meanwhile. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home resets.
+     * GT_CAMPAD=0 switches the pad part off. */
+    if (port >= 0 && port < 4) {
+        extern float g_cam_live[3];
+        static int on = -1; if (on < 0) { const char *e = getenv("GT_CAMPAD"); on = !(e && *e == '0'); }
+        static double last[4];
+        double now = sched_now_100ns() / 1e7;
+        float dt = (float)(now - last[port]); last[port] = now;
+        if (dt < 0) dt = 0; if (dt > 0.05f) dt = 0.05f;
+        float zi = 0, px = 0, py = 0; int reset = 0;
+        if (on && (h.Gamepad.wButtons & 0x0040)) {
+            if (h.Gamepad.wButtons & 0x0080) reset = 1;
+            if (abs(h.Gamepad.sThumbRX) > 8000) px = h.Gamepad.sThumbRX / 32767.0f;
+            if (abs(h.Gamepad.sThumbRY) > 8000) py = h.Gamepad.sThumbRY / 32767.0f;
+            zi = (h.Gamepad.bRightTrigger - h.Gamepad.bLeftTrigger) / 255.0f;
+            h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0; h.Gamepad.bLeftTrigger = h.Gamepad.bRightTrigger = 0;
+            h.Gamepad.wButtons &= (uint16_t)~0x0080u;
+        }
+        if (port == 0 && our_focus()) {
+            if (key(VK_PRIOR)) zi += 1; if (key(VK_NEXT)) zi -= 1;
+            if (key(VK_NUMPAD6)) px += 1; if (key(VK_NUMPAD4)) px -= 1;
+            if (key(VK_NUMPAD8)) py += 1; if (key(VK_NUMPAD2)) py -= 1;
+            if (key(VK_HOME)) reset = 1;
+        }
+        g_cam_live[0] *= 1.0f - zi * dt * 0.9f;        /* zoom in = a smaller factor */
+        g_cam_live[1] -= px * dt * 0.8f;               /* stick right: see more on the right = the picture moves left */
+        g_cam_live[2] += py * dt * 0.8f;               /* stick up: see more above = the picture moves down */
+        if (g_cam_live[0] < 0.6f) g_cam_live[0] = 0.6f; if (g_cam_live[0] > 2.0f) g_cam_live[0] = 2.0f;
+        for (int i = 1; i < 3; i++) { if (g_cam_live[i] < -0.5f) g_cam_live[i] = -0.5f; if (g_cam_live[i] > 0.5f) g_cam_live[i] = 0.5f; }
+        if (reset) { g_cam_live[0] = 1.0f; g_cam_live[1] = g_cam_live[2] = 0.0f; }
+    }
     /* GT_INVUI: while this player's item wheel is open, the right stick picks an item and LB/RB (L1/R1) turn the
      * page; the game does not see them meanwhile. */
     int wheel_open = 0;

@@ -5,7 +5,14 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform accelerationStructureEXT scene;
 layout(binding = 1, rgba32f) uniform readonly image2D gbuf;      /* normal xyz, w (view depth; > 1e8 = sky) */
-layout(binding = 2, rgba32ui) uniform writeonly uimage2D result; /* 16 lights x 4 bits in xy, occlusion x level light in z (170 = 1.0) */
+layout(binding = 2, rgba32ui) uniform writeonly uimage2D result; /* 16 lights x 4 bits in xy, z: bits 0-7 occlusion x level light (170 = 1.0),
+                                                                    bits 8 and up the bounced light (r, g, b: the square root of a quarter of it, 255 = 4.0),
+                                                                    w: bits 0-7 alignment class, bits 8 and up the water's reflection ray */
+layout(binding = 7, rgba32f) uniform image2D water;              /* in: mirrored view ray xyz, view depth of the water (0 = no water);
+                                                                    out: the colour of what the ray hit, a = 1 (0 = nothing) */
+layout(binding = 8, std430) readonly buffer Cols { uint c[]; } cols;       /* two per solid triangle, from 2 << 20 on per cut-out triangle: its colour
+                                                                              0xBBGGRR | the light it sends by itself << 24 (32 = as much as its colour),
+                                                                              then its normal (rt_vk_add) */
 layout(binding = 3, std140) uniform Params {
     vec4 cam;      /* focal x, y and centre x, y in guest pixels */
     vec4 sz;       /* guest size, depth buffer size */
@@ -14,7 +21,12 @@ layout(binding = 3, std140) uniform Params {
     vec4 lp[16];   /* position, radius of influence */
     vec4 ls[16];   /* x = radius of the emitter (soft shadows), y = end gap */
     vec4 sun;      /* direction to the level's own light, darkness of its shadow */
-    vec4 sun2;     /* reach */
+    vec4 sun2;     /* reach, length of the water's reflection rays (0 = none), bounced light: rays (0 = none), reach */
+    vec4 gi2;      /* bounced light: strength of the lamps at what a ray hits (0 = none), where they and the surfaces that send light
+                      count (part()), bounces (1 or more; below 0: the first one is not shown), where the bounces after the first count (part()) */
+    vec4 gi3;      /* which pixel of every 2 x 2 casts the rays (x, y: 0 or 1), shift of their directions (0-1), seed: these
+                      change with every frame when the light pass keeps a history */
+    vec4 lc[16];   /* the lights' colours */
 } u;
 layout(binding = 4, std430) buffer Stats { uint n, hit, close1, close5, nearer, farther; } st;
 
@@ -53,6 +65,16 @@ float first_hit(vec3 o, vec3 d, float tmax) {
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 1;
     return rayQueryGetIntersectionTEXT(q, true) / tmax;
 }
+/* for the comparisons: 0 = everywhere, 1 = in the right half of the picture only, 2 = in every second band of 64 pixels */
+bool part(float m, ivec2 p) { return m < 0.5 || (m < 1.5 ? p.x * 2 > imageSize(result).x : (p.x >> 6 & 1) == 1); }
+uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+/* a triangle's normal in view space: stored as an octahedron in the space of the vertices, x and y * 512 */
+vec3 tri_normal(uint k) {
+    vec2 e = vec2(k & 0xFFFFu, k >> 16) / 65535.0 * 2 - 1;
+    vec3 v = vec3(e, 1 - abs(e.x) - abs(e.y));
+    if (v.z < 0) v.xy = (1 - abs(v.yx)) * vec2(v.x >= 0 ? 1.0 : -1.0, v.y >= 0 ? 1.0 : -1.0);
+    return normalize(vec3(u.cam.x * v.x, u.cam.y * v.y, u.cam.z * v.x + u.cam.w * v.y + 512.0 * v.z));
+}
 void basis(vec3 n, out vec3 t, out vec3 b) {
     float s = n.z >= 0 ? 1.0 : -1.0, a = -1.0 / (s + n.z), c = n.x * n.y * a;
     t = vec3(1 + s * n.x * n.x * a, s * c, -s * n.x); b = vec3(c, s + n.y * n.y * a, -n.y);
@@ -61,7 +83,27 @@ void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, imageSize(result)))) return;
     vec4 g = imageLoad(gbuf, p);
-    if (g.w > 1e8) { imageStore(result, p, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 170u, 0u)); return; }
+    uint refl = 0u;           /* water: 1 = its mirrored ray hits nothing, else 2 + the distance in 65533 steps of the reach */
+    if (u.sun2.y > 0) {
+        vec4 wr = imageLoad(water, p);
+        if (wr.w > 0) {       /* the same point as pass 8 of fx_ps_src (gpu_d3d11.c) */
+            vec2 uv = (vec2(p) + 0.5) * u.par.x / u.sz.zw;
+            float sx = ((uv.x * 2 - 1) * u.par.y + 1) * u.sz.x * 0.5;
+            vec3 wo = vec3((sx - u.cam.z) / u.cam.x, (uv.y * u.sz.y - u.cam.w) / u.cam.y, 1) * wr.w;
+            rayQueryEXT q;
+            rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, wo, 0.4, wr.xyz, u.sun2.y);     /* 0.4: water drawn solid is in the scene itself */
+            TRACE(q)
+            refl = rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1u :
+                   2u + uint(clamp(rayQueryGetIntersectionTEXT(q, true) / u.sun2.y, 0.0, 1.0) * 65533.0 + 0.5);
+            vec4 hc = vec4(0);
+            if (refl > 1u) {
+                uint k = cols.c[((rayQueryGetIntersectionGeometryIndexEXT(q, true) == 0 ? 0 : 1 << 20) + rayQueryGetIntersectionPrimitiveIndexEXT(q, true)) * 2];
+                hc = vec4(vec3(k & 255u, k >> 8 & 255u, k >> 16 & 255u) / 255.0, 1);
+            }
+            imageStore(water, p, hc);
+        }
+    }
+    if (g.w > 1e8) { imageStore(result, p, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 170u, refl << 8)); return; }
     vec3 c = view_pos(p, g.w), n = normalize(g.xyz), t, b;
     basis(n, t, b);
     vec3 o = c + n * (0.12 + 0.002 * g.w);
@@ -116,5 +158,62 @@ void main() {
         /* what the light reaches gets a little brighter, so the shadows add contrast and not darkness */
         v *= mix(1.0, mix(1.0 + 0.45 * u.sun.w, 1.0 - u.sun.w, 0.5 * s), smoothstep(0.02, 0.3, nl));
     }
-    imageStore(result, p, uvec4(vis, uint(min(v, 1.5) * 170 + 0.5), hits));
+    /* Bounced light: what the surfaces around send here. A few rays over the hemisphere, each brings back the colour of
+     * the triangle it hits (its texture's mean colour * its baked light), near surfaces count more: a red carpet tints
+     * the wall beside it, an open floor gets nothing. A surface that sends light by itself (lava) brings more than its
+     * colour, and where the ray lands the strongest lamp there lights the surface (one shadow ray to it; the others do not
+     * count: unshadowed they would shine through walls). From there the ray goes on (gi2.z bounces in all): what the
+     * second surface sends comes back tinted by the first. Only every second pixel of every second line casts them (the light
+     * pass reads that one for its three neighbours and blurs): with all pixels the rays went from 3-4 ms to 6-13 ms. */
+    bool src = part(u.gi2.y, p);
+    int nb = part(u.gi2.w, p) ? max(int(abs(u.gi2.z)), 1) : 1;
+    bool later = u.gi2.z < 0;                                 /* to look at: only what comes after the first surface */
+    ivec2 ph = ivec2(u.gi3.xy);
+    vec3 gi = vec3(0); int ng = (((p.x ^ ph.x) | (p.y ^ ph.y)) & 1) == 0 ? int(u.sun2.z) : 0;
+    float gj = jit + 0.31 + u.gi3.z;
+    uint seed = uint(p.x) * 1973u + uint(p.y) * 9277u + uint(u.gi3.w) * 26699u;
+    for (int k = 0; k < ng; k++) {
+        float r2 = (float(k) + 0.5) / float(ng), a = (gj + float(k) * 0.61803399) * 6.2831853, r = sqrt(r2);
+        vec3 d = normalize(t * cos(a) * r + b * sin(a) * r + n * sqrt(1 - r2)), ro = o, tp = vec3(1);
+        for (int bn = 0; bn < nb; bn++) {
+            rayQueryEXT q;
+            rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, ro, 0.0, d, u.sun2.w);
+            TRACE(q)
+            if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) break;
+            float th = rayQueryGetIntersectionTEXT(q, true), f = 1 - th / u.sun2.w;
+            uint ti = uint((rayQueryGetIntersectionGeometryIndexEXT(q, true) == 0 ? 0 : 1 << 20) + rayQueryGetIntersectionPrimitiveIndexEXT(q, true)) * 2u;
+            uint c = cols.c[ti];
+            vec3 hn = tri_normal(cols.c[ti + 1u]); if (dot(hn, d) > 0) hn = -hn;
+            vec3 hp = ro + d * th + hn * 0.12;
+            vec3 li = vec3(1);                                /* the light on the surface: its baked light is in the colour */
+            if (src) {
+                li += float(c >> 24) / 32.0;
+                if (u.gi2.x > 0) {
+                    vec3 best = vec3(0); int bi = -1; float bw = 0;
+                    for (int i = 0; i < int(u.par.z); i++) {
+                        vec3 l = u.lp[i].xyz - hp; float d2 = dot(l, l), a = clamp(1 - d2 / (u.lp[i].w * u.lp[i].w), 0.0, 1.0);
+                        float nl = dot(hn, l) * inversesqrt(d2 + 1e-4);
+                        if (a <= 0 || nl <= 0) continue;
+                        vec3 e = u.lc[i].rgb * (a * a * (nl * 0.8 + 0.2));      /* as the light pass does it */
+                        float w = e.r + e.g + e.b;
+                        if (w > bw) { bw = w; bi = i; best = e; }
+                    }
+                    if (bi >= 0 && bw > 0.02) {
+                        vec3 l = u.lp[bi].xyz - hp; float m = length(l), tm = m - u.ls[bi].y;
+                        if (tm <= 0.05 || !blocked(hp, l / m, tm)) li += best * u.gi2.x;
+                    }
+                }
+            }
+            tp *= vec3(c & 255u, c >> 8 & 255u, c >> 16 & 255u) * (f * f / 255.0);
+            if (bn > 0 || !later) gi += tp * li;
+            if (bn + 1 == nb) break;
+            seed = hash(seed); float r1 = float(seed >> 8) / 16777216.0;
+            seed = hash(seed); float a2 = float(seed >> 8) / 16777216.0 * 6.2831853, rr = sqrt(r1);
+            vec3 ht, hb; basis(hn, ht, hb);
+            d = normalize(ht * cos(a2) * rr + hb * sin(a2) * rr + hn * sqrt(1 - r1)); ro = hp;
+        }
+    }
+    if (ng > 0) gi /= float(ng);
+    uvec3 gq = uvec3(sqrt(clamp(gi * 0.25, 0.0, 1.0)) * 255.0 + 0.5);
+    imageStore(result, p, uvec4(vis, uint(min(v, 1.5) * 170 + 0.5) | gq.r << 8 | gq.g << 16 | gq.b << 24, hits | refl << 8));
 }

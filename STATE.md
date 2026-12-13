@@ -1588,6 +1588,84 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   1 UNCAPPED FRAME RATE (about 1 week): in-between frames from two real 60 fps game frames for 120/144/240 Hz monitors (render interpolation;
     the game logic stays at 60). 2 HDR output (2-3 days). 3 PBR maps for the HD pack, used by Enhanced + Ray traced lighting (about 1 week + art).
   4 Water / lava reflections, ray traced (about 1 week). 5 Path tracing (2-4 weeks). 0.2.12 release still waits for the user's "push".
+- 0.2.13 ITEM 1 FIRST PART DONE (2026-12-11, uncommitted, on top of the uncommitted 0.2.12 work; backup of 0.2.12 alone: out/backup_0212):
+  "Recomp" frame generation, GT_FG=2 (GT_INTERP=1 = the same, for tests). 2x only (60 -> 120 shown): AMD's frame generation swap chain paces it,
+  our image replaces AMD's in fg_make_frame (vk_fg.c, G.use_mid; vk_present.c fgt[3] shared texture, ip_ready per present). NOT "uncapped":
+  144/240 Hz screens still get 120. More than 2x = a follow-up (needs our own pacing, not AMD's swap chain).
+  How (gpu_d3d11.c "our own in-between frames", ip_*): every clear and draw of the 640x480 surfaces is recorded (dc state, VSConst/PSConst
+  deduplicated, srvs AddRef'd), vertex bytes copied GPU-side from the vbuf ring per stretch (ip_flush at wraps and flip) into a 96 MB buffer.
+  Positions come from a second stream (VS variant "P" semantic). At the flip (ip_on_flip, before mv_after_flip): mvec.c's per-vertex partner in
+  the last frame (mv_interp: pq[v], w=1 partner, w=2 camera move for unmatched) -> half way in view space (camera-free for matched strips);
+  draws not in mvec (glows, late particles) move with the camera only (Ah/bh). A cut (no history, or < 1/4 of the 3D vertices matched: e.g. the
+  hub camera snap, 9 units in one frame) -> the real frame twice. Effects: an op records where fx_apply ran; ours reruns only occlusion + the
+  final compose (fx_compose_again) with this frame's light/bloom/fog textures (GT_IPFXREDO: 2 default, 1 + light, 0 compose only; GT_IPFX=1 all).
+  Not with motion blur or FSR 3 upscaling (AMD's frame then). Settings: in-game Graphics row Off / AMD FSR 3 / Recomp, launcher combo, json.
+  Debug: GT_IPLOG=1 (per-frame motion, cut frames), GT_IPSAME=1 (no motion: ours == real frame, measured 0.004%), GT_FGTEST=N saves each new worst.
+  Results, RTX 4080 SUPER, route A, test harness (every second frame held back, made vs true middle): no effects ours 0.86-0.98% vs AMD 1.44%;
+  High (FX=1 fog) ours 0.91% (compose only 1.35%, all again 0.96%) vs AMD 1.03%; worst pair ours 4.1% vs AMD 5.6% after the cut fix.
+  Normal play: 60 drawn / 120 shown, 300 of 300 ours in levels, 0 FATAL. Watts: off 11, AMD 40, ours 33; High AMD 90, ours 106; RT (FX=2 fog)
+  AMD 165, ours 154. Linux: compiles, 70 s run with GT_FG=2, 0 FATAL (feature is Windows only: vkp stubs). Scripts out/ip1.sh ip2.sh ip3.sh ip_w.sh ip_w2.sh,
+  G:\gt-old\wsl_ip.sh. Also test harness, no effects: zoom 150 0.80%, MSAA off 0.82%, 0 FATAL. After the advisor review: gate is g_up.want (g_up.on is 0 at the flip):
+  GT_FSR=4/5 -> 0 of ours, AMD's frames, 0 FATAL. invui_draw_again (same g_frame_id, dt 0) for the in-between frame, else blinks/pulses/the
+  30 s level-name timer ran at double rate. Gore stains (own draw) recorded via ip_rec_core/ip_rec_stain; GT_IPSAME on route D with stains:
+  0.0000 over 63 pairs. Live switch in game Off -> AMD -> Recomp -> Off (out/input_fgrs.txt): swap chain reopens, ours 0 -> 300 -> off, 0 FATAL.
+  Launcher combo labels shortened to fit (out/launch_fg.png); in-game row out/rs_fg2.png. Note: Ultra sets GT_FSR=4, so Recomp gives AMD's frames there.
+  Not yet: 2-player run, picture for the README, looked at by eye in motion (only test numbers + saved pairs).
+  Known: the in-between frame uses the newer frame's HUD (a fading title is already gone); gore stains drawn at the flip are not in it.
+- 0.2.12 COMMITTED LOCALLY (2026-12-11, commit 3f49511 on main, NOT pushed, no release). Everything 0.2.13 below is uncommitted on top of it.
+- 0.2.13 ITEM 1 SECOND PART DONE (2026-12-11, uncommitted): "uncapped", GT_FG=3 = Recomp at the screen's rate (the in-game row, launcher and json now
+  set "3" for Recomp; GT_FG=2 stays for tests: the AMD-paced 2x, used by GT_FGTEST). DXGI only (no Vulkan): a pacer thread (g_pc, before bb_texture in
+  gpu_d3d11.c) owns the swap chain: IDXGISwapChain_GetContainingOutput + IDXGIOutput_WaitForVBlank, then CopyResource(slot -> back buffer) + Present(0)
+  under a critical section; ID3D10Multithread protection on the device. The game draws into g_pc.real (bb_texture returns it while g_pc.on). At the
+  flip ip_on_flip draws ours into slots (8, back buffer size) at times pc_times(): a running phase ph, step = refresh period (measured by the pacer)
+  / median of the last 9 game frame times, so the steps stay even (0.417 at 144 Hz); t > 0.98 or a cut -> the real frame. pc_present (bb_present)
+  copies the real frame into a slot and queues the batch; queue depth nudges ph by 0.03 (> 4 waiting: fewer, < 2: more); the pacer throws away
+  above 5 waiting. On/off switches in bb_present (g_pc.want set at the flip). With blur or FSR 3 upscaling present_path gives AMD's (nf 1).
+  Clock check first (scratchpad vclock.c): this PC renders on the RTX but the 3440 screen hangs on the AMD iGPU; WaitForVBlank on the NVIDIA-listed
+  DISPLAY2 output = 144.3 Hz, sd 0.23 ms (DwmFlush follows the 240 Hz main screen: not usable). The first try (vsync Presents on the game thread)
+  left the game one refresh to draw: 33 fps in places. DXGI frame statistics count the 240 Hz screen here: not usable either.
+  Results, route A, 144 Hz: steady play 719-720 refreshes per 300 frames, all a new picture, 0 nothing new, 0 thrown away, 0 missed; loading screen
+  (33 fps) about 60 repeats + 30 thrown away. Watts (one run): off 30, GT_FG=2 42, GT_FG=3 39; High (FX=1 fog) GT_FG=3 157, GT_FG=2 145. 0 FATAL.
+  Live switch (out/input_fgrs.txt, 150 s): Off -> AMD -> Recomp(3) -> Off -> 3 -> AMD: pacer on/off each time, 0 FATAL. Linux: compiles, 70 s run
+  GT_FG=3, 0 FATAL (no pacer there; same 18 fps as the GT_FG=2 baseline in WSL offscreen). Launcher Graphics page looked at (out/launch_fg3.png).
+  After the advisor review: queue rules follow k = pictures per frame (c = ceil(k): nudge above c+1 / below c-1, the pacer keeps c+3);
+  offline model (scratchpad pcsim.py, 75-240 Hz, game frames +-4 ms) under 1% refreshes without a new picture, old fixed rules gave 202
+  repeats at 240 Hz. Off below 72 Hz (display_hz; at 60 every picture would be ours, a frame late). Refresh period = median of the last 15
+  vblank waits (the old EMA never learnt a slower screen). GT_PCVB=2 (test: a picture every 2 refreshes = 72 Hz on the 144 screen): 360 of 360
+  new, 0 repeats, 0 thrown away, steps 0.83. Fallbacks run: GT_FG=3 + GT_FSR=4 / + GT_BLUR=1 -> AMD's through Vulkan, no pacer; GT_IPHZ=60 ->
+  no pacer; GT_FX=2 fog (ray tracing, own Vulkan device) with the pacer: clean, 0 FATAL. Resize under the pacer lock ran (pacer on before the
+  first back buffer resize in ip_m3.log). Accuracy after the mvec A/b change (GT_FGTEST, 60 pairs): no effects 0.98% twice; High 1.08/1.12%,
+  the old half-way rotation (temp switch, removed) 1.07/1.08%: same; earlier logs at 60 pairs 1.03-1.13% (README's 0.9% is from longer runs).
+  ASK THE USER: try Recomp once on the 240 Hz main screen (tests may not use it).
+  Scripts: out/ip_w3.sh (watts), out/ip_chk3.sh (fallbacks, RT, 72 Hz), G:\gt-old\wsl_ip3.sh. Not yet: accuracy at t other than 0.5 (no true frame there), 2-player run, eye check in
+  motion, touch overlay is not drawn on ours (touch_draw only on the real frame), a 240 Hz run (window on the main screen: not allowed for tests).
+- 0.2.13 ITEM 2 HDR FIRST VERSION DONE (2026-12-11, uncommitted). GT_HDR=1 (2 = also on an SDR screen, tests; GT_HDRFORCE=1 makes the menu's On do
+  that), GT_HDRWHITE paper white nits (unset/0 = Windows SDR white level via DisplayConfigGetDeviceInfo SDR_WHITE_LEVEL), GT_HDRHL 0 off / 1 medium
+  (half way white -> peak) / 2 strong (peak), GT_HDRPEAK override, GT_HDRTEST=N readback test. gpu_d3d11.c "HDR" block before bb_texture: the game
+  draws SDR into g_pc.real (bb_texture gives it while g_pc.on || g_hdr.on, always B8G8R8A8); hdr_convert = one pass (2.2 curve, light
+  y + (peak/paper - 1) e^2 above a knee 0.65 / 0.55, colour kept) into an FP16 swap chain in scRGB (ResizeBuffers to R16G16B16A16_FLOAT +
+  SetColorSpace1 G10_NONE_P709 after CheckColorSpaceSupport; back to B8G8R8A8 + G22 when off). Highlights only in level frames
+  (gpu_scene_draws >= 300); menus / movies at paper white. hdr_check after each present: setting + the window's screen (MonitorFromWindow matched
+  among all adapters' outputs, every 120 frames; GetContainingOutput once returned the main screen: replaced). Pacer: slots in the swap chain's
+  format, ours drawn SDR into g_hdr.tmp then converted, real converted at pc_present; the pacer checks format before CopyResource. Vulkan
+  present (AMD FG, FSR 3 upscaling) stays SDR.
+  This PC: main screen (DISPLAY1) HDR on, 400 nits, Windows SDR white 320; the 3440 test screen SDR (peak 542 reported). So tests force HDR and
+  check by readback. Results: identity (GT_HDRWHITE=80 GT_HDRHL=0, FP16 made SDR again vs the SDR frame): 0 difference on 6 frames, Windows and
+  Linux (WSL, vkd3d: the shader looked at, picture right: G:\gt-old\hdr_linux, script wsl_hdr.sh). Medium: 3D frames peak 300 nits, 0.1-1.8%
+  of pixels above paper white, 2D frames 0%. Strong + peak 1000: 1000 nits, 0.3-1.4%. With GT_FG=3: pacer clean (0-2 repeats; the readback test
+  itself causes repeats). With GT_FG=1: Vulkan, HDR stays off. With ray tracing: fine. HDR off: unchanged. Live in-game On/Off
+  (out/input_hdr.txt): on / off each time, 0 FATAL. Rows: in-game Graphics (out/rs_hdr_f02580.png), launcher Graphics (out/launch_hdr.png), json.
+  Root settings.ini had GT_FG=1 from the live frame-gen test (made later runs without GT_FG go through Vulkan): line removed, copy in
+  out/settings_root_before_hdr.ini. Scripts: out/hdr_t1.sh, hdr_t2.sh, hdr_t3.sh.
+  After the advisor review: the boost is driven by the brightest channel (was luminance: only white banners, white stone and HUD letters
+  rose; now fire, braziers, crystals, torch-lit stone, bright armour too; GT_HDRTEST also writes mask_fNNNNN.bmp, boosted pixels red:
+  out/hdr_mask_01500.png, _02700.png). Identity still 0 on Windows and Linux; Linux picture looked at (G:\gt-old\hdr_linux\mask_last.png).
+  FSR 3 upscaling (GT_FSR=4, no FG) works WITH HDR (DXGI): only AMD's frame generation (chosen, or the stand-in for Recomp with blur / FSR 3)
+  keeps SDR; help, json, README fixed. hdr_display only when HDR is wanted (0.3 ms every 120 frames). FP16 ResizeBuffers ran (on before the
+  back buffer resize). Live HDR on/off with GT_FG=3 (pacer): clean. Watts (route A): off 29, HDR 29; FG3 37, FG3 + HDR 39 (out/hdr_w.sh).
+  Known: UI text in 3D frames ("Press A", hero name, realm) is boosted too (no HUD mask yet).
+  NOT YET: the user's eye check on the HDR main screen (HDR off vs on in the same spot; is the white HUD too bright; Medium vs Strong);
+  HDR through Vulkan (AMD FG / FSR 3); a HUD-free highlight mask if the HUD looks too bright.
 - 0.2.12 WORK LIST (2026-12-11, order agreed with the user; about 1.5 to 2.5 weeks):
   1a FSR 1 upscaling in the present shader, all platforms (half a day). 1b FSR 3 temporal upscaling + FSR anti-aliasing, Windows + Vulkan only (2-5 days):
   low-res colour + depth for the 3D part of the 640x480 surface, jitter through the viewport offset, vectors at that size, upscale when the HUD starts
@@ -1678,3 +1756,522 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     SIGSEGV inside libvulkan_lvp.so (WSL software Vulkan, lavapipe) worker thread: the test machine's driver, not our code. WSL runs 7 fps with effects.
   - CAMERA ZOOM (user, 2026-12-11): a slider that moves the camera out so more fits on the screen, like a field-of-view slider. Do it AFTER all the visual
     changes (items 2 to 5 of the work list). First find out what exists: the game's camera distance / field of view, culling and draw distance at the edges.
+- 0.2.13 ITEM 3 PBR FIRST VERSION DONE (2026-12-11, uncommitted). GT_PBR=1 (menu Effects > Materials, launcher Effects row
+  at 500, recomplauncher.json "pbr"; default off), needs GT_FX=1/2. Design (no offline maps, no per-texture map lifetime):
+  - draws: PsKey.pbr variant of gen_ps writes the material target (now RGBA8 when PBR: R height = luminance as before,
+    G = 1 - 0.4*metal (> 0.5 still = "has material"), B smoothness, A = o.a for blending). Smoothness from texture 0:
+    0.3 + 0.25*flatness (|lum - lum of SampleBias(+3 mips)|) + 0.4*ice (bright blue-white); metal 0.
+  - metal: hue guessing FAILED (gold trims are grey textures tinted by vertex colour like torch-lit stone; wood = gold
+    hue; tried t0, o.rgb, tint-normalised: all wrong). Metal/smoothness per texture from pbr_builtin[] (1 entry: Courtyard
+    gate chain A92461C7A9FE16E1) + pbr_materials.txt (GT_PBRFILE), keyed by TexEntry.hash (content hash, stable). PSConst
+    mtl[4] = (listed, metal, smooth). Picker: GT_PBRPICK=1 + GT_FXLIGHT=0 GT_FXAO=0 GT_FXBLOOM=0 GT_SHARPEN=0, then
+    tools/pbr_pick.py <log> <shot> x,y. (The "golden statue" in Tower is the wizard's robe: cloth. Portcullis hash not found yet.)
+  - light pass 5: two outputs (O5/R5 macro); PBR flagged by dir.y < 0 (strength = -dir.y); GGX (roughness clamped 0.3..1,
+    Smith-Schlick V, Schlick F with F0 = lerp(0.04, scene colour at t0, metal)) * 2.5 into g_fx.sp (R11G11B10, half
+    size), diffuse * (1 - 0.6*metal); old Blinn gloss off when PBR. sp blurred by pass 1 into sp1 (bump made 1-pixel glints),
+    compose adds it soft-capped at 0.7 * ao * fog (t8; unbound = 0 so PBR off is unchanged). fx_compose_again does the same.
+  - views: GT_FXVIEW=8 metal (red) smoothness (green) has-material (blue 0.25), 9 highlights alone. GT_PBRFLIP=N test toggle.
+  Checks: PBR off vs baseline within run-to-run noise (frame 2100 map: diffs are animation only); RT, MSAA 1, FSR 3 (GT_FSR=5),
+  FG3 + live flips, live flips with FSR: 0 FATAL. Watts Enhanced 48 -> 54, RT 110 -> 119. GT_FGTEST with FX: 1.31% off vs
+  1.38% on (noise). Linux: route A never leaves the parchment there; attract demo (no input, G:\gt-old\wsl_pbr3.sh) frame 2250 is a level: draws right with PBR, 0 FATAL (G:\gt-old\pbr_linux3).
+  LINUX CRASH (pre-existing, also committed 0.2.12 and pre-PBR): route A (input_rt_A) signal 11 in libc right after frame
+  ~1500 under lavapipe, ~148 s in. Not chased yet.
+  NOT YET: user eye check (Off vs On, Enhanced and RT, Tower floor sheen, Courtyard wall mottling); more metal entries
+  (needs levels with metal: armour, gates); README picture; ice and metal highlights not seen in a picture yet.
+  New file to commit: tools/pbr_pick.py. Quality presets do not set GT_PBR (decision for the user: Ultra on?).
+  Additive draws write smoothness 0 (rea.x == 2; no change on route A: fire sprites come after the effects pass).
+- CHARACTER LOOK (2026-12-11, asked before item 4). Guess "characters are drawn after the lighting pass" was WRONG:
+  GT_FXLOG order on route A is P7486 O12 P58; the 58 late draws are blended particles (nv 3-7, tex 02DCF000), characters
+  are in the first run and get occlusion, light and materials. Hero crop out/ch_hero.png (off, on, FXVIEW 4/2/1): hero is
+  nearly the same off vs on because (a) her back faces the camera and the braziers are beside/behind her, so n.l is low;
+  (b) normals come from depth, so every triangle is one flat facet (FXVIEW=2). Real options: smooth per-vertex normals for
+  skinned draws (own normal target), a soft rim/fill light on characters, armour textures in the materials list.
+- SMOOTH CHARACTERS FIRST VERSION DONE (2026-12-11, uncommitted). GT_SMOOTH=1 (menu Effects > Smooth characters, launcher
+  Effects row at 550, recomplauncher.json "smooth"; default off), needs GT_FX=1/2. Facts found: the whole 3D frame comes in
+  VIEW SPACE with ONE composite matrix, as ~7500 draws of 3-6 vertices, attribute 2 (normal) always 0. Characters, monsters,
+  crystals, chains and moving props have GREY vertex colours (the game lights them itself); the level has coloured baked ones
+  (GT_VCOLVIEW=1 shows vertex colours alone).
+  - fx_sm_draw (after the vertex constants in draw_impl) keeps the frame's opaque depth-writing triangles; fx_smooth (in
+    fx_apply before pass 5) welds vertices with the same position bits, corner normal = sum of the group's face normals
+    within the crease angle (GT_SMOOTHANGLE 62), draws them again at light-pass size into g_sm.n (R10G10B10A2: normal, alpha
+    1 = small triangle, 2/3 = longest edge > GT_SMOOTHTRI 6 units = level) with own depth + a compare against the scene depth.
+  - gen_ps PsKey.chr: material G = 0.6 where vertex colour is grey (0.8 level, 0.8..1 metal with PBR; decode changed).
+  - pass 5: t9 = normals; n2 used for lights, bump base and highlights; ch = G in (0.5, 0.7) and alpha > 0.9: wrap + rim
+    light, and form factor fm = dir.w * (0.55 * (n.key * 0.5 + 0.5) - 0.38), key = upper left front, into sp alpha (sp/sp1
+    now RGBA16F; g_fx.spn); compose multiplies the base by 1 + a. GT_SMOOTHFORM percent. In-between frames (fx_compose_again)
+    keep the real frame's sp.
+  - views: GT_FXVIEW 10 light normals, 11 light unblurred, 12 character mask, 13 character shading. GT_SMOOTHFLIP=N test.
+  Tried first and too weak: smooth normals alone / additive light only (a bright character has no headroom).
+  Checks: off vs baseline within noise; RT+PBR, MSAA 1, FSR 3, FG3 + 30 live flips, FG1: 0 FATAL. Watts 48 -> 53.
+  NOT YET: user eye check; other levels (grey level geometry with small triangles would be shaded as characters); key light
+  from the level's sun (fx_sun) instead of fixed; silhouettes (PN triangles); README picture; presets do not set it.
+  Linux smooth check (G:\gt-old\wsl_sm.sh, attract demo): 0 FATAL, shaders compile, characters/props shaped (G:\gt-old\sm_linux\cmp.png).
+- 0.2.13 ITEM 4 WATER / LAVA REFLECTIONS STARTED (2026-12-11). Test routes: out/input_rt_D.txt (exit:8:400 = D1 Swamp,
+  water all around), input_rt_B.txt (B1 Valley: a stream only), input_rt_I.txt (I1 ice: user says ice maps have water),
+  input_rt_F.txt (hell, lava; not run yet). Swamp water = texture hash 4B3F5156B6BE0FCB (64x64), drawn blend 302/303,
+  NO depth write, alpha test on, 12-vertex draws, over the lake bed (GT_PBRPICK view now forces alpha 1).
+  PLAN: 1) GT_REFLECT=1: per-texture "reflect" value (built-in list + 4th column of pbr_materials.txt); fx_wat_draw keeps
+  the water triangles; fx_water draws them at light-pass size into a buffer (normal * strength, view depth; hidden where the
+  scene is nearer) with the smooth-shading VS; new fx pass 8 = ripples (world-anchored noise) + screen-space ray march
+  against the depth, colour from the scene picture; compose lerps the base toward it. 2) RT: reflection rays in rt_vk.c
+  for hit / miss and distance where the screen has no answer. 3) lava (glow, weak mirror), ice level, menu rows, docs.
+  REFLECTIONS FIRST VERSION WORKS ON THE SWAMP (2026-12-12, uncommitted; backup before it: out/gpu_d3d11_prereflect.c).
+  GT_REFLECT=1 (needs GT_FX=1/2). The plan's texture list was WRONG: Swamp water is a 30-frame texture animation (64x64,
+  12-vertex draws), so the hash changes every frame. Now by shape: fx_wat_draw keeps blended (302/303) triangles without
+  depth write; fx_water keeps the flat ones (|normal . world up| > 0.97) with an edge >= GT_REFLECTTRI 10 units (135 of
+  ~155 in the Swamp), draws them into g_wt.s (normal * strength, view depth; not where the scene is nearer), pass 8 =
+  ripples (world noise, G cbuffer rows; fx_water fills them when fog is off) + 28-step screen-space march + 4 refine steps
+  + glints of the lights (cbuffer L) -> g_wt.r (premultiplied colour + glints, share); compose (t10): c = c*(1-a) + rgb.
+  Materials file 4th column "reflect": > 0 always, 0 never. Views: GT_FXVIEW 14 reflection layer, 15 share, 16 water
+  surface. GT_REFLECTAMT / RIPPLE / REACH / TRI / LOG. At this camera (45 degrees down) a mirror image is only as long as
+  the thing is tall, so the effect is modest: banks, posts, glints near crystals.
+  NOT YET: ice level (input_rt_I), lava (input_rt_F), off identity, MSAA 1 / FSR / FG / HDR, Linux, RT rays (rt_vk.c),
+  menu + launcher rows, README.
+  REFLECTIONS v1 DONE (2026-12-12, uncommitted). Also found: the ice realm's water (I1 Docks) is SOLID (depth write) with a
+  30-frame animation: textures of one size at addresses +0x5000 apart, a new one every 2 frames. tex_anim_note marks such
+  chains (TexEntry.anim == 3 from three in a row); fx_wat_draw takes animated textures too. Lava (F1 Gates) = 2 big blended
+  triangles, found by shape. Attract demo: slime pools found (46 triangles). March starts 0.4 units off the surface.
+  Menu Effects > Water reflections (GT_REFLECT), launcher row at 600, recomplauncher.json "reflect", README section.
+  Checks: Swamp/Docks/Gates pictures; RT + fog + PBR + smooth, MSAA 1, FSR 3 (GT_FSR=5), FG1, FG3 + 34 live flips
+  (GT_REFLECTFLIP): 0 FATAL, 60 fps. Off vs baseline (Courtyard route): within noise (frame 2100 mean 0.012). Watts 53 -> 55.
+  Linux (G:\gt-old\wsl_rf.sh): 0 FATAL, shaders compile, cmp in G:\gt-old\rf_linux.
+  NOT YET: user eye check (strength: GT_REFLECTAMT, GT_REFLECTRIPPLE); RT rays in rt_vk.c for off-screen hits; lava should
+  mirror less than water (no way yet to tell them apart; colour?); additive effects are not mirrored (no depth); half-size
+  mask can bleed a pixel onto things in front; false positives possible (animated flat floors); README picture; presets.
+
+## RESUME HERE (2026-12-12, morning)
+- Git: 0.2.12 = commit 3f49511, local only, NOT pushed. All 0.2.13 work is UNCOMMITTED (README.md, STATE.md,
+  installer/setup.cpp, recomplauncher.json, runtime/src/gpu_d3d11.c, invui.c/.h, mvec.c/.h, vk_fg.c/.h, vk_present.c/.h,
+  rt_vk.c/.h, rt_light_spv.h, runtime/shaders/rt_light.comp, new tools/pbr_pick.py). Do not commit docs/gemini/, outsh_*, settings.ini. Commit / push / release only when asked.
+- 0.2.13 list: 1 uncapped frame rate DONE. 2 HDR v1 DONE. 3 PBR materials v1 DONE. Smooth characters v1 DONE (extra, asked
+  by the user). 4 water / lava reflections: screen-space v1 DONE, ray traced part v1 DONE (2026-12-12). 5 path tracing
+  NOT STARTED.
+- Item 4 ray traced part, how it works (with GT_FX=2 + GT_REFLECT=1, nothing new to switch on): fx_water is split.
+  fx_water_surface runs before fx_lights_upload: water into g_wt.s, then the new pass 9 of fx_ps_src writes the mirrored
+  view ray of every water pixel (ripples included, the same code as pass 8) into a third shared texture (rt_vk_water,
+  RGBA32F: direction, view depth of the water). rt_light.comp (binding 7, sun2.y = reach = RtParams.refl_reach) casts one
+  ray per water pixel from 0.4 on and puts the answer in the result's w, bits 8 and up: 0 no water, 1 nothing hit,
+  else 2 + 65533 * distance / reach (bits 0-7 stay the alignment class; view 6 masks them). Pass 8 asks it only where the
+  march through the depth picture has no answer: nothing hit = water as before; hit that the picture shows (depth within
+  0.02 z + 0.6) = its colour; hit outside the picture or hidden = the water darker by GT_REFLECTDARK percent (60) of the
+  mirror's share. The colour's fade toward the picture's edge now ends in that darker water, not in plain water. With
+  rays off the numbers of pass 8 are the old ones (dk = 0).
+  New switches: GT_REFLECTRT=0 off / 2 right half of the picture only (the fair comparison: two runs of one route are
+  never the same picture, nor are two frames that follow each other), GT_REFLECTRTFLIP=n, GT_REFLECTDARK, GT_FXVIEW=17
+  (who answered: grey depth picture, blue ray hit nothing, green ray hit shown, red ray hit not shown, black nobody).
+  Tested (out/rr_t1.sh .. rr_t3.sh): Swamp, Docks, Gates 0 FATAL, 60 fps, rays 2.6 - 4.1 ms as before, validation layer
+  (GT_RTDEBUG=1) silent, no seam in the split pictures; Gates has the most ray answers (green 2%, red 3% of the picture).
+  The change is small to the eye. Linux (G:\gt-old\wsl_rf.sh): builds, 0 FATAL, pass 8 / 9 compile, picture looked at.
+  rt_light_spv.h is regenerated (python -I tools/gen_rt_spv.py, glslc from C:\VulkanSDK).
+- Item 5 path tracing, slice 1 DONE (2026-12-12): colours in the ray scene. TexEntry.base = mean colour of a texture's
+  solid texels (create_texture: decoded texels are A B G R, DXT = mean of the blocks' end colours; HD packs keep the
+  original's). fx_rt_draw passes it and the vertex colours (a[3], the game's baked light, 0.5 = texture as it is, so * 2)
+  to rt_vk_add; every triangle keeps base * its mean vertex colour in Slot.col (binding 8; solid triangles from 0,
+  cut-out ones from 1 << 20). First user: the water's reflection rays. rt_light.comp writes the hit triangle's colour
+  back into the water texture (rgb, a = 1 hit), pass 8 reads it as t3 (rt_vk_water_srv) and shows it, at GT_REFLECTDARK
+  percent (now 80) of the mirror's share, where the picture cannot show the hit; so no more plain darkening.
+  GT_FXVIEW=18 = the colours the rays bring back (Gates brown rock, Swamp olive and green: right). Tests out/pt_t1.sh:
+  Swamp, Docks, Gates 0 FATAL, 60 fps, validation silent. Backups before the slice: out/*.prept1, out/gauntlet_prept1.exe.
+- Item 5 slice 2 DONE as a first version (2026-12-12, uncommitted, OFF by default): one bounce of the scene's light.
+  rt_light.comp: every second pixel of every second line casts GT_RTGIRAYS (4) cosine rays of GT_RTGIREACH (25) units;
+  each brings back the hit triangle's colour (Cols) * (1 - distance / reach)^2; mean in the result's z, bits 8 and up
+  (r, g, b; bits 0-7 stay the occlusion: pass 0 masks them). RtParams.gi_rays / gi_reach = sun2.z / .w. Pass 5 adds it
+  to the lights (s += gi * par.z; c[14] = GT_RTGI / 100 for that pass only, then 0.62 again), so it goes through the
+  light blur and the composite's scene * (1 + light). GT_RTGI percent: 0 = off (default), below 0 = right half of the
+  picture only; GT_FXVIEW=19 = the bounced light alone (Courtyard green-grey walls and yellow floor: right colours).
+  Tests out/pt_t2.sh, Courtyard / Swamp / Gates: 0 FATAL, validation silent, no seam in the split pictures at 200.
+  Cost: nothing measurable (Courtyard 10-12 ms with GT_RTGI 0 and 100, three full runs). SEEN, NOT NEW: in the
+  3376 x 1380 test window Courtyard and the hub go over the 8 ms ray budget with and without it, so "ray quality lowered
+  to step 1 / 2" appears there (pace() never goes back up in a session); not chased.
+  To the eye the effect is small at 100 and 200: the bright things (lava, lamps, glows) are not in the ray scene
+  (blended / additive draws are left out), so nothing strong bounces. Linux (wsl_rf.sh) after it: 0 FATAL, shaders compile.
+  Backups before the slice: out/*.prept2, out/gauntlet_prept2.exe.
+- User, 2026-12-12, after the 7 sheets in out/hdreview/2026-12-12 (Docks fix, reflections, bounced light, hub check):
+  "looks good". Seen as pictures only, not yet played.
+- Item 5 slice 3 DONE (2026-12-12, uncommitted, GT_RTGI still OFF by default): light sources for the bounced light.
+  (a) Lava. Found with a draw-state log: Gates lava is ALREADY in the ray scene (animated 64x64 texture, base BB5C00,
+  alpha blend 302/303 with depth write), so no second instance was needed. fx_rt_draw(anim): a frame of a texture
+  animation (TexEntry.anim >= 3) whose base colour is bright and strong (max channel >= 150, (max - min) / max >= 0.6)
+  sends light: GT_RTGIEMIT percent of its colour (300), in the top byte of the triangle's colour (32 = 1.0).
+  Not caught on purpose: Docks water 3E806F, Swamp water (writes no depth, not in the scene). GT_FXLOG prints
+  "a surface of colour X sends light" once per colour; GT_RTLOG prints "N triangles send light" (Gates 200-240).
+  Also caught: a yellow animated texture B3A606 on the yellow player (30 triangles in Courtyard): no harm seen.
+  (b) Lamps. RtParams.lc = the lights' colours; Cols now holds 2 uints per triangle (colour | emit << 24, then the
+  normal as an octahedron in the stored vertex space with x, y * 512; tri_normal() in rt_light.comp takes it to view
+  space with cam). At a bounce ray's hit the strongest lamp there (as pass 5: colour * a^2 * (0.8 nl + 0.2)) lights the
+  surface if one shadow ray reaches it; the other lamps do not count (unshadowed they would shine through walls).
+  GT_RTGILAMPS percent (100). The bounced light in the result's z is now sqrt(gi / 4) (range 0-4), pass 5 decodes it.
+  Compare switches: GT_RTGISRC=2 sources in the right half only, =3 in every second band of 64 pixels (the clear one).
+  Tests (out/pt_t3.sh, pt_t3b.sh bands + view 19, pt_t3c.sh picture): Gates, Courtyard, Swamp, Docks 0 FATAL, 60 fps,
+  validation silent, rays 2.7-2.9 ms Gates (3.6 with GT_RTGI=0 in another run: no cost seen), Courtyard 5-7 ms as before.
+  To the eye: Gates cliff walls over the lava get an orange glow, clear in the bands; lamps at 100 are weak (clear at
+  GT_RTGILAMPS=1000 near the Courtyard lantern); Courtyard picture has no speckles (view 19 shows some around the yellow
+  player before the blur). Linux (wsl_rf.sh): builds, 0 FATAL, picture looked at. Sheets: out/hdreview/2026-12-12/8, 9.
+  NOT DONE from the plan: additive surfaces that are no lamps (decals, light shafts, the ice shine) as triangles that
+  send light. They need a second instance (own mask) and the ice shine was the over-exposure of Docks; no level seen
+  yet that needs them. Backups before the slice: out/*_prept3.*, out/gauntlet_prept3.exe.
+- Item 5 slice 4 DONE (2026-12-12, uncommitted): second bounce + history over frames.
+  Second bounce (rt_light.comp): after a hit the ray goes on from there (cosine direction around the triangle's normal,
+  hash random numbers), what the second surface sends comes back * the first one's colour * f^2. GT_RTGIBOUNCES (2;
+  1 = slice 3; -2 = only what comes after the first surface, to look at). At quality step 1 / 2 (pace) it is 1.
+  History (gpu_d3d11.c fx_gi_history, new pass 10 of fx_ps_src, runs before pass 5; pass 5 now reads the bounced light
+  from it as t3, not from rq): two RGBA16F pictures g_fx.gia (rgb, a = view depth). Each pixel's place in the last frame
+  comes from the game's camera (fx_dir of the 3 world axes + eye BEB614, NOT from mvec.c: that only runs with frame
+  generation / blur); kept where the old picture's depth is within 3% + 0.2, then GT_RTGIACC percent of the new sample
+  (12; 100 = no history). No history after a camera jump (a point 30 ahead lands > 15 away), a new size or 2 frames
+  without it. With a history the rays use another pixel of every 2 x 2 and other directions each frame (RtParams
+  gi_px / gi_py / gi_shift / gi_seed; UBO gi3). The F constant buffer is now 128 bytes (ra, rb, rc = g_fx.gi_rp).
+  Switches: GT_RTGIBNC / GT_RTGIACCS = 2 right half, 3 bands (second bounce / history only there), GT_FXVIEW=20 history
+  kept green / new red, GT_RTGITEST=1 the history pass without rays (normals stand in; for Linux).
+  Tests (out/pt_t3c.sh <tag> <route> KEY=VAL): Gates, Courtyard, Swamp, Docks 0 FATAL, 60 fps, validation silent.
+  View 20: all green but moving characters, edges and the picture's border, also with a moving camera. Band means with /
+  without history equal within 5% (no bias); history bands are smooth where the others are grainy. Second bounce alone:
+  red light on ledges that do not see the lava; its share is too small to measure in bands. Rays: Gates 2.4-3.6 ms over
+  all runs with and without GI (same pair of runs: 3.2 with, 2.5 without); Courtyard 5.2 without, 7.3-8.1 with in the
+  3376 x 1380 window (it was already at the 8 ms budget there: quality step 1 then drops the second bounce).
+  Linux (G:\gt-old\wsl_gi.sh, GT_RTGITEST): builds, pass 10 compiles, pictures looked at (view 19, 20, normal), 0 FATAL.
+  Backups before the slice: out/*_prept4.*, out/gauntlet_prept4.exe. Sheets: out/hdreview/2026-12-12/10, 11.
+- "Path traced" setting DONE (uncommitted): GT_FX=3 = ray traced + bounced light at 100 (fx_mode; GT_RTGI still overrides,
+  GT_FX=2 stays without it). Fourth choice of Lighting in invui.c (kRsEffects), recomplauncher.json, installer/setup.cpp
+  (kLighting, counts 3 -> 4; launcher builds with out/build_launcher.sh), README (table row + notes). Presets unchanged
+  (Ultra = Ray traced). Tested out/pt_t4.sh F: GT_FX=3 has the bounced light, GT_FX=2 not, 0 FATAL both.
+  NOT tested: the menu row and the launcher / installer combo by hand or in a picture; the user has not seen it in play.
+- 2026-12-12 (late morning) REST OF THE ARCADE PORT'S LIST (user: "let's finish what's left"). The pack is NOT remade.
+  - MAPS redraw (the 610 MAPS textures: parchment realm maps with lettering + level pictures): sample of 8 at light 0.35
+    and medium 0.5 (out/hdreview/maps_light_vs_medium.png): lettering stays readable at both, medium removes the 4x
+    model's worm pattern. Bulk run started 11:20 AM: out/world_maps.txt (534: >= 32 px wide, not format 92) ->
+    out/hdpack_gen, medium (0.5, cn 0.65, correct 0.8, cfg 6, 30 steps, prompt in out/maps_redraw.log's command: "highly
+    detailed dark fantasy illustration, old parchment map and painted scenery, crisp ink lines, sharp lettering, sharp
+    focus, crisp detail"), 3.5 s each. Resumable. AFTER IT: count 5969 + 534 = 6503 files, look at realm maps in game,
+    rebuild out/share zips with tools/hdtex/pack.py, the user uploads them again, new id / size / SHA-256 into
+    tools/gt_hdget.py.
+  - HD MOVIES SWITCH (uncommitted): launcher HD page ("HD Textures and Movies") check "Use the HD movies" + game menu
+    row "HD movies" under HD TEXTURES; both GT_HDMOVIES ("0" = off). Launcher builds. Not seen on screen.
+  - "DOWNLOAD THE HD PACK" BUTTON (uncommitted; the user's choice 2026-12-12: link to their Google Drive folder
+    https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6 instead of building the pack on the
+    player's PC; this ends the 2026-12-08 "no public pack download" decision). New tools/gt_hdget.py (in package.py
+    SHIP): the two zips by Drive file id through drive.usercontent.google.com/download?id=..&export=download&confirm=t
+    (answers ranges: resume), size + SHA-256 pinned in the tool, unpacks only textures/*.png, movies/*.gtm and
+    ATTRIBUTION.md into <install>/textures and /movies, deletes the zip. Launcher: button on the HD page (Yes = textures
+    + movies, No = textures only), then sets the pack folder to <install>\textures and saves. TESTED with the
+    install's own python (out/inst_test/full/python): movies 20 s, both 89 s, resume from a 371 MB part, files equal to
+    out/hdmovies, 21959 + 36 files; the Drive zips ARE out/share's (hashes match). NOT tested: the button itself in
+    the launcher window, the Google quota page (code path only), a slow line. README: HD textures section + settings
+    table. NOT DONE: building the pack on the player's PC (PyTorch, 3 GB): dropped unless the user wants it back.
+    TOLD THE USER: the pack is made from the game's art and the movies are the game's own cutscenes enlarged, so a
+    public download is a different thing from "made from your own disc"; README Legal not changed, their call.
+  - MAPS REDRAW DONE 12:00 PM: 534 written, 0 errors, out/hdpack_gen = 6503 files, all same size / mode as the 4x pack.
+    Sheet out/hdreview/2026-12-12/12_maps_4x_left_redraw_right.png (lettering intact, sharper). NOT seen in game: the
+    test routes boot straight into a level and load no MAPS texture (the layer itself loads: 475 redraw hits). NEW ZIP
+    out/share_new (pack.py, layers fx > gen > 4x, --movies out/hdmovies; ATTRIBUTION.md inside corrected: movies
+    are a community pack, CLIP named): ProjectGauntlet-HD-Textures.zip 2666182369 bytes, SHA-256
+    de914d37f80f323169af8ffc488d085affdac194709c72205dfc70d7860b7922; ProjectGauntlet-HD-Movies.zip 1781689780 bytes,
+    e9de7d719a65eb98638c0b54888f992d2addde7597bbd169c124accc6d4a7185 (same movies, new attribution text only).
+    out/share still holds the zips that are on Drive. UPLOADED by the user 2026-12-12 (replaced in place: same Drive file ids); the new sizes + hashes
+    are in PARTS of tools/gt_hdget.py; full download test: 73 s, 21959 + 36 files, a redrawn map equals out/hdpack_gen.
+    out/share (old zips, 4.5 GB) is now out of date: delete only when the user says so. G: has 16 GB free.
+  - README Legal: line "Our HD pack ... free community pack" added (user 2026-12-12: "the pack is a community pack made
+    for the community"; public Drive download stays).
+  - MATERIALS LIST FIRST VERSION (uncommitted). The user allowed the download of openai/clip-vit-base-patch32 (581 MB,
+    HF cache). New tools/hdtex/materials.py: embed (15150 textures: >= 32 px, not format 92, not the MAPS / SELECT /
+    STATIC / CREDITS / INVENTORY / TITLE banks; CPU 12 min) -> out/mat/embed.npz; sort (17 materials, a few sentences
+    each, best sentence, softmax x100) -> out/mat/sorted.tsv + sheet_<material>.png; write (sure >= 0.6, optional
+    out/mat/fix.txt "<key> <material|none>") -> runtime/src/pbr_builtin.h: 781 textures (234 steel, 121 gold, 134 coin,
+    27 rusty, 234 gem, 19 marble, 12 ice), { FNV-1a 64 of the pack key text, metal, smooth }, sorted. Game:
+    hdtex_keys() (hdtex.c, works without a pack) gives TexEntry.kh[4] (the four key forms hdtex_find tries) for every
+    paletted texture; pbr_mat_find also matches the file / old list by key hash, then binary search in pbr_table
+    (GT_PBRTABLE=0 = off; pbr_materials.txt takes pack keys now too). Log "[pbr] table: ..." (first 400).
+    TESTED: Courtyard route, GT_FX=1 GT_PBR=1 (out/mat_t.sh): 8 textures found, 0 FATAL, 60 fps, view 8 shows the
+    chains as metal (out/mat/game_A.png); the same 8 with GT_HDTEX=0 (no pack). Gates 26 found, Swamp 6, Docks 18,
+    Gates with GT_FX=2 26: all 0 FATAL, 60 fps (out/mat/game_FDI.png: little metal in view at those frames, the
+    effect on the picture is small so far). Linux (G:\gt-old\wsl_mat.sh): builds, 0 FATAL, 0 found (no input route
+    there: menu only). NOT tested: the
+    look of each class in play (the sheets' sure end is good; the unsure end is cut by the 0.6 limit; "marble" holds
+    some water-like tiles, "ice" some blue cloth: fix.txt is the place). Level geometry has few entries (most metal is
+    items, weapons, players). pbr_builtin.h and tools/gt_hdget.py are NEW FILES: package.py ships only git-tracked
+    files, so they must be added at the commit. Backups out/gpu_d3d11_premat.c, hdtex_premat.c, gauntlet_premat.exe.
+  - MATERIALS FIX FILE: tools/hdtex/materials_fix.txt (19 lines: water-like tiles out of "marble"; rope, wood, leather,
+    roots, a stone carving out of "rusty"; the 58 ice / marble / rusty entries were looked at in out/mat/fixcheck.png).
+    Table is now 762 textures (write ... --fix tools/hdtex/materials_fix.txt). Game rebuilt; Courtyard route again: 0 FATAL, 60 fps.
+  - SELECT FIGURES, MORE DETAIL TEST (user asked for more detail and hair; hair MOVEMENT and new 3D character models
+    were talked through and left out). redraw.py got --scale (output multiple, 8 with --long 2048; backup
+    out/redraw_prescale.py). 4 figures (out/sel_test4.txt of the 90 in out/sel_all.txt: 128x256, SELECT), --base
+    out/hdpack --long 2048 --scale 8 --preview, hair prompt: c 0.5/cn 0.6/correct 0.5 and d 0.65/0.5/0.4 = WORSE (the
+    correction to the dithered source brings the dot grain back; sheet 15); e 0.6/0.6/correct 0 = smoother, faces
+    kept, a little more hair structure; f 0.8/0.45/0 = hair strands and skin shading clearer but faces change and
+    colours go paler (sheet 16_select_figures_pack_vs_redraw-e_vs_redraw-f_upper-half.png, sent to the user). Folders
+    out/sel_test_c..f (previews, not pack files). Nothing written into a pack layer. Then the user: "make the female character more feminine,
+    their faces look a little off": prompt "fantasy character painting of a beautiful adult woman warrior, pretty
+    feminine face, soft delicate facial features, symmetrical face, detailed expressive eyes, natural lips, flowing
+    hair with fine individual strands, ..." g 0.65/cn 0.6/correct 0 and h 0.75/0.5/0 (cfg 6.5, 32 steps; sheet
+    17_select_figures_feminine_pack_vs_g_vs_h.png, sent): faces softer and more natural, h more so; the dark eye
+    sockets of the originals stay (layout lock). The user: "looks better, just a little more": prompt + "bright clear detailed eyes, smooth
+    skin", i 0.82/cn 0.42 and j 0.9/0.35 (sheet 18_select_figures_feminine_pack_h_i_j.png, sent). i: eyes fixed, faces
+    clearly prettier, costume mostly kept (the fur top of figure 1 turns partly into gold armour). j: best faces and
+    hair, but costumes are repainted (green top -> silver armour). My advice: i, with "armour" taken out of the prompt.
+    USER PICKED i ("that looks amazing, this is the detail I want"). DONE for the 19 female figures (15 women + 4
+    medusas; list + prompts tools/hdtex/select_women.txt, "armour" out of the prompt): redraw.py --base out/hdpack
+    --long 2048 --scale 8 --strength 0.82 --cn 0.42 --correct 0 --cfg 6.5 --steps 32 -> out/hdpack_sel (1024x2048;
+    raw results kept in out/hdpack_sel_raw). Colours came out paler, so a soft colour step was added by hand (NOT in a
+    tool yet): result += 0.85 * (blur20(4x pack picture at 8x) - blur20(result)). Sheet
+    19_select_women_before_above_after_below.png (sent). In game: layer "out/hdpack_sel;out/hdpack_gen;out/hdpack",
+    one figure matched "exact" and loaded ok at 8x, 0 FATAL; the select screen itself was NOT captured (GT_SHOT frames
+    start after it). NEW ZIP out/share_new/ProjectGauntlet-HD-Textures.zip (layers fx > sel > gen > 4x): 2697781276 bytes,
+    SHA-256 714c5a95ddfd1f8ba1c66568ca8fe2e43f4fa6239ed8684c03c90808bab5de56. NOT uploaded yet: after the user's upload put size + hash into tools/gt_hdget.py (movies zip
+    unchanged) and test once. Male / monster figures are untouched; they would use a neutral prompt; male / monster figures
+    would keep the neutral prompt (per-line prompts in the --only file).
+  - SELECT FIGURES, MEN + MONSTERS DONE (user: "do the same to male and monsters"): 46 figures, prompts per group in
+    tools/hdtex/select_others.txt (warrior, knight, wizard, dwarf, jester, hyena beast, ogre, unicorn knight, jackal
+    sorcerer, minotaur, fox woman, tiger woman), same redraw settings as the women -> out/hdpack_sel_raw, then NEW TOOL
+    tools/hdtex/tone_back.py (the colour step: raw + 0.85 * (blur20(pack) - blur20(raw))) -> out/hdpack_sel = 65 files.
+    Sheets 20_ / 21_select_men_monsters_*.png (sent): characters kept, more detail. The other 25 of the 90 are slabs,
+    backgrounds, silhouettes, piles: untouched.
+  - MEDUSA SAME FACE (user: "make sure medusa's face looks the same for all the colour variants"): the four variants
+    (sel_all indices 35 green, 33 blue, 73 yellow, 79 red) are separate paintings, shifted 1-4 texels against each
+    other (not palette swaps: adding pack colour differences ghosted). Fix by hand: the green one's face (ellipse at
+    523,487 radius 125x150 px at 8x, edge blur 28) pasted into the other three at their shift (33: -2,-1; 73: -1,-1;
+    79: 2,0 texels, x8). Sheet 22_medusa_four_colours_same_face.png (sent). NOT done for the other colour sets (hooded
+    women, ogres, minotaurs, unicorn knights, ...): their faces differ slightly between colours too.
+    FINAL ZIP out/share_new/ProjectGauntlet-HD-Textures.zip (fx > sel > gen > 4x): 2780597442 bytes, SHA-256
+    4f7081dc32f4ace007772dec41a8effe63a81c7492fb4d78973506fba6bcb196 (replaces the hash noted above). The user uploads "once we finish"; then gt_hdget.py PARTS + one test.
+  - FACE PASS (user: medusa only for the same-face fix, "clean her face, more feminine"; green + blue wizard and the
+    warriors' faces need work; all male characters detailed). NEW TOOL tools/hdtex/face_pass.py: a 384 px square
+    around the face -> 1024 x 1024 -> SDXL + tile ControlNet with a prompt for that face -> back with a soft round
+    edge, soft colour kept. List tools/hdtex/select_faces.txt (centres read off a grid sheet, 8x pixels). First run
+    0.6 / cn 0.45: too weak. USED: --strength 0.85 --cn 0.3 --cfg 7 --steps 34 on out/hdpack_sel -> out/hdpack_face,
+    copied into out/hdpack_sel for 16 men (5 warriors, 4 wizards, 3 dwarves, 4 knights) + the green medusa; the blue
+    dwarf (closed helmet; the pass drew a face over it) is commented out and keeps his old picture. The new medusa
+    face (closed mouth, soft features) pasted into blue / yellow / red as before. Sheets 23_faces_before_above_
+    after_below.png, 24_select_men_and_medusa_with_new_faces.png (sent). The women's and the monsters' faces did not
+    get this pass. FINAL ZIP out/share_new/ProjectGauntlet-HD-Textures.zip: 2780702372 bytes, SHA-256
+    4e1fb852c89d875d6c5aa46e9b2fa43f7384c4a79bd8687a39c33ad737029b87 (replaces the hashes noted above).
+  - GREEN WIZARD + MEDUSA AGAIN (user: "green wizard's face doesn't look like a face", "medusa's face more human").
+    face_pass.py got --start <folder> (the square that is redrawn comes from that folder's picture, e.g. the 4x pack:
+    the first shapes) and --neg (more negative words). Green wizard (sel_all 86; the original is a BALD man with a
+    gold hoop earring in a green hood, like the blue wizard): out/face_gw.txt, square 512 at 435,352, --start
+    out/hdpack --strength 0.9 --cn 0.3 --cfg 7 --steps 34 -> clear face, bald, beard, earring. Medusa (35):
+    out/face_med.txt, "young adult woman with smooth light green skin, natural human face fully visible, ... human
+    eyes ...", --strength 0.93 --cn 0.22 --seed 3 --neg "mask, blindfold, hair over the eyes, ..." (a first try at
+    0.88 drew hair across the eyes; seeds 7 and 11 kept marks on the face); pasted into blue / yellow / red (ellipse
+    130x155). Sheet 25_green_wizard_and_medusa_human_face.png (sent). The two list lines in select_faces.txt are the
+    OLD prompts: out/face_gw.txt and out/face_med.txt hold the ones used (move them into tools/hdtex before a commit).
+    FINAL ZIP out/share_new/ProjectGauntlet-HD-Textures.zip: 2780724065 bytes, SHA-256
+    4f18ad007f1ea6919f0c6baf91cd1871a7006fef6612aa390fa7b1a75652f924 (replaces the hashes noted above).
+  - THIRD ROUND (user: "medusa's head looks too big but her face looks good now"; the green wizard must be a white
+    man). Wizard: out/face_gw.txt now "bald old white european wizard with pale fair skin ...", face_pass.py got
+    --tone (how much of the old soft colour is kept; 0.25 here, or the old dark face colour comes back), --neg "dark
+    skin, brown skin", seed 1 used (seed 5: looks away). Medusa: the human face square (384 at 523,487) reduced to
+    80% and laid over the earlier picture (out/hdpack_face) with an ellipse 95x120, blur 16; then into the three
+    other colours as before. Sheet 26_green_wizard_fair_and_medusa_smaller_head.png (sent).
+    FINAL ZIP out/share_new/ProjectGauntlet-HD-Textures.zip: 2780708432 bytes, SHA-256
+    14d1482f4d03438ece0e35a468c58e35a6ca2f03424bb298216c080eec4e66e6 (replaces the hashes noted above).
+  - User accepted round three ("That good keep going"). The two prompts used are now in tools/hdtex/select_faces.txt
+    with their settings as comments. SELECT SCREEN SEEN IN GAME: run "selg" (44 s, GT_SHOT=40 GT_SHOTFROM=40,
+    GT_HDTEX=out/hdpack_sel;out/hdpack_gen;out/hdpack): frames 360 to 440 are the select screen (the counter starts
+    in the menus, about 31 s after start), the Sorceress figure shows the redraw at screen size, 0 FATAL. Sheet
+    27_select_screen_in_game_sorceress.png. Only the figure the route picks was seen. WAITING: the user uploads
+    out/share_new/ProjectGauntlet-HD-Textures.zip; then size + SHA-256 (+ id if new) go into tools/gt_hdget.py and
+    one download test.
+  - NEW WORK LIST (user, 2026-12-12 evening, after reading the other project's v1.6.2 to v1.6.4 notes; "do all of it
+    except online play, we do that differently"): 1 Steam Deck setup (setup.sh needs clang / gcc, a Deck has none:
+    fetch a portable compiler; user said yes to that download on the player's side), 2 hero light, 3 live camera zoom
+    and pan (proposed: right stick while a shoulder button is held, the right stick alone is the item wheel),
+    4 soundscape (footsteps per surface, level ambience, fuller explosions) BUILT FROM THE GAME'S OWN SOUND FILES ONLY
+    (user). Already there, no work: uncapped fps (= our Recomp frame generation), vibration (XInputSetState forward),
+    zoom-out slider GT_ZOOM.
+  - 2 HERO LIGHT, STARTED, NOT VISIBLE YET: gpu_d3d11.c pass 5 adds a cool rim (0.30, 0.42, 0.75) * fr^3 from behind
+    upper right on marked characters (ch), strength ra.w = g_fx.gi_rp[3] set around the pass (GT_RIM percent, default
+    100, times 0.5; below 0 = right half only), only with GT_SMOOTH=1. (A first version wrote c[23] of a float c[20]:
+    fixed.) Backups out/gpu_d3d11_prerim.c, out/gauntlet_prerim.exe. Route A shots at GT_RIM 0 / 100 / 300
+    (out/shots_rim*, out/mat/rim_cmp.png): 0 FATAL, 60 fps, but NO visible difference, and the three runs are not
+    frame-equal (monsters stand elsewhere). GT_FXVIEW=12 shows the characters ARE marked. Next: find why nothing
+    shows (is pass 5's output multiplied by the dark scene colour? is n2 facing so the term is 0?), use GT_RIM=-300
+    with a character in the right half, or a view of the term alone. Not in menus / launcher / README yet.
+  - ARCHERS + YELLOW JESTER FIXED, IN out/hdpack_sel (user: "yellow jester lost his mask", "archer is a female",
+    "blue and yellow archer need fixing"). sel_all 62 = BLUE ARCHER, an elf WOMAN (was in select_others.txt as a man
+    and had got a carnival mask): out/face_arch.txt, --start out/hdpack --strength 0.88 --cn 0.3 --tone 0.6 --seed 1.
+    66 = yellow archer (woman): out/face_arch2.txt, 0.85 / 0.3, seed 5. 57 = yellow jester: out/face_jest.txt (448
+    square at 640,500, the whole head), --start out/hdpack 0.88 / 0.35 --tone 0.6 --seed 1: black mask is back.
+    Sheet 29_archers_and_yellow_jester_before_left_after_right.png (sent).
+  - MONSTER FACES, WAITING FOR THE USER'S VERDICT, NOT IN out/hdpack_sel: list tools/hdtex/select_faces_monsters.txt
+    (29: hyena beasts 0 11 28 40, ogres 10 20 41 42, jesters 12 13 62 63 57, unicorn knights 23 25 29 58, jackals
+    31 36 69 88, minotaurs 56 70 71 81, fox women 3 19 47 67). 0.7 / 0.4 (out/hdpack_mon) changes almost nothing;
+    0.85 / 0.3 (out/hdpack_mon2) is clear. Picked set out/hdpack_mon_pick: strong for all but the fox women and
+    minotaur 70 (strong made plain foxes and lost 70's red eyes), 57 and 62 = the fixed ones above. Sheet
+    28_monster_faces_before_above_after_below.png (sent). The hyena beasts' eyes are red in the original art, the
+    new ones are not. On a yes: copy out/hdpack_mon_pick over out/hdpack_sel, rebuild the zip, new hash.
+    THE ZIP in out/share_new IS STALE (built before the archers / jester fix).
+  - WOMEN CLOSE-UP PASS (user: "redo the females once more because yellow and blue archer are good, also keep
+    fixing jester"). List tools/hdtex/select_faces_women.txt (14, a prompt per woman, settings in its first line),
+    out/hdpack_wom. IN out/hdpack_sel: the ten with open faces (2 21 22 24 44 55 60 68 76 85). NOT taken: the four
+    hooded, veiled women (5 30 34 39): 5's square sat wrong and drew an eye in profile, the others barely changed.
+    The sorceress (24) lost her glowing white eyes (normal eyes now): told the user. Yellow jester again:
+    out/face_jest.txt (closed mouth, white eyes), seeds 2 / 3 / 9, seed 9 taken (out/hdpack_jg9; 2 = pale chin,
+    3 = a gold patch on the mouth). Sheet 30_women_faces_and_yellow_jester_before_above_after_below.png (sent).
+    Monster faces still wait for the verdict; the zip is still stale.
+  - USER REFERENCES (arcade select screen pictures, 2026-12-12 night). Green wizard = BALD, light tan skin, short
+    BLACK goatee, gold hoop earring, tall green hood collar (not the old grey-bearded man): out/face_gw.txt rewritten,
+    --start out/hdpack --strength 0.9 --cn 0.3 --tone 0.3 --neg "dark skin, black skin, grey beard, white beard,
+    old, wrinkles, hair on the head", seed 1 (out/hdpack_gx1) IN out/hdpack_sel. Yellow jester = black mask over the
+    upper face with narrow white eye slits: user did not want teeth; several rounds (out/hdpack_jg9 serious, jh9
+    smile, jk* cn 0.5 = blurry and keeps a white blob at the mouth, the original art has a white patch there);
+    taken: out/hdpack_jm7 (--strength 0.86 --cn 0.4 --cfg 8 --tone 0.6 --seed 7, closed smile; the eye slits are
+    grey, not pure white). Sheet 33_green_wizard_and_yellow_jester_before_left_after_right.png (sent).
+    select_faces.txt still holds older prompts for 86: out/face_gw.txt, face_jest.txt, face_arch*.txt are the
+    ones used.
+  - JESTERS, THE USER'S PICK (2026-12-12 night): "we need jester to grin showing his teeth" (the white patch in
+    the original art IS his teeth), then picked the seed 15 try and asked for its skin colour to be fixed, then
+    "for all jester models this is the grin that needs to be the same". Yellow (57): out/face_jest.txt (mask with
+    blank white slits + "wide wicked grin showing a row of clean white teeth"), --start out/hdpack --strength 0.86
+    --cn 0.4 --cfg 8 --tone 0.6 --seed 15 = out/hdpack_jn15, then its red face skin recoloured to the brown of his
+    chest (150, 88, 38 at the pixel's own brightness, skin mask, 0.9) = <key>_skin.png there. Blue (13) and green
+    (63): out/face_jest3.txt, same settings, seed 7 (out/hdpack_j3_7) and seed 15 (out/hdpack_j3_15), pale skin as
+    in their original art. RED (12): his original art is skull-like and damaged; the mask prompt gave clown faces
+    (also at 0.96 / cn 0.18, out/hdpack_jr*): he has the SKULL with teeth from out/hdpack_mon2. All four IN
+    out/hdpack_sel. Sheet 36_four_jesters.png (sent). Asked the user about the red one.
+  - JESTERS AGAIN: the user sent arcade reference pictures of blue, green, red ("they all look bad") and then said
+    "just copy yellow's but change skin color". Redraw tries j4 (0.8 / cn 0.45, smeared mouths) and j5 (tan skin
+    prompt) DROPPED. DONE: yellow's face (out/hdpack_jn15/<key>_skin.png) copied onto blue (13) and green (63) with
+    a 2-point fit on the eye slits (yellow 574,459 + 669,494; blue 551,460 + 650,503; green 551,451 + 646,498),
+    ellipse 122 x 138 at 606,578 in yellow's picture minus its yellow hat pixels, blur 12, skin recoloured to a light
+    tan (200,145,98 chroma, brightness x 1.5), laid over out/hdpack_j3_7 / j3_15 -> out/hdpack_jcopy, IN
+    out/hdpack_sel. Red (12) stays the skull (his reference picture is a skull face too). Sheet
+    37_four_jesters_same_face.png (sent). (This was an inline script, not a tool file.)
+  - MONSTER FACES ACCEPTED ("looks good"): out/hdpack_mon_pick copied into out/hdpack_sel (65 files). Sheet 38.
+  - ENEMIES IN THE LEVELS (user: "I'm referring to the enemies"; the old "no redraw of character art" note of
+    2026-12-08 no longer holds: the user asked for redraws of figures and enemies since). out/hdsrc/manifest.tsv:
+    MONSTERS banks = 5326 textures, 3636 of 32 px and up without format 92 (out/enemy_all.txt), 72 enemy types, 2412
+    of them 32 x 32 (models are built from many small pieces: seam risk). PILOT out/enemy_pilot.txt (GRU, GRUAUX,
+    SKE, SKEAUX: 159) -> out/hdpack_enemy with the world settings (redraw.py ... --base ../../out/hdpack --strength
+    0.5 --cn 0.65 --correct 0.8 --cfg 6 --steps 30, creature prompt in out/enemy_pilot.log's command), 574 s.
+    Flat sheet 39_enemy_textures_original_4x_redraw.png: a little finer grain, shapes unmoved. IN GAME (route A,
+    layer out/hdpack_enemy;out/hdpack_gen;out/hdpack, runs en0 / en1, 55 files of the layer loaded, 0 FATAL, 60 fps,
+    sheet 40_enemies_in_game_4x_above_redraw_below.png): NO visible difference on the grunts at play distance, no
+    seams either. Told the user: the full run (about 4 h) at this setting buys nothing visible; a stronger setting
+    is the open question. Not in the zip. THE ZIP IS STALE (figures, jesters, monsters changed since it was built).
+  - ENEMIES: user said "leave it": they stay at 4x, out/hdpack_enemy is NOT a pack layer. ZIP REBUILT with all the
+    figure work of the day (fx > sel > gen > 4x): out/share_new/ProjectGauntlet-HD-Textures.zip, 2780803382 bytes,
+    SHA-256 0c358de71882415929909eafc52a0d78e96b3b42a291477ed5b651d6e1718ce3 (replaces every hash above). WAITING: the user's upload,
+    then tools/gt_hdget.py PARTS (size, sha, id if new) + one download test. Then the work list: hero light, camera
+    on the stick, soundscape, Steam Deck setup.
+  - HERO LIGHT VISIBLE NOW (user: "let's add the rest"): GT_FXVIEW=4 showed the rim reached the heroes but far too
+    weak. Now g_fx.gi_rp[3] = rim * 3.0 (was 0.5) and the edge term is squared (was cubed). Tower hub, default route,
+    GT_RIM=0 against 100: a cool rim on the hero's edges, subtle (sheet 41_hero_light_off_left_on_right.png, sent).
+    Needs GT_SMOOTH=1 (Lighting on smooth shading). No launcher row yet; no Vulkan / Linux part yet (D3D11 only).
+  - LIVE CAMERA BUILT (hle.c fill_state + gpu_d3d11.c zoom_frame / comp_load, main.c g_cam_live[3]; backups
+    out/hle_precam.c, out/gpu_d3d11_precam.c): hold L3 (left stick down): right stick moves the picture (up to half
+    a screen), LT zooms out, RT zooms in (factor 0.6 .. 2.0 on top of GT_ZOOM), L3 + R3 resets. Keyboard: PageUp /
+    PageDown, numpad 4 6 8 2, Home. The game and the item wheel do not see the right stick, R3 and the triggers
+    while L3 is held (L3 itself still reaches the game). GT_CAMPAD=0 = pad part off; GT_CAMLIVE=zoom,x,y = start
+    value for tests. Culling widened by zoom * (1 + shift). Levels only, like GT_ZOOM. TESTED: route A with
+    GT_CAMLIVE 1,0,0 / 1.5,0.3,-0.2 / 0.7,0,0.25: 0 FATAL, 60 fps, picture right (sheet 42, sent). NOT tested: the
+    pad itself (no pad input in the harness), Vulkan / Linux (same shared code path through comp_load? check),
+    Android. No launcher row, no README text yet.
+  - SOUNDSCAPE: THE GAME ALREADY HAS IT. Banks game/AUDIO/*.vbk (magic KNBV) hold 'VAGp' records with NAMES (2044
+    records, 1220 names). common.vbk has footsteps per surface: steprck1/2 (rock), stepwud (wood), stepmet (metal),
+    stepstr, stepwtr (water); ICE has stepsnw1..4; plus genfoot, grgstep, yetstep for monsters; ambience loops
+    firesml, lava_lp, rokloop, windmill, djiwind. New: GT_SNDLOG=1 (dsound.c Play: prints 16 data bytes of each
+    buffer that starts; backup out/dsound_presnd.c) + NEW tools/vbk_names.py (list / log). Route A (run snd, 100 s):
+    92 sounds started, 54 of them steprck1 / steprck2 = the hero's footsteps on stone, played by the game's own
+    code. So footsteps per surface and level ambience are NOT missing in this recomp (the other project is a
+    different engine build and had to add them). Nothing built for them. Open only if the user hears something
+    missing: louder footsteps, or a mixer effect (a low layer under explosions, room echo) made from the playing
+    sounds. Volume is set through mix bins after Play, so the log's vol is always 0.
+  - Hero light: row "Hero light" (GT_RIM: Off 0 / Soft 50 / Normal default / Strong 200) added after "Smooth
+    characters" in invui.c; GT_RIM now follows g_rs_gen (changes live). README settings table: rows "Live camera"
+    and "Hero light" added. Built, the row NOT seen on screen yet.
+  - STEAM DECK SETUP, NOT STARTED, NEEDS THE USER'S OK FOR A DOWNLOAD: installer/linux/setup.sh line ~106 dies with
+    "No C compiler found"; tools/gt_build.py linux_cc() tries CC, clang, gcc, cc. SteamOS has no compiler AND no
+    /usr/include, so a bare clang is not enough. Plan: Zig (one tarball of about 50 MB, has its own C headers and
+    linker): setup.sh fetches it into <dir>/toolchain when no compiler is found, checks its SHA-256, writes a
+    wrapper "zig cc -target x86_64-linux-gnu.2.38" and sets CC. The pinned version, URL and hash must be read
+    from ziglang.org (a download: ask first), then test in WSL with clang and gcc hidden from PATH.
+  - USER 2026-12-12 evening: "Yeti works" (I5 note is closed), "add ultra wide monitor support and address issue
+    reported".
+  - GITHUB ISSUE 9 (open issues on GitHub only: 9 frame generation toggle "softlock" + ghosting on many enemies,
+    8 Mansion warlocks at 60 fps (parked), 7 wish list). Report: settings page freezes after Frame generation is
+    switched on and off, input still heard = the game runs, no picture. NOT reproduced here (our live switch works).
+    LIKELY CAUSE: present_path went back from Vulkan to DXGI with dxgi_open(); where the driver presents Vulkan
+    itself (reporter: RTX 5080 on its own output; our 3440 screen hangs on the AMD iGPU) a window that has shown a
+    Vulkan picture refuses a new DXGI swap chain (E_ACCESSDENIED), swap stayed NULL and nothing was shown again.
+    FIX (gpu_d3d11.c present_path, backup out/gpu_d3d11_preissue9.c): when dxgi_open fails after Vulkan, vk_stay = 1:
+    the window keeps the Vulkan picture (vk_plain_open), without made-up frames when the setting is Off; Recomp (3)
+    then has no pacer (falls to plain). Test switch GT_DXGIFAIL=1 (dxgi_open fails once Vulkan was open). Runs
+    fgi1 / fgi0 (out/input_fgrs.txt: Off -> AMD -> Recomp -> AMD -> Off): with the fake failure the log shows
+    "DXGI swap chain failed 80070005", "the picture stays on Vulkan", swap chain reopened each time, 120 shown with
+    AMD, 0 FATAL, 60 fps; without it as before. NOT proven on the reporter's kind of PC. The ghosting part of the
+    issue (extra limbs beside the white knights, Castle level 4) is NOT looked at. No reply posted on GitHub.
+  - ULTRA WIDE: it already existed (hor+ to the monitor's aspect, checked at 3440x1440 in November), but hidden:
+    the row said "16:9 picture". NOW: Widescreen help text names 21:9 / 32:9; new row "Aspect ratio" (GT_ASPECT:
+    Auto, 16:9, 16:10, 21:9 = 43:18, 32:9; restart); the window takes the chosen shape; README row. On frames
+    WITHOUT 3D the side areas of the wide target are cleared black at the flip (flip_impl, GT_WIDESIDES=0 = off).
+    Route A level load at 3376x1380, off against on (runs ws0 / ws1): the same picture, the parchment map screens
+    had black sides already. STILL THERE (out/mat/ws_close.png): (1) the weapon splash between hub and map covers
+    only the 4:3 middle, the hub shows left and right of it (that frame has 3D, so the new clear does not act);
+    (2) the level's first second (fly-in with a vignette) is shown in the 4:3 middle only. Idea for (1): an
+    opaque 2D picture that covers the whole 4:3 area after 3D blacks the sides (needs a draw log first: the splash
+    may be several quads). Aspect ratio row and 32:9 NOT seen on screen.
+  - GITHUB REPLIES POSTED (user asked): issue 9 (could not reproduce, likely an early frame generation build, next
+    release has a fallback, please attach out\\gauntlet.log + gauntlet-previous.log; ghosting noted) and issue 8
+    ("we are looking into it", Warlocks, timer looks right, not reproduced).
+  - ULTRA WIDE LEFTOVERS: (2) the "fly-in" is NOT 3D: frame log (GT_DRAWLOG=2300) shows 44 draws, a 4:3 still
+    picture in 2 x 2 tiles cross-faded over the map: stays 4:3 by nature, nothing to fix. (1) FIXED: draw_impl,
+    after comp_load: a blended 2D quad after a 3D scene (300+ draws) that touches the left or right edge of the
+    4:3 screen and is at least 0.9 wide and 0.6 high in clip units (the splash comes as tiles) is drawn again
+    over that side of the wide target: black with its alpha when textured, its own colour when not (fades and
+    flashes reach the sides too). GT_WIDESIDES=0 switches it and the flip clear off. Run ws2 (route A, shots every
+    10 frames from 1900): the sides fade to black with the splash, the Courtyard opens full width, 0 FATAL
+    (sheet 43_ultra_wide_splash_sides.png, sent). Backup before: out/gpu_d3d11_presides.c. NOT checked: 4:3 and
+    16:9 runs, damage flashes, Sumner scenes, Linux.
+  - NEXT: frame generation ghosting with many enemies (issue 9, Tower Armory = Castle level 4, white knights:
+    extra elbows / pike pieces beside them). First guess: mv_match pairs the draws of identical enemies wrongly.
+    Test with GT_FGTEST / GT_MVVIEW in that level.
+  - FRAME GENERATION GHOSTING (issue 9) REPRODUCED, NOT FIXED. Castle pads 100..105 load A1 A6 A2 A3 A4 A5; the HUD
+    names: A2 Dungeon, A6 Barracks, A3 ARMORY (white knights), A4 Treasury. Pads 102+ are locked from a fresh hub:
+    use make_route (1:4 -> out/input_rt_A1to3.txt ends in the Armory with 260 s of fighting, about 10 min to get
+    there; 1:5 -> out/input_rt_A1to4.txt ends in the Treasury). Runs at 1280x720 with GT_GOD=1 GT_FG=1 GT_FGTEST=N
+    (pictures land in out/fgtest/pNNNNN_{a_before,b_made,c_true,d_after}.bmp, project folder):
+    fga4 (Treasury): 2960 moving pairs, made 1.218% off the true frame (worst 4.34%), neighbours 3.15 / 3.09%.
+    fga3 (Armory): 2760 pairs, made 1.310% (worst 4.66%), neighbours 3.37 / 3.27%, 0 FATAL both.
+    Seen in the made frames (sheet 44_frame_generation_knights_before_made_true_after.png, sent): knights' legs and
+    arms doubled / smeared, a pike piece between two knights, and in the Treasury run the hero's whole staff thrust
+    missing from the made frame. NOTE the test holds back every second frame, so its step is twice the real one
+    (30 fps motion): worse than play, but the same kind of fault the reporter saw. mvec.c mv_match already tries the
+    strip after the last match first (equal enemies), limit 4 units from the camera-move position. NEXT: in the
+    Armory look at GT_MVVIEW=1..3 and GT_MVLOG=1 (share of strips with a partner on the knights; are fast limbs past
+    the 4-unit limit, or wrong partners?), and run the same test with GT_FG=2 (our own in-between frames) to compare.
+  - STILL OPEN from the list: character select figures (owner verdict on
+    out/hdreview/select_figures_sdxl_test.png).
+  - 3D PICKUPS DROPPED (2026-12-12, the user saw out/hdreview/2026-12-12/13_pickup_textures_now.png and
+    14_pickups_in_game_closeup.png: "they look amazing"): the game's pickups are 3D models already (chest, barrel), the
+    POWERUPS textures are surface textures and the HD pack sharpens them. Shot: out/input_pk.txt (route A cut after the
+    level start) + GT_TELEPORT=14.8,0.8,-42.5,6 next to the type 1 sub 15 items. The grey flat discs on the floor there
+    are not identified.
+- NEXT STEP: the user's eyes on Path traced (sheets 8-11, then in play). Open points for item 5: strength at 100 is
+  subtle outside the lava world (GT_RTGI, GT_RTGIEMIT 300, GT_RTGILAMPS 100 to tune); additive surfaces as light
+  senders (not done, see slice 3); Courtyard ray time near the budget in the big window; watts not measured.
+- User, 2026-12-12: "Docks (ice realm) looks over-exposed, ice and water too bright". FOUND + FIXED (uncommitted):
+  mean picture brightness on route I was 68-80 with effects off, 101 Enhanced, 123-133 Ray traced; with GT_FXLIGHT=0
+  back at 71-86, so the lights (not sun, bloom, reflections). The ice realm lays a shine over its ice as additive quads
+  of one texture (37 a frame, 33 over 8 units, in every direction, energy 70-220 each; a lantern has 4): fx_light_draw
+  took them as lamps (6 cyan lights of energy 260-1176, radius 40-58). New rule in fx_light_draw: a texture with 12 or
+  more additive shapes over 8 units in the last frame is a layer of the level, none of its draws is a lamp
+  (GT_FXFLATLIGHT=1 = old behaviour; GT_FXLOG prints "is no lamp"). Two rules tried first and dropped: flat horizontal
+  sheets (they are not horizontal), not facing the camera (some do). After: only the lanterns are lights, Enhanced
+  71-83, Ray traced 82-104, picture as the game's (sheet in scripts out/ice_t1.sh .. ice_t3.sh). The rule also fires
+  in the hub / Tower (textures with 174 and 14 big shapes): pictures old / new the same to the eye, means 45.8 / 44.8
+  at most. Routes A, B, D, F: 0 FATAL. Linux (wsl_rf.sh) after all of today's changes: 0 FATAL, shaders compile,
+  picture looked at. Backup before: out/gpu_d3d11_preice2.c. Waiting for the user's eyes on Docks; the other ice
+  levels and the bosses' big additive effects are not checked with the rule.
+- Backups: out/gpu_d3d11_prepbr.c, out/gpu_d3d11_presmooth.c, out/gpu_d3d11_prereflect.c; before the ray traced
+  reflections: out/gpu_d3d11_prert4.c, out/rt_vk_prert4.c, out/rt_light_prert4.comp, out/rt_light_spv_prert4.h,
+  out/gauntlet_prert4.exe.
+- Test routes: out/input_rt_A.txt (Tower, Courtyard), _B (Valley), _D (Swamp, water), _I (Docks, ice water), _F (Gates,
+  lava). Scripts: out/rf_t5.sh (levels), out/rf_t7.sh (combinations), out/rf_w.sh (identity + watts), G:\gt-old\wsl_rf.sh.
+- Debug still in the code: GT_VCOLVIEW, GT_PBRPICK (now logs address + frame, forces alpha 1), GT_PBRFLIP, GT_SMOOTHFLIP,
+  GT_REFLECTFLIP, GT_REFLECTRTFLIP, GT_REFLECTRT=2, GT_RTGISRC=2 / 3, GT_FXVIEW 8..19.
+- Waiting for the user's eyes: reflections strength (Swamp, Docks; GT_REFLECTAMT, GT_REFLECTRIPPLE), how dark the water gets
+  under things the picture does not show (Gates, Swamp; GT_REFLECTDARK), smooth characters,
+  Materials Off vs On on the Tower floor, Courtyard wall blotchiness, should Ultra turn Materials on, Recomp frame
+  generation at 240 Hz, HDR on the main screen.
+- Seen once, not chased: the test window came up 2560x1357 and 2293x960 instead of 3376x1380 in two runs.

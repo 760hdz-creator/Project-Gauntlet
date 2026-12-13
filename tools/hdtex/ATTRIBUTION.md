@@ -14,6 +14,10 @@ useless without your own copy of the game). They were enlarged with these models
 
 Fonts, name labels and masks (alpha-only textures) are enlarged without a model (tools/hdtex/upscale_alpha.py).
 
-The HD movies (movies.py) are derived from the game's own movies in the same way and stay with the player who made them.
+The HD movies (movies.py) are derived from the game's own movies in the same way. They are shared as a free community
+pack and need your own copy of the game.
 
-Tools: tools/hdtex/extract.py, upscale.py, upscale_alpha.py, redraw.py, dedither.py, movies.py in the Project Gauntlet repository.
+The table of metal and smooth textures in the game (materials.py) was sorted with CLIP ViT-B/32
+(openai/clip-vit-base-patch32, MIT licence). No model output of it is in the pack.
+
+Tools: tools/hdtex/extract.py, upscale.py, upscale_alpha.py, redraw.py, dedither.py, movies.py, materials.py in the Project Gauntlet repository.

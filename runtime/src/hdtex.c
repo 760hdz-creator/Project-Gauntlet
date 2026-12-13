@@ -435,6 +435,30 @@ int hdtex_find(const uint8_t *idx, int w, int h, const uint32_t *pal, uint32_t p
     return id;
 }
 
+void hdtex_keys(const uint8_t *idx, int w, int h, const uint32_t *pal, uint32_t pal_len, uint64_t out[4]) {
+    uint32_t gs[256] = {0};
+    for (uint32_t k = 0; k < pal_len && k < 256; k++) {
+        uint32_t c = pal[k], a = c >> 24;
+        gs[k] = (c >> 16 & 255) | (c & 0xFF00) | (c & 255) << 16 | (a == 255 ? 0x80u : (a + 1) / 2) << 24;
+    }
+    uint8_t mx = 0;
+    for (int i = 0, n = w * h; i < n; i++) if (idx[i] > mx) mx = idx[i];
+    uint32_t size_bits = (uint32_t)log2i(w) << 6 | (uint32_t)log2i(h) << 10;
+    uint64_t t8 = tex_hash(idx, w, h, 0), t4 = mx < 16 ? tex_hash(idx, w, h, 1) : 0,
+             c8 = XXH3_64bits(gs, (size_t)(pal_len < 256 ? pal_len : 256) * 4), c4 = XXH3_64bits(gs, 16 * 4);
+    struct { uint64_t t, c; uint32_t psm; } tries[4] = {{t8, c8, 0x13}, {t4, c4, 0x14}, {t4, c8, 0x14}, {t8, c4, 0x13}};
+    for (int k = 0; k < 4; k++) {
+        out[k] = 0;
+        if (tries[k].psm == 0x14 && mx >= 16) continue;
+        char key[48];
+        snprintf(key, sizeof key, "%llx-%llx-%08x", (unsigned long long)tries[k].t, (unsigned long long)tries[k].c,
+                 tries[k].psm | size_bits);
+        uint64_t h = 0xCBF29CE484222325ull;
+        for (const char *p = key; *p; p++) h = (h ^ (uint8_t)*p) * 0x100000001B3ull;
+        out[k] = h;
+    }
+}
+
 /* Default budget: half the adapter's dedicated VRAM, 512 MB .. 4 GB (GT_HDVRAM=<MB> overrides). */
 static void budget_init(ID3D11Device *dev) {
     IDXGIDevice *xd = NULL; IDXGIAdapter *ad = NULL;

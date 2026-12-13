@@ -61,6 +61,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Lighting](#lighting)
 - [Fog, motion blur and colour](#fog-motion-blur-and-colour)
 - [Frame generation](#frame-generation)
+- [HDR](#hdr)
 - [What works](#what-works)
 - [For developers](#for-developers)
 - [Credits](#credits)
@@ -75,16 +76,20 @@ Everything here is optional or can be switched off in the launcher.
 - **Smooth 60 fps.** The game speed stays the same.
 - **Up to 4 players** on one screen, with almost any controller.
 - **New lighting (optional).** Torches and spells light the rooms, with real ray-traced shadows on RTX-class cards. [More](#lighting)
+- **Materials (optional).** Stone floors get a wet sheen and metal catches the light of torches. [More](#materials)
+- **Water reflections (optional).** Water, ice water, slime and lava mirror what stands at their edge and glint under torches and crystals. [More](#water-reflections)
+- **Smooth characters (optional).** Heroes and monsters get round shading instead of flat faces. [More](#smooth-characters)
 - **Fog and light beams, motion blur, colour moods (optional).** Mist on the floor, glowing air around torches, and brightness, contrast and colour controls. [More](#fog-motion-blur-and-colour)
 - **FSR upscaling and quality presets.** AMD FSR 1 for slower cards, FSR 3 for the smoothest edges on Windows; Low to Ultra presets, or let the launcher pick one for your card.
-- **Frame generation (optional).** AMD FSR 3 makes 60 fps look like 120 on a fast monitor. [More](#frame-generation)
+- **Frame generation (optional).** Smoother motion on a fast monitor: AMD FSR 3 (60 looks like 120), or our own, which draws the game's 3D scene again for every refresh of your screen (144 a second on a 144 Hz monitor). [More](#frame-generation)
+- **HDR (optional).** On a screen with Windows HDR on, fire, magic and lights shine brighter than white. [More](#hdr)
 - **Item wheel.** Pick your items with the right stick. [More](#item-wheel)
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
 - **Gore (optional).** More blood, and it stays on the floor.
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
 - **HD texture packs.** Optional; see [HD textures](#hd-textures-optional).
 - **New HUD (coming).** A new bar in your character's colour. Not in a release yet. The middle box shows the level name and the runestones and shards your group has found, and a boss's health in boss fights.
-- **HD movies (coming).** All 37 movies, 4 times sharper. Not in a release yet.
+- **HD movies (coming).** 36 of the game's movies, 4 times sharper. Not in a release yet; they come with our HD pack, see [HD textures](#hd-textures-optional).
 - **Updates itself.** The launcher downloads new versions for you.
 
 ## Before and after
@@ -217,8 +222,15 @@ Nothing leaves your PC except the APK you copy to your own phone. Busy scenes ca
 
 The game looks fine without them. For HD textures, download the community *Gauntlet Dark Legacy HD 2.0* pack
 ([Google Drive](https://drive.google.com/file/d/1QN0gNCpc3p0pgFx2zmSlYOAePSD4DEMY/view?usp=drive_link)), unpack it,
-and pick its folder (for example `...\SLUS-20047\replacements`) in the setup or the launcher. Our own HD pack,
-with the HD movies, is coming.
+and pick its folder (for example `...\SLUS-20047\replacements`) in the setup or the launcher.
+
+Our own HD pack (21,959 textures, 2.7 GB, and 36 HD movies, 1.8 GB) is coming with the next release: **Recomp
+Settings > HD Textures > Download the HD pack** in the launcher fetches it from the project's
+[Google Drive folder](https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6), checks it and unpacks it into the `textures` and `movies` folders next to the game. A
+download that breaks off goes on when you press the button again. Google Drive limits how often a file can be
+downloaded in a day; when the button says so, get the two zips from the folder in a browser and unpack them into the
+game's folder. **Use the HD movies** on the same page (and **HD movies** in the game's Recomp Settings) turns the
+movies off and on.
 
 ## Controls
 
@@ -299,18 +311,26 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | 60 fps | On by default; untick for the original 30 fps |
 | Anti-aliasing (MSAA, FXAA) | Smoother edges |
 | FSR upscaling | FSR 1 draws fewer pixels for slower cards. FSR 3 (Windows) gives the smoothest edges, in place of MSAA. Elsewhere FSR 3 falls back to FSR 1 |
+| Aspect ratio | Auto follows your monitor, also 21:9 and 32:9 ultra wide. Pick 16:9, 16:10, 21:9 or 32:9 for a window of that shape, or to play 16:9 on an ultra wide monitor |
 | Camera zoom out | Shows more of the level around you, up to 150%, like a wider field of view. Only in levels |
+| Live camera | In a level, hold the left stick down (L3): the right stick moves the picture, LT zooms out, RT zooms in. L3 + R3 goes back. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home goes back |
 | Quality | Low, Medium, High or Ultra set the settings above, lighting and fog at once. In the launcher, **Auto-detect now** picks one for your graphics card |
 | Sharpen, CRT look | Picture filters |
-| Lighting | Original, Enhanced or Ray traced. See [Lighting](#lighting) |
+| Lighting | Original, Enhanced, Ray traced or Path traced. See [Lighting](#lighting) |
+| Materials | Shiny floors and metal under Enhanced or Ray traced lighting. See [Materials](#materials) |
+| Smooth characters | Round shading on heroes and monsters under Enhanced or Ray traced lighting. See [Smooth characters](#smooth-characters) |
+| Hero light | A cool light on the edges of heroes and monsters, so they stand out from dark floors: Off, Soft, Normal, Strong. Needs Smooth characters |
+| Water reflections | Water, ice water, slime and lava mirror their surroundings under Enhanced or Ray traced lighting. See [Water reflections](#water-reflections) |
 | Fog, motion blur, colour mood, brightness, contrast, colour strength | See [Fog, motion blur and colour](#fog-motion-blur-and-colour) |
-| Frame generation | Smoother motion on 120 Hz and faster monitors. See [Frame generation](#frame-generation) |
+| Frame generation | Smoother motion on monitors faster than 60 Hz: AMD FSR 3 or Recomp. See [Frame generation](#frame-generation) |
+| HDR, HDR paper white, HDR highlights | Brighter highlights on an HDR screen. See [HDR](#hdr) |
 | Hit flash | How bright characters flash when hit (Soft, Full, Off) |
 | Gore | More blood, stains on the floor |
 | Radar | A small radar in the middle of the HUD bar (off by default) |
 | HUD in your colour | Your HUD panel takes your hero's colour |
 | Classic inventory | The game's original inventory and shop |
-| HD textures | Pick a texture pack folder |
+| HD textures | Pick a texture pack folder, or download our HD pack |
+| HD movies | Use the HD movies of our pack, when they are in the `movies` folder |
 | Controls | Remap controller buttons (keyboard keys in the launcher). Every connected controller is found automatically |
 
 Camera zoom out. Left: Off. Right: 150%.
@@ -325,22 +345,72 @@ Camera zoom out. Left: Off. Right: 150%.
 
 ## Lighting
 
-Three looks, under **Recomp Settings > Effects > Lighting**. In game it changes at once.
+Four looks, under **Recomp Settings > Effects > Lighting**. In game it changes at once.
 
 | Choice | What you get |
 |---|---|
 | Original (default) | The Xbox lighting |
 | Enhanced | Torches, fire and spells light the rooms, with soft shading in corners and a glow on bright things |
 | Ray traced | The same, with real shadows from lights and from the sun |
+| Path traced | Ray traced, and the light bounces: lava lights the rock around it, a wall under a lamp lights what stands near it, a coloured floor tints the wall beside it |
 
 Left: Original. Right: Ray traced. (The HD textures in these pictures are not in a release yet.)
 
 ![Original lighting vs ray traced lighting in the Tower](docs/images/lighting_tower.jpg)
 
-- **Ray traced** needs Windows and a graphics card with ray tracing (NVIDIA RTX, AMD RX 6000 or newer). Other cards, Linux
-  and Android get Enhanced instead.
+- **Ray traced** and **Path traced** need Windows and a graphics card with ray tracing (NVIDIA RTX, AMD RX 6000 or
+  newer). Other cards, Linux and Android get Enhanced instead.
+- **Path traced** is new and a first version: rays of light visit two surfaces, lava is the only surface that shines by
+  itself so far, and the change is small in most rooms. On our RTX 4080 SUPER the rays took 2.4 to 3.6 ms a frame in the lava
+  world with and without it (one run differs from the next by more than it costs); we have not measured it in watts yet. On a slower card it drops to one surface first.
 - On a slower card it lowers its own quality to keep the game smooth.
 - Only tested on an RTX 4080 SUPER so far. Tell us how it runs on yours.
+
+### Materials
+
+**Recomp Settings > Effects > Materials** (off by default) works with Enhanced and Ray traced lighting. Every torch, fire
+and spell then also puts a highlight on the surfaces it lights, the way real light does on stone, wood and metal: polished
+floors get a wet sheen and smooth flat parts shine more than rough ones. Ice should be glossy and metal should reflect the
+light in its own colour, but we have not seen either in a picture yet. With ray traced lighting the highlights have shadows too. This is a first version; we have not looked at it on
+every level yet. Tell us where it looks wrong.
+
+- How rough a surface is comes from its texture. Whether it is metal cannot be told from the colours (gold trims here are
+  grey textures tinted by the level, as torch-lit stone is, and wood has the colour of gold), so metal comes from a list of
+  textures. So far only one is in it: the gold chain of the Courtyard gate.
+- Costs about 6 W more with Enhanced lighting and 9 W with Ray traced on our RTX 4080 SUPER. Tested with FSR 3 upscaling
+  and both kinds of frame generation (AMD FSR 3 and Recomp).
+- For modders: a file `pbr_materials.txt` next to the game adds textures, one a line: `<texture hash> <metal 0-1> <smoothness 0-1>`.
+  Start the game with `GT_PBRPICK=1` (and `GT_FXLIGHT=0 GT_FXAO=0 GT_FXBLOOM=0`) to draw each texture in a colour of its own,
+  take a picture with `GT_SHOT`, then `python tools/pbr_pick.py <log> <picture> x,y` tells the hash of the texture at a point.
+
+### Smooth characters
+
+**Recomp Settings > Effects > Smooth characters** (off by default) works with Enhanced and Ray traced lighting. The game's
+heroes and monsters are made of few, flat triangles and the game lights them evenly, so they look flat next to the lit rooms.
+With this on, each of them is shaded as a round shape: lighter toward a soft light from the upper left, darker on the side
+facing away, and torches and spells light them along their curves and catch their edges. Crystals, barrels and other things
+that move get the same. The models themselves stay as they are: outlines are still angular. This is a first version, seen
+on two levels only. Tell us where it looks wrong.
+
+- The game sends no surface directions, so we work them out every frame from the triangles it draws: corners that meet at one
+  place share a direction, unless the faces meet at a sharp angle.
+- Costs about 5 W more on our RTX 4080 SUPER. Tested with ray traced lighting, materials, FSR 3 upscaling and both kinds of
+  frame generation.
+
+### Water reflections
+
+**Recomp Settings > Effects > Water reflections** (off by default) works with Enhanced and Ray traced lighting. Water, the ice
+realm's sea, slime pools and lava get slow ripples, mirror the banks, posts, bridges and characters at their edge, and glint
+where a torch, a crystal or a spell is near. The camera looks down steeply, so a mirror image is only as long as the thing is
+tall: expect a rim of reflection along the shore, not a mirrored landscape. This is a first version, seen on three levels
+(Swamp, Docks, Gates). Tell us where a floor mirrors that should not.
+
+- The game does not say what is water. We take the big flat surfaces that are see-through, or that play a texture animation.
+- The mirror image comes from what is on screen (the reflected ray is followed through the picture's depth). What is off
+  screen, and fire and magic effects, are not mirrored yet. Ray traced reflections are the next step.
+- Costs about 2 W more on our RTX 4080 SUPER. Tested with ray traced lighting, fog, materials, smooth characters, FSR 3
+  upscaling and both kinds of frame generation, and on Linux.
+- For modders: a fourth number on a line of `pbr_materials.txt` sets how much that texture mirrors (0 = never, up to 1).
 
 ## Fog, motion blur and colour
 
@@ -364,12 +434,47 @@ Left: fog off. Right: fog Strong, with Ray traced lighting in both.
 
 ## Frame generation
 
-Puts one made-up frame between every two real ones (AMD FSR 3), so 60 fps looks like 120. Switch it on under
-**Recomp Settings > Graphics > Frame generation**. It is off by default.
+Puts extra frames between the game's own 60, so motion looks smoother on a fast monitor. Choose it under
+**Recomp Settings > Graphics > Frame generation**. It is off by default. There are two kinds:
 
-- Made for monitors of 120 Hz and up, on Windows. It is not limited to AMD cards, but only an RTX 4080 SUPER was tested so far.
+- **AMD FSR 3** guesses one frame in between from the two pictures and their motion, so 60 fps looks like 120.
+- **Recomp** draws the game's own 3D scene again for every refresh of your screen: on a 144 Hz monitor 2 or 3 frames
+  between two real ones (144 pictures a second), on 240 Hz 3. Characters, the camera and the level are put where they
+  are at that moment, between the two real frames. Edges and the HUD stay sharp; lighting, fog and the HUD come from the
+  newer frame, and sparks and smoke move with the camera only. In our test of the frame half way (every second frame
+  held back and compared with what was shown in its place) it was closer to the real frame than AMD's: 0.9% different
+  against 1.0 to 1.4%.
+
+What you should know:
+
+- For monitors faster than 60 Hz, on Windows. On a monitor of 72 Hz or less Recomp stays off. It is not limited to one
+  brand of graphics card, but only an RTX 4080 SUPER was tested so far.
 - The game itself still runs at 60 fps. Like all frame generation it adds a little delay to your buttons.
+- Recomp works with every lighting setting and fog. With motion blur or FSR 3 upscaling on, AMD's frame generation
+  takes its place. Menus and camera cuts show the real frame until the next one.
+- Recomp waits for each refresh of the screen the window is on and hands Windows one new picture for it. On our 144 Hz
+  test screen it did that for every refresh while playing (none skipped, none thrown away); loading screens are less
+  even. Only 144 Hz (and 72 Hz, simulated) was tried so far.
+- Cost on an RTX 4080 SUPER, 144 Hz, on our test route: about 40 W with Recomp (30 W without it). With Enhanced
+  lighting and fog: about 155 W.
 - If it can't start, the game simply runs without it.
+
+## HDR
+
+On a screen with Windows HDR turned on, the brightest colours of a level (fire, braziers, crystals, bright magic, torch-lit
+stone) go above white, toward what the screen can show. Everything else keeps about the brightness you know. Choose it under
+**Recomp Settings > Graphics > HDR**. It is off by default. Not yet looked at on a real HDR screen by us: tell us how it looks.
+
+- **HDR paper white** is how bright white is. Auto uses the SDR brightness you set in Windows for that screen. Dark parts can look a
+  little deeper than with HDR off, because the game's picture is read with a plain 2.2 curve.
+- **HDR highlights**: Medium goes half way from white to the screen's peak, Strong all the way, Off keeps everything at white.
+- Menus, movies and loading screens stay at paper white; only level frames get brighter highlights. The HUD is part of the picture, so
+  its brightest letters (your hero's name, the realm) get brighter too.
+- On a screen without Windows HDR it stays off by itself, also when you move the window there.
+- Windows only for now. While AMD FSR 3 frame generation shows the picture (chosen, or standing in for Recomp with motion blur or FSR 3
+  upscaling on), the picture stays normal. Recomp frame generation and FSR 3 upscaling work with HDR.
+- The game itself is drawn as before; HDR is one last step that turns the picture into a 16-bit one for the screen. On our test route
+  it cost 0 to 2 W more on an RTX 4080 SUPER.
 
 ## What works
 
@@ -412,6 +517,8 @@ Known issues:
   (`runtime/src/linux/`), DXVK Native (Direct3D 11 on Vulkan), vkd3d-shader and SDL3. `tools/gt_android.py` builds
   the APK on the player's PC.
 - `tools/hdtex/` holds the HD pack tools: texture extraction, AI upscaling, redraws, HD movies.
+  `materials.py` sorts the textures into materials with an image model (CLIP) and writes the table of metal and
+  smooth textures that the Materials effect uses (`runtime/src/pbr_builtin.h`).
 
 See [docs/design.md](docs/design.md) and [docs/installer.md](docs/installer.md) for the details.
 
@@ -460,6 +567,8 @@ of Microsoft.
 - **Android:** the APK is built on your own PC and holds your own game files. Please don't share it.
 - **HD texture packs**: the community pack is third-party work and not part of this project; the link above points
   to a community upload.
+- **Our HD pack** (textures and movies) is a free community pack, made by enlarging the game's own art with the tools
+  in `tools/hdtex/`. It holds no original game files and does nothing without your own copy of the game.
 - **Screenshots** in `docs/images/` were taken with this project running the author's own copy of the game. They're
   only here to show progress.
 - **Rights holders:** if you have a concern, please open an issue or contact the maintainer, and it will be handled

@@ -22,9 +22,10 @@
 typedef struct { uint64_t key; uint32_t v0, nv, i0, ni; float mean[3]; int next, used, zwrite; ID3D11ShaderResourceView *cut; } Rec;
 typedef struct { float h[4], p[3], uv[2]; } Vtx;           /* position (x * w, y * w, z, w) in guest pixels, last frame's (x * w, y * w, w) */
 typedef struct {
-    Rec *r; float (*q)[3]; float (*h)[4]; float (*uv)[2]; uint32_t *idx;
+    Rec *r; float (*q)[3]; float (*h)[4]; float (*uv)[2]; float (*pq)[4]; uint32_t *idx;
     uint32_t n, nv, ni, dropped; int *head;
     float R[9], eye[3], M[16], ox, oy; uint32_t best; int valid;
+    float A[9], b[3]; int hist;            /* mv_interp: this view -> the last frame's */
 } Frame;
 static Frame F[2]; static int cur, idle;
 static ID3D11VertexShader *vs; static ID3D11PixelShader *ps, *ps_cut; static ID3D11InputLayout *il;
@@ -35,23 +36,23 @@ static int failed;
 static int frame_init(Frame *f) {
     if (f->r) return 1;
     f->r = malloc(MAX_D * sizeof *f->r); f->q = malloc(MAX_V * sizeof *f->q); f->h = malloc(MAX_V * sizeof *f->h);
-    f->uv = malloc(MAX_V * sizeof *f->uv); f->idx = malloc(MAX_I * 4); f->head = malloc(HASH * sizeof *f->head);
-    if (!f->r || !f->q || !f->h || !f->uv || !f->idx || !f->head) { failed = 1; return 0; }
+    f->uv = malloc(MAX_V * sizeof *f->uv); f->idx = malloc(MAX_I * 4); f->head = malloc(HASH * sizeof *f->head); f->pq = malloc(MAX_V * sizeof *f->pq);
+    if (!f->r || !f->q || !f->h || !f->uv || !f->idx || !f->head || !f->pq) { failed = 1; return 0; }
     memset(f->head, 0xFF, HASH * sizeof *f->head);
     return 1;
 }
 static void frame_clear(Frame *f) {
     for (uint32_t i = 0; i < f->n; i++) if (f->r[i].cut) ID3D11ShaderResourceView_Release(f->r[i].cut);
     if (f->head && f->n) memset(f->head, 0xFF, HASH * sizeof *f->head);
-    f->n = f->nv = f->ni = f->dropped = f->best = 0; f->valid = 0;
+    f->n = f->nv = f->ni = f->dropped = f->best = 0; f->valid = 0; f->hist = 0;
 }
 
 static uint64_t mix(uint64_t h, uint32_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; return h ^ (h >> 29); }
 
-void mv_add(const MvDraw *d) {
+int mv_add(const MvDraw *d) {
     Frame *f = &F[cur];
-    if (failed || !frame_init(f)) return;
-    if (f->n == MAX_D || f->nv + d->nv > MAX_V || f->ni + d->ni > MAX_I || !d->nv) { f->dropped++; return; }
+    if (failed || !frame_init(f)) return -1;
+    if (f->n == MAX_D || f->nv + d->nv > MAX_V || f->ni + d->ni > MAX_I || !d->nv) { f->dropped++; return -1; }
     Rec *r = &f->r[f->n];
     const float *M = d->M;
     const float x0 = M[0] + d->ox * M[12], x1 = M[1] + d->ox * M[13], x2 = M[2] + d->ox * M[14], x3 = M[3] + d->ox * M[15];
@@ -80,6 +81,7 @@ void mv_add(const MvDraw *d) {
     r->next = f->head[b]; f->head[b] = (int)f->n;
     if (d->zwrite && d->nv > f->best) { f->best = d->nv; memcpy(f->M, M, sizeof f->M); f->ox = d->ox; f->oy = d->oy; }
     f->n++; f->nv += d->nv; f->ni += d->ni;
+    return (int)r->v0;
 }
 
 static const char *vs_src =
@@ -161,6 +163,8 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
         st->cam_move = sqrtf(mv2); st->cam_turn = acosf(c > 1 ? 1 : c < -1 ? -1 : c) * 57.29578f;
         if (!(st->cam_move < 12) || !(st->cam_turn < 15)) hist = 0;       /* a cut */
     }
+    f->hist = hist;
+    if (hist) { memcpy(f->A, A, sizeof A); memcpy(f->b, b, sizeof b); }
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
     Vtx *out = m.pData;
@@ -187,12 +191,34 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
                 float dx = q->mean[0] - e[0], dy = q->mean[1] - e[1], dz = q->mean[2] - e[2], d = dx * dx + dy * dy + dz * dz;
                 if (q->key == r->key && !q->used && q->nv == r->nv && d < 16) { best = q; bd = d; st->reorder++; }
             }
+            {   /* A far partner is trusted only when it is the next strip in draw order. Measured in a crowd of equal enemies (the
+                 * Armory's knights, GT_MVHIST=1): real moves fall off steadily up to about 1.5 units a frame, then a second group
+                 * sits at 3 to 4 units, the same part of the NEIGHBOUR enemy. Those gave single limbs and pike pieces a wild
+                 * motion vector, and frame generation drew them beside the body (GitHub issue 9). GT_MVFAR = the distance in
+                 * units (default 1, 0 = no check). */
+                static float far2 = -1;
+                if (far2 < 0) { const char *e = getenv("GT_MVFAR"); float d = e ? (float)atof(e) : 1.0f; far2 = d > 0 ? d * d : 1e9f; }
+                if (best && bd > far2 && !(follow < o->n && best == &o->r[follow])) best = NULL;
+            }
             follow = best ? (uint32_t)(best - o->r) + 1 : follow + 1;
             if (best) { best->used = 1; st->matched++; if (bd < 1e-4f) st->agree++; }
+            {   /* GT_MVHIST=1: how far the partners of moving strips are from where the camera move puts them (world units), every 600 frames */
+                static int on = -1; static uint32_t hb[9], calls; static const float lim[8] = {0.05f, 0.1f, 0.25f, 0.5f, 1, 1.5f, 2, 3};
+                if (on < 0) { const char *e = getenv("GT_MVHIST"); on = e && *e == '1'; }
+                if (on && best && bd >= 1e-4f) { float d = sqrtf(bd); int k = 0; while (k < 8 && d > lim[k]) k++; hb[k]++; }
+                if (on && i == f->n - 1 && ++calls % 600 == 0) {
+                    fprintf(stderr, "[mvhist] moving partners by distance: <0.05 %u, <0.1 %u, <0.25 %u, <0.5 %u, <1 %u, <1.5 %u, <2 %u, <3 %u, <4 %u\n", hb[0], hb[1], hb[2], hb[3], hb[4], hb[5], hb[6], hb[7], hb[8]);
+                    memset(hb, 0, sizeof hb);
+                }
+            }
         }
         for (uint32_t k = r->v0; k < r->v0 + r->nv; k++) {
             Vtx t;
             memcpy(t.h, f->h[k], 16); memcpy(t.uv, f->uv[k], 8);
+            float *pq = f->pq[k];                 /* where it was, in the last frame's view: its partner, or the camera move */
+            pq[3] = 0;
+            if (best) { memcpy(pq, o->q[best->v0 + k - r->v0], 12); pq[3] = 1; }
+            else if (hist) { const float *q = f->q[k]; for (int c = 0; c < 3; c++) pq[c] = A[c * 3] * q[0] + A[c * 3 + 1] * q[1] + A[c * 3 + 2] * q[2] + b[c]; pq[3] = 2; }
             if (best) { const float *h = o->h[best->v0 + k - r->v0]; t.p[0] = h[0]; t.p[1] = h[1]; t.p[2] = h[3]; }
             else if (hist) {
                 const float *q = f->q[k]; float e[3];
@@ -288,6 +314,14 @@ int mv_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D11
     float za = -M[10] * v->zs, zb = -M[11] * v->zs, s = -M[14];
     st->znear = za != 0 ? zb / za : 0; st->zfar = za != s ? zb / (za - s) : 0;
     st->fov = M[5] != 0 ? 2 * atanf(fabsf(240 * s / M[5]) * v->H / v->h) : 1;
+    return 1;
+}
+
+int mv_interp(float A[9], float b[3], const float (**pq)[4]) {
+    const Frame *f = &F[cur];
+    if (failed || !f->valid || !f->hist) return 0;
+    memcpy(A, f->A, sizeof f->A); memcpy(b, f->b, sizeof f->b);
+    *pq = (const float (*)[4])f->pq;
     return 1;
 }
 

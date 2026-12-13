@@ -45,9 +45,9 @@ static const wchar_t kUninstKey[] = L"Software\\Microsoft\\Windows\\CurrentVersi
 static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
-       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
+       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS,
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_COUNT };
@@ -57,6 +57,7 @@ enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAME
 #define WM_APP_UPDATE (WM_APP + 4)   // launcher: update check finished (wp 1 = newer version in g_upd)
 #define WM_APP_UPDATING (WM_APP + 5) // launcher: wp 1 = new setup started (close), 0 = download failed
 #define WM_APP_ANDROID (WM_APP + 6)  // launcher: Android APK build finished (wp 1 = ok; g_error / g_apk)
+#define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download finished (wp 1 = ok; g_error; lp 1 = the textures came)
 
 static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse;
 static bool g_updAvail, g_updBusy;   // launcher: a newer version exists / it is downloading (the UPDATE menu item)
@@ -536,6 +537,24 @@ static void BuildAndroid() {
     PostMessageW(g_wnd, WM_APP_ANDROID, ok, 0);
 }
 
+// ---- HD pack: tools\gt_hdget.py downloads the textures (and the movies) into <install>\textures and \movies ----
+static HWND g_hdGetBtn;
+static void GetHdPack(bool movies) {
+    g_error.clear();
+    std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_hdget.py\" --root \"" +
+                       g_instDir + L"\" --textures" + (movies ? L" --movies" : L"");
+    std::wstring err;
+    bool tex = false;
+    int code = RunLines(cmd, g_instDir, [&](const std::string& l) {
+        if (!l.compare(0, 3, "## ")) PostStatus(L"HD pack: " + Widen(l.substr(3)) + L"...");
+        else if (!l.compare(0, 7, "ERROR: ")) err = Widen(l.substr(7));
+        else if (!l.compare(0, 14, "DONE: textures")) tex = true;
+    });
+    bool ok = code == 0 && tex;
+    if (!ok) g_error = err.empty() ? L"The HD pack download failed." : err;
+    PostMessageW(g_wnd, WM_APP_HDGET, ok, tex);
+}
+
 // ---- launcher settings (settings.ini [settings], GT_* names the game reads) ----
 struct Choice { const wchar_t* label; const wchar_t* value; };   // value nullptr: the game's default (key removed)
 static const Choice kScale[] = {{L"Auto (fits your screen)", nullptr}, {L"2x  (960 lines)", L"2"}, {L"3x  (1440 lines)", L"3"},
@@ -544,11 +563,16 @@ static const Choice kMsaa[] = {{L"Off", L"1"}, {L"2x MSAA", L"2"}, {L"4x MSAA (d
 static const Choice kAniso[] = {{L"Trilinear", L"1"}, {L"2x anisotropic", L"2"}, {L"4x anisotropic", L"4"},
                                 {L"8x anisotropic", L"8"}, {L"16x anisotropic (default)", nullptr}};
 static const Choice kPads[] = {{L"1 (default)", nullptr}, {L"2", L"2"}, {L"3", L"3"}, {L"4", L"4"}};
-static const Choice kLighting[] = {{L"Original (default)", nullptr}, {L"Enhanced", L"1"}, {L"Ray traced (RTX, RX 6000+)", L"2"}};
-static const Choice kFrameGen[] = {{L"Off (default)", nullptr}, {L"On (AMD FSR 3, for 120 Hz)", L"1"}};
+static const Choice kLighting[] = {{L"Original (default)", nullptr}, {L"Enhanced", L"1"}, {L"Ray traced (RTX, RX 6000+)", L"2"}, {L"Path traced (RTX, RX 6000+)", L"3"}};
+static const Choice kFrameGen[] = {{L"Off (default)", nullptr}, {L"AMD FSR 3 (120 Hz screens)", L"1"}, {L"Recomp (any fast screen)", L"3"}};
+static const Choice kHdr[] = {{L"Off (default)", nullptr}, {L"On (Windows HDR screens)", L"1"}};
+static const Choice kHdrWhite[] = {{L"Auto, as Windows (default)", nullptr}, {L"100 nits", L"100"}, {L"150 nits", L"150"}, {L"200 nits", L"200"},
+                                   {L"250 nits", L"250"}, {L"300 nits", L"300"}};
+static const Choice kHdrHl[] = {{L"Off", L"0"}, {L"Medium (default)", nullptr}, {L"Strong", L"2"}};
 // FSR 1 is for slow cards; FSR 3 (Vulkan) gives the smoothest picture and replaces MSAA
 static const Choice kFsr[] = {{L"Off (default)", nullptr}, {L"FSR 1 Quality", L"1"}, {L"FSR 1 Balanced", L"2"}, {L"FSR 1 Performance (fastest)", L"3"},
                               {L"FSR 3 Native (smoothest)", L"4"}, {L"FSR 3 Quality", L"5"}, {L"FSR 3 Balanced", L"6"}, {L"FSR 3 Performance", L"7"}};
+static const Choice kPbr[] = {{L"Off (default)", nullptr}, {L"On", L"1"}};
 static const Choice kFog[] = {{L"Off (default)", nullptr}, {L"Light", L"1"}, {L"Strong", L"2"}};
 static const Choice kMood[] = {{L"Original (default)", nullptr}, {L"Warm", L"1"}, {L"Cold", L"2"}, {L"Gothic", L"3"}, {L"Vivid", L"4"}};
 static const Choice kPercent[] = {{L"-30%", L"-30"}, {L"-20%", L"-20"}, {L"-10%", L"-10"}, {L"0 (default)", nullptr}, {L"+10%", L"10"}, {L"+20%", L"20"}, {L"+30%", L"30"}};
@@ -581,8 +605,9 @@ static ComboSetting kCombos[] = {{ID_SCALE, L"GT_SCALE", kScale, 6}, {ID_MSAA, L
                                        {ID_ANISO, L"GT_ANISO", kAniso, 5},
                                        {ID_SHARPEN, L"GT_SHARPEN", kSharpen, 4},
                                        {ID_HITFLASH, L"GT_HITFLASH", kHitFlash, 3},
-                                       {ID_LIGHTING, L"GT_FX", kLighting, 3},
-                                       {ID_FRAMEGEN, L"GT_FG", kFrameGen, 2},
+                                       {ID_LIGHTING, L"GT_FX", kLighting, 4},
+                                       {ID_FRAMEGEN, L"GT_FG", kFrameGen, 3},
+                                       {ID_HDR, L"GT_HDR", kHdr, 2}, {ID_HDRWHITE, L"GT_HDRWHITE", kHdrWhite, 6}, {ID_HDRHL, L"GT_HDRHL", kHdrHl, 3}, {ID_PBR, L"GT_PBR", kPbr, 2}, {ID_SMOOTH, L"GT_SMOOTH", kPbr, 2}, {ID_REFLECT, L"GT_REFLECT", kPbr, 2},
                                        {ID_FSR, L"GT_FSR", kFsr, 8}, {ID_ZOOM, L"GT_ZOOM", kZoom, 6},
                                        {ID_FOG, L"GT_FOG", kFog, 3}, {ID_BLUR, L"GT_BLUR", kFog, 3}, {ID_MOOD, L"GT_MOOD", kMood, 5},
                                        {ID_BRIGHT, L"GT_BRIGHT", kPercent, 7}, {ID_CONTRAST, L"GT_CONTRAST", kPercent, 7}, {ID_COLOR, L"GT_COLOR", kPercent, 7},
@@ -687,6 +712,7 @@ static void LoadSettings() {
     std::wstring tex = IniGet(g_instDir, L"settings", L"GT_HDTEX"), folder = IniGet(g_instDir, L"launcher", L"HdFolder");
     if (folder.empty() && tex != L"0") folder = tex;
     SetOn(ID_HD_USE, tex != L"0");
+    SetOn(ID_HD_MOVIES, IniGet(g_instDir, L"settings", L"GT_HDMOVIES") != L"0");   // on by default: used when <install>\movies holds them
     SetWindowTextW(g_hd, folder.c_str());
     UpdateHdStatus();
 }
@@ -713,6 +739,7 @@ static void SaveSettings() {
     std::wstring folder = GetText(g_hd);
     IniSet(g_instDir, L"launcher", L"HdFolder", folder);
     IniSet(g_instDir, L"settings", L"GT_HDTEX", !IsOn(ID_HD_USE) ? L"0" : folder);
+    IniSet(g_instDir, L"settings", L"GT_HDMOVIES", IsOn(ID_HD_MOVIES) ? L"" : L"0");
 }
 // Starts the game in dir and waits for it, also when it starts itself again (a first start does, as the Xbox reboots).
 static int RunGame(const std::wstring& dir) {
@@ -1053,14 +1080,15 @@ static void BuildArt(int w, int h) {
     if (g_launcher && g_page == PG_GRAPHICS) {
         text(x, t + 24, g_titleFont, kAccent, L"Graphics");
         text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
-        rows({{305, L"Sharpening"}, {355, L"Hit flash"}, {405, L"Frame generation"}});
+        rows({{305, L"Sharpening"}, {355, L"Hit flash"}, {405, L"Frame generation"}, {455, L"HDR"}, {505, L"HDR paper white"},
+              {555, L"HDR highlights"}});
         return;
     }
     if (g_launcher && g_page == PG_EFFECTS) {
         text(x, t + 24, g_titleFont, kAccent, L"Effects");
         text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
         rows({{150, L"Lighting"}, {200, L"Fog and light beams"}, {250, L"Motion blur"}, {300, L"Colour mood"}, {350, L"Brightness"},
-              {400, L"Contrast"}, {450, L"Colour strength"}});
+              {400, L"Contrast"}, {450, L"Colour strength"}, {500, L"Materials"}, {550, L"Smooth characters"}, {600, L"Water reflections"}});
         return;
     }
     if (g_launcher && g_page == PG_GAMEPLAY) {
@@ -1070,7 +1098,7 @@ static void BuildArt(int w, int h) {
         return;
     }
     if (g_launcher && g_page == PG_HD) {
-        text(x, t + 24, g_titleFont, kAccent, L"HD Textures");
+        text(x, t + 24, g_titleFont, kAccent, L"HD Textures and Movies");
         text(x, t + 84, g_smallFont, kDim, L"A PCSX2-format pack: pick the folder with its PNG replacements.");
         return;
     }
@@ -1313,16 +1341,30 @@ static bool LauncherCommand(HWND h, int id, int code) {
         SetWindowTextW(g_status, L"Android: starting...");
         g_worker = std::thread(BuildAndroid);
         return true;
+    case ID_HD_GET: {
+        if (g_worker.joinable()) return true;
+        int r = MessageBoxW(h, L"Download the HD pack for Project Gauntlet?\n\n"
+                               L"Yes: HD textures and HD movies (4.5 GB to download, 4.5 GB on the disk).\n"
+                               L"No: HD textures only (2.7 GB).\n\n"
+                               L"They come from the project's Google Drive folder and go into the textures and movies "
+                               L"folders next to the game. A download that breaks off goes on when you press the button again.",
+                            kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (r != IDYES && r != IDNO) return true;
+        EnableWindow(g_hdGetBtn, FALSE);
+        SetWindowTextW(g_status, L"HD pack: starting...");
+        g_worker = std::thread(GetHdPack, r == IDYES);
+        return true;
+    }
     case ID_HD_BROWSE: BrowseHd(); return true;
     case ID_HD_EDIT:
         if (code == EN_KILLFOCUS) { UpdateHdStatus(); SaveSettings(); }
         return true;
-    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE: case ID_RADAR: case ID_HUDTINT: case ID_LETTERBOX:
+    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_HD_MOVIES: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE: case ID_RADAR: case ID_HUDTINT: case ID_LETTERBOX:
     case ID_CH0: case ID_CH0 + 1: case ID_CH0 + 2: case ID_CH0 + 3: case ID_CH0 + 4:
         if (code == BN_CLICKED) SaveSettings();
         return true;
     case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HITFLASH: case ID_LIGHTING: case ID_FRAMEGEN: case ID_FSR: case ID_MONITOR: case ID_DRAWDIST:
-    case ID_ZOOM: case ID_FOG: case ID_BLUR: case ID_MOOD: case ID_BRIGHT: case ID_CONTRAST: case ID_COLOR:
+    case ID_ZOOM: case ID_FOG: case ID_BLUR: case ID_MOOD: case ID_BRIGHT: case ID_CONTRAST: case ID_COLOR: case ID_HDR: case ID_HDRWHITE: case ID_HDRHL: case ID_PBR: case ID_SMOOTH: case ID_REFLECT:
         if (code == CBN_SELCHANGE) { ShowQuality(); SaveSettings(); }
         return true;
     case ID_QUALITY:
@@ -1490,6 +1532,21 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                                         : L"Could not check for updates (offline?).");
         }
         return 0;
+    case WM_APP_HDGET:
+        if (g_worker.joinable()) g_worker.join();
+        EnableWindow(g_hdGetBtn, TRUE);
+        if (wp) {
+            SetWindowTextW(g_hd, (g_instDir + L"\\textures").c_str());      // the pack that came is the one in use
+            SetOn(ID_HD_USE, true);
+            SetOn(ID_HD_MOVIES, true);
+            SaveSettings();
+            UpdateHdStatus();
+            SetWindowTextW(g_status, L"HD pack ready.");
+        } else {
+            SetWindowTextW(g_status, L"The HD pack download failed.");
+            MessageBoxW(h, g_error.c_str(), kAppName, MB_OK | MB_ICONERROR);
+        }
+        return 0;
     case WM_APP_ANDROID:
         if (g_worker.joinable()) g_worker.join();
         EnableWindow(g_androidBtn, TRUE);
@@ -1595,16 +1652,22 @@ static void CreateLauncherControls() {
     MakeCheck(L"HUD in your colour", ID_HUDTINT, x, t + 230, 320);
     MakeCombo(ID_SHARPEN, kSharpen, 4, cx, t + 300, cw);
     MakeCombo(ID_HITFLASH, kHitFlash, 3, cx, t + 350, cw);
-    MakeCombo(ID_FRAMEGEN, kFrameGen, 2, cx, t + 400, cw);
+    MakeCombo(ID_FRAMEGEN, kFrameGen, 3, cx, t + 400, cw);
+    MakeCombo(ID_HDR, kHdr, 2, cx, t + 450, cw);
+    MakeCombo(ID_HDRWHITE, kHdrWhite, 6, cx, t + 500, cw);
+    MakeCombo(ID_HDRHL, kHdrHl, 3, cx, t + 550, cw);
     back(PG_GRAPHICS);
     // Effects
-    MakeCombo(ID_LIGHTING, kLighting, 3, cx, t + 145, cw);
+    MakeCombo(ID_LIGHTING, kLighting, 4, cx, t + 145, cw);
     MakeCombo(ID_FOG, kFog, 3, cx, t + 195, cw);
     MakeCombo(ID_BLUR, kFog, 3, cx, t + 245, cw);
     MakeCombo(ID_MOOD, kMood, 5, cx, t + 295, cw);
     MakeCombo(ID_BRIGHT, kPercent, 7, cx, t + 345, cw);
     MakeCombo(ID_CONTRAST, kPercent, 7, cx, t + 395, cw);
     MakeCombo(ID_COLOR, kPercent, 7, cx, t + 445, cw);
+    MakeCombo(ID_PBR, kPbr, 2, cx, t + 495, cw);
+    MakeCombo(ID_SMOOTH, kPbr, 2, cx, t + 545, cw);
+    MakeCombo(ID_REFLECT, kPbr, 2, cx, t + 595, cw);
     back(PG_EFFECTS);
     // Gameplay
     MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel
@@ -1614,6 +1677,8 @@ static void CreateLauncherControls() {
     g_hd = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HD_EDIT, x, t + 182, fw - 140, 36);
     Make(L"BUTTON", L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_BROWSE, x + fw - 130, t + 178, 130, 44, g_smallFont);
     g_hdStatus = Make(L"STATIC", L"", SS_LEFT, ID_HD_STATUS, x, t + 232, fw, 36, g_smallFont);
+    MakeCheck(L"Use the HD movies (the movies folder next to the game)", ID_HD_MOVIES, x, t + 290, fw);
+    g_hdGetBtn = Make(L"BUTTON", L"Download the HD pack...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 350, 320, 52, g_smallFont);
     back(PG_HD);
     // Tools
     Make(L"BUTTON", L"Open the logs", BS_PUSHBUTTON | WS_TABSTOP, ID_LOGS, x, t + 150, 320, 52, g_smallFont);

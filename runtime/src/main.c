@@ -272,6 +272,7 @@ uint32_t gt_frame_need(void) {
 /* Culling (lift.py SOURCE_PATCHES on 94A80): g_cull_x widens the game's 4:3 side planes to the widescreen view
  * (set by gpu_d3d11.c), g_cull_far scales its far distance (GT_DRAWDIST = percent, 100..400). */
 float g_cull_x = 1.0f, g_cull_far = 1.0f;
+float g_cam_live[3] = {1.0f, 0.0f, 0.0f};   /* live camera (hle.c fill_state): zoom factor on top of GT_ZOOM, picture shift x and y in half screens */
 float g_cull_zoom = 1.0f;   /* 1 / camera zoom (GT_ZOOM, set each frame by gpu_d3d11.c): wider side, top and bottom planes, longer far distance */
 
 /* The in-game "Quit Game?" confirmation: exit the program (the original returns to the title screen, GT_QUIT=title). */

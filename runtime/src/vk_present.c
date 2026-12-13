@@ -30,7 +30,8 @@ static struct {
     Shared bb; UINT w, h;
     uint32_t frame; int check, stale;
     uint32_t checked, bad;
-    int fg; Shared fgt[3]; VkpScene scene;       /* frame generation: hud-less picture, motion vectors, depth */
+    int fg; Shared fgt[4]; VkpScene scene;       /* frame generation: hud-less picture, motion vectors, depth; [3] our own in-between frame (GT_INTERP) */
+    int ip, ip_ready;                            /* GT_INTERP=1: the in-between frames are ours (gpu_d3d11.c ip_*), ip_ready: one is waiting in fgt[3] */
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR caps; PFN_vkGetPhysicalDeviceSurfaceFormatsKHR formats;
     PFN_vkGetPhysicalDeviceSurfacePresentModesKHR modes; PFN_vkGetPhysicalDeviceSurfaceSupportKHR support;
     PFN_vkDestroySurfaceKHR destroy_surface; PFN_vkCreateWin32SurfaceKHR create_surface;
@@ -126,7 +127,7 @@ static int bb_make(UINT w, UINT h) {
     if (!all_done()) return 0;
     vkd_shared_free(&P.bb);
     P.w = w; P.h = h;
-    for (int i = 0; i < 3; i++) vkd_shared_free(&P.fgt[i]);
+    for (int i = 0; i < 4; i++) vkd_shared_free(&P.fgt[i]);
     memset(&P.scene, 0, sizeof P.scene);
     if (P.fg) {
         static const DXGI_FORMAT df[3] = { DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32_FLOAT };
@@ -134,6 +135,8 @@ static int bb_make(UINT w, UINT h) {
         for (int i = 0; i < 3; i++)
             if (!vkd_shared_make(&P.fgt[i], (int)w, (int)h, df[i], D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, vf[i],
                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
+        if (P.ip && !vkd_shared_make(&P.fgt[3], (int)w, (int)h, df[0], D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, vf[0],
+                                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return 0;
     }
     return vkd_shared_make(&P.bb, (int)w, (int)h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                            VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -165,7 +168,10 @@ static int open_impl(ID3D11Device *dev, ID3D11DeviceContext *ctx, HWND wnd, UINT
         VK(pCreateSemaphore(g_vkd.vk, &sc, NULL, &P.s[i].acquired));
     }
     const char *e = getenv("GT_FG");
-    P.fg = e && *e == '1' && fg_available();
+    P.fg = e && (*e == '1' || *e == '2') && fg_available();
+    P.ip = P.fg && *e == '2';    /* GT_FG=2: our own in-between frames (gpu_d3d11.c ip_on_flip), shown by the frame generation swap chain */
+    e = getenv("GT_INTERP");     /* the same, for tests */
+    if (e && *e == '1' && fg_available()) P.fg = P.ip = 1;
     return bb_make(w, h) && chain_make();
 }
 
@@ -193,7 +199,7 @@ void vkp_close(void) {
         }
         if (P.pool) pDestroyCommandPool(g_vkd.vk, P.pool, NULL);
         vkd_shared_free(&P.bb);
-        for (int i = 0; i < 3; i++) vkd_shared_free(&P.fgt[i]);
+        for (int i = 0; i < 4; i++) vkd_shared_free(&P.fgt[i]);
         if (P.surf) P.destroy_surface(g_vkd.inst, P.surf, NULL);
     }
     memset(&P, 0, sizeof P);
@@ -213,6 +219,8 @@ int vkp_fg_targets(ID3D11Texture2D *t[3]) {
 }
 void vkp_fg_scene(const VkpScene *s) { P.scene = *s; }
 int vkp_fg_mid(void) { return P.open && P.fg && fg_test_mid(); }
+ID3D11Texture2D *vkp_ip_target(void) { return P.open && P.ip ? P.fgt[3].tex : NULL; }
+void vkp_ip_ready(void) { P.ip_ready = 1; }
 
 static VkImageMemoryBarrier barrier(VkImage img, VkAccessFlags sa, VkAccessFlags da, VkImageLayout from, VkImageLayout to, uint32_t sq, uint32_t dq) {
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, sa, da, from, to, sq, dq, img, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
@@ -268,6 +276,8 @@ int vkp_present(void) {
     if (!P.open) return 0;
     VkpScene scene = P.scene;
     P.scene.ok = 0;
+    int ip_ready = P.ip_ready;                   /* for this frame only, shown or not */
+    P.ip_ready = 0;
     P.frame++;
     PSlot *s = &P.s[P.cur];
     if (!slot_wait(s)) return 0;
@@ -314,14 +324,14 @@ int vkp_present(void) {
         last = src; la = 0;
     }
     if (P.fg) {
-        VkImageMemoryBarrier t[3];
-        for (int i = 0; i < 3; i++) t[i] = barrier(P.fgt[i].img, 0, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, gen, gen, ex, g_vkd.qf);
-        pCmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 3, t);
+        VkImageMemoryBarrier t[4]; int nt = P.ip ? 4 : 3;
+        for (int i = 0; i < nt; i++) t[i] = barrier(P.fgt[i].img, 0, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, gen, gen, ex, g_vkd.qf);
+        pCmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, (uint32_t)nt, t);
         if (P.w != P.ext.width || P.h != P.ext.height) scene.ok = 0;       /* the window is being resized */
         else fg_test_copy(s->cb, P.bb.img, gen, 0);
-        if (!fg_frame(s->cb, &P.fgt[0], &P.fgt[1], &P.fgt[2], &scene)) return 0;
-        for (int i = 0; i < 3; i++) t[i] = barrier(P.fgt[i].img, 0, 0, gen, gen, g_vkd.qf, ex);
-        pCmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 3, t);
+        if (!fg_frame(s->cb, &P.fgt[0], &P.fgt[1], &P.fgt[2], P.ip && ip_ready ? &P.fgt[3] : NULL, &scene)) return 0;
+        for (int i = 0; i < nt; i++) t[i] = barrier(P.fgt[i].img, 0, 0, gen, gen, g_vkd.qf, ex);
+        pCmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, (uint32_t)nt, t);
     }
     b[0] = barrier(P.bb.img, 0, 0, gen, gen, g_vkd.qf, ex);
     /* AMD's swap chain hands out plain images and wants them readable by shaders */

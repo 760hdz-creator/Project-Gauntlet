@@ -1,0 +1,161 @@
+"""Download the HD texture pack and the HD movies into an installed game (what the launcher's "Download the HD pack"
+button runs).
+
+usage: python -I tools/gt_hdget.py --root <install dir> [--textures] [--movies]
+  --textures -> <root>/textures (the folder the game's HD texture loader reads by default)
+  --movies   -> <root>/movies   (the folder the game's HD movie loader reads by default)
+Each part is one zip in a shared Google Drive folder (FOLDER). A broken download goes on where it stopped. The zip is
+checked against its size and SHA-256 below before a file of it is unpacked, and only .png / .gtm files of its own
+folder (and the attribution text) are taken out of it. The zip is deleted afterwards.
+Progress lines start with "## ", a failure with "ERROR: ", success ends with "DONE: <part> <files>" per part (the
+launcher shows them). A new pack upload needs its id, size and SHA-256 here.
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+FOLDER = "https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6"
+PARTS = {
+    "textures": ("1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S", "ProjectGauntlet-HD-Textures.zip", 2666182369,
+                 "de914d37f80f323169af8ffc488d085affdac194709c72205dfc70d7860b7922", ".png"),
+    "movies": ("1e6ukBTBzfJ_wTZJhGUMHcaGHAJVuqvyD", "ProjectGauntlet-HD-Movies.zip", 1781689780,
+               "e9de7d719a65eb98638c0b54888f992d2addde7597bbd169c124accc6d4a7185", ".gtm"),
+}
+URL = "https://drive.usercontent.google.com/download?id=%s&export=download&confirm=t"
+BY_HAND = "Get %s in a browser from " + FOLDER + " and unpack it into the game's folder."
+
+
+def step(msg):
+    print("## " + msg, flush=True)
+
+
+def fail(msg):
+    print("ERROR: " + msg, flush=True)
+    sys.exit(1)
+
+
+def gb(n):
+    return "%.1f GB" % (n / 1e9)
+
+
+def download(part, file_id, name, size, path):
+    """Into path, from where an earlier try stopped. Up to 5 tries when the connection breaks."""
+    last = 0.0
+    for attempt in range(5):
+        have = os.path.getsize(path) if os.path.exists(path) else 0
+        if have > size:
+            os.remove(path)
+            have = 0
+        if have == size:
+            return
+        req = urllib.request.Request(URL % file_id, headers={"User-Agent": "Mozilla/5.0", "Range": "bytes=%d-" % have})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                kind = r.headers.get("Content-Type", "")
+                if "text/html" in kind:      # Google's page instead of the file: the day's download limit, or the file is gone
+                    fail("Google Drive does not give out %s right now (too many downloads today, or it was moved). " % name +
+                         BY_HAND % name)
+                if have and r.status != 206:
+                    have = 0                 # no partial answer: from the start
+                with open(path, "ab" if have else "wb") as f:
+                    while True:
+                        b = r.read(1 << 20)
+                        if not b:
+                            break
+                        f.write(b)
+                        have += len(b)
+                        if time.time() - last > 1:
+                            last = time.time()
+                            step("%s: downloaded %d%% (%s of %s)" % (part, have * 100 // size, gb(have), gb(size)))
+        except (urllib.error.URLError, OSError) as e:
+            if attempt == 4:
+                fail("The download of %s broke off (%s). Press the button again to go on. " % (name, e) + BY_HAND % name)
+            time.sleep(3)
+    if os.path.getsize(path) != size:
+        fail("The download of %s is not complete. Press the button again to go on." % name)
+
+
+def sha256(part, path, size):
+    h = hashlib.sha256()
+    done, last = 0, 0.0
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1 << 24)
+            if not b:
+                break
+            h.update(b)
+            done += len(b)
+            if time.time() - last > 1:
+                last = time.time()
+                step("%s: checking %d%%" % (part, done * 100 // size))
+    return h.hexdigest()
+
+
+def unpack(part, path, root, ext):
+    out = os.path.join(root, part)
+    os.makedirs(out, exist_ok=True)
+    n = 0
+    last = 0.0
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        for i, m in enumerate(names):
+            base = m.rsplit("/", 1)[-1]
+            keep = m == part + "/" + base and base.lower().endswith(ext) and base not in ("", ".", "..") and "\\" not in base and ":" not in base
+            if m == "ATTRIBUTION.md":
+                keep, base = True, "ATTRIBUTION.md"
+            if not keep:
+                continue
+            tmp = os.path.join(out, base + ".part")
+            with z.open(m) as s, open(tmp, "wb") as d:
+                shutil.copyfileobj(s, d, 1 << 20)
+            os.replace(tmp, os.path.join(out, base))
+            n += base.lower().endswith(ext)
+            if time.time() - last > 1:
+                last = time.time()
+                step("%s: unpacked %d%%" % (part, (i + 1) * 100 // len(names)))
+    return n
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", required=True)
+    ap.add_argument("--textures", action="store_true")
+    ap.add_argument("--movies", action="store_true")
+    a = ap.parse_args()
+    root = os.path.abspath(a.root)
+    want = [p for p in ("textures", "movies") if getattr(a, p)]
+    if not want:
+        fail("Nothing chosen (--textures, --movies).")
+    work = os.path.join(root, "build", "hdget")
+    os.makedirs(work, exist_ok=True)
+    for part in want:
+        file_id, name, size, digest, ext = PARTS[part]
+        path = os.path.join(work, name)
+        have = os.path.getsize(path) if os.path.exists(path) else 0
+        free = shutil.disk_usage(root).free
+        need = (size - have) + size + (1 << 28)          # the rest of the zip, its files unpacked, a little room
+        if free < need:
+            fail("Not enough room on the disk for the HD %s: %s free, %s needed." % (part, gb(free), gb(need)))
+        step("%s: starting the download (%s)" % (part, gb(size)))
+        download(part, file_id, name, size, path)
+        if sha256(part, path, size) != digest:
+            os.remove(path)
+            fail("%s is not the file this version of the game expects (damaged, or a newer upload). It was deleted; "
+                 "try again, or update the game." % name)
+        n = unpack(part, path, root, ext)
+        os.remove(path)
+        print("DONE: %s %d" % (part, n), flush=True)
+    try:
+        os.rmdir(work)
+    except OSError:
+        pass
+
+
+if __name__ == "__main__":
+    main()

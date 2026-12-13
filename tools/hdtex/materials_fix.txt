@@ -1,0 +1,20 @@
+# Corrections for tools/hdtex/materials.py write --fix: "<pack key> <material | none>". Looked at by eye (2026-12-12).
+2306851e969a8c1f-5397f9bcf7978684-00001dd3 none   # sorted as marble: water-like tile
+a1ee467e908255a7-5fe3820092ea57df-00001dd3 none   # sorted as marble: water-like tile
+e589a519f6dd97b9-7ef630916cbd33fb-00001dd3 none   # sorted as marble: water-like tile
+581f164d69c7cce3-fe415c4887814114-00001993 none   # sorted as marble: water
+505c401b6c4a7770-d95fb1fd155e28f3-00001993 none   # sorted as marble: water
+d651c4e294cf09df-ffd913b8c8b094e9-00001dd3 none   # sorted as rusty: sticks
+97ab5ea0cbbae1e8-38e092f9af01f9b9-00001993 none   # sorted as rusty: rope
+76a41b9001dcb882-ebcce6b4deac6561-00001dd3 none   # sorted as rusty: roots
+7f92be5c36a13ee5-36763e0062e4a3a2-00001993 none   # sorted as rusty: leather straps
+7c90d791a48e7293-23052386ed1405f3-00001993 none   # sorted as rusty: rope on a body
+3a4f2dff1218f5e5-ad1f73d39a09c8aa-00001993 none   # sorted as rusty: rope on a body
+7277149ca1453b4c-70ff56e1daf1e18b-00001993 none   # sorted as rusty: leather straps
+6e933c7bd534df78-4830ee4bf08a509-00001993 none   # sorted as rusty: rope
+a42193ab9ef132f3-6c7ef42707cd1f83-00001dd3 none   # sorted as rusty: rust-coloured ground
+ca0ad1126a6e8e1d-c45f4512bb3fa817-00001dd3 none   # sorted as rusty: wooden fence
+bda1423512e73cf4-b239f2473d391cd9-00001dd3 none   # sorted as rusty: wooden beam
+fa922c0cbad86b2b-ce00870c61667285-00001993 none   # sorted as rusty: wooden fence
+e328ea0058328f-99d8fed3e50f7f2-00001e13 none   # sorted as rusty: stone carving
+2f1c695dd3e4d664-a5b5659518e80cf-00001dd3 none   # sorted as rusty: wooden beam

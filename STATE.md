@@ -2728,3 +2728,24 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     others"; a recolour of the blue figure was previewed (scratch only), then the user sent the sheet of the four
     installed figures (yellow, red, blue, green with the same helmet) and said "this looks good keep these". Nothing
     more was changed: the four Falconess pictures in out/hdpack_sel and in the install stay as after same_head.py.
+  - RELEASED v0.2.14 (2026-12-13 about 3:30 PM, GitLab + forge + GitHub, tag = 4ee63ff = one commit with the whole
+    session: name entry fix, GT_BOSSTIMER cheat, NIS, DLSS / DLAA, Reflex, DLSS Frame Generation (unconfirmed, the
+    notes say so), same_head.py, README). Notes out/notes0214.md, hashes out/sha0214.txt, all 9 downloads match.
+    invui.c got `rs_dlss_can` for non-Windows builds (returned 0; without it the Linux build would not compile).
+    TESTED: Linux runtime compiles (build_linux.sh in WSL, 27 objects). Windows zip --prepare into
+    out/inst_test/d0214 (84 s; tools\gt_nvget.py and the two NVIDIA MIT licence texts are in it), route with the
+    wheel: 60 fps, 0 FATAL (runner out/pkg_run0214.py). That run was the package built with the 0.2.13 Android kit;
+    the released Windows files were rebuilt after it with the new kit (only android\ differs) and not run again.
+    Linux package in WSL (G:\gt-old\wsl_rel0214.sh, wsl_test0214.sh): setup step ok, version 0.2.14, game ran
+    without a window at 60 fps with the Gothic HUD, 0 FATAL, pictures G:\gt-old\lin0214. The harness stopped that
+    test for low memory (the lavapipe leak, 10.6 GB): the Android APK link step's output was lost = NOT confirmed
+    for 0.2.14. Setup exe itself not run. The install at C:\Games\Project Gauntlet still says 0.2.13 (its exe is
+    this session's build): the launcher will offer the update.
+    HD TEXTURES ZIP: out/share_new/ProjectGauntlet-HD-Textures.zip rebuilt = the old zip with the 7 changed figure
+    pictures replaced (3 Falconess, 4 Hyena; 21966 entries, hud/ kept): 2774624420 bytes, SHA-256
+    d66a60be9f52eef904ab99ea7d4580884dc4f4afc3f7b5fbc9a68d1ab8188d3b, PINNED in tools/gt_hdget.py (in 0.2.14). Old
+    zip kept as ...-prev.zip. The Drive copy is still the 2780803382-byte one (HEAD request), so the launcher's HD
+    download fails its size check until THE USER UPLOADS the new zip AS A NEW VERSION OF THE SAME DRIVE FILE (id
+    1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S must stay; a new id needs gt_hdget.py changed and another release).
+    GITHUB #10: replied (cause = the game's own x3 rule, cheat in 0.2.14), left open for the reporter.
+    HOMEPAGE: Gauntlet card text + version for 0.2.14 deployed (forge-infra 89d87c5).

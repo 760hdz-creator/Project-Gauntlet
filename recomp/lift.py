@@ -1314,6 +1314,11 @@ SOURCE_PATCHES_ANY = [
     # gt_item_step doubles the probe offset on 1-tick frames and restores it after the call.
     ("    esp -= 4; WR32(esp, 0x71F05u);", "    gt_item_step(0, esp); esp -= 4; WR32(esp, 0x71F05u);"),
     ("L_00071F05:;\n", "L_00071F05:;\n    gt_item_step(1, esp);\n"),
+    # Item timers in boss fights (GitHub issue #10). The player's item update (634D0, loop at 63642) takes
+    # dt * 3.0 ([114690]) off a running item's time while a boss fight is on ([BED088] >= 0, [1341FC] != 0,
+    # [134200] == 0), and plain dt elsewhere. Cheat GT_BOSSTIMER=1 (runtime hle.c: g_item_boss_x1): dt there too.
+    ("L_000636AE:;\n    ST(0) = (ST(0)) * (RDF64((uint32_t)(0x114690u)));",
+     "L_000636AE:;\n    ST(0) = (ST(0)) * (g_item_boss_x1 ? 1.0 : RDF64((uint32_t)(0x114690u)));"),
 ]
 
 

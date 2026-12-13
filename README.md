@@ -81,12 +81,14 @@ Everything here is optional or can be switched off in the launcher.
 - **Water reflections (optional).** Water, ice water, slime and lava mirror what stands at their edge and glint under torches and crystals. [More](#water-reflections)
 - **Smooth characters (optional).** Heroes and monsters get round shading instead of flat faces. [More](#smooth-characters)
 - **Fog and light beams, motion blur, colour moods (optional).** Mist on the floor, glowing air around torches, and brightness, contrast and colour controls. [More](#fog-motion-blur-and-colour)
-- **FSR upscaling and quality presets.** AMD FSR 1 for slower cards, FSR 3 for the smoothest edges on Windows; Low to Ultra presets, or let the launcher pick one for your card.
-- **Frame generation (optional).** Smoother motion on a fast monitor: AMD FSR 3 (60 looks like 120), or our own, which draws the game's 3D scene again for every refresh of your screen (144 a second on a 144 Hz monitor). [More](#frame-generation)
+- **Upscaling and quality presets.** AMD FSR 1 or NVIDIA Image Scaling (NIS) for slower cards, on any brand of card; AMD FSR 3, or NVIDIA DLSS and DLAA on RTX cards, for the smoothest edges on Windows; Low to Ultra presets, or let the launcher pick one for your card.
+- **Frame generation (optional).** Smoother motion on a fast monitor: AMD FSR 3 or NVIDIA DLSS Frame Generation (60 looks like 120), or our own, which draws the game's 3D scene again for every refresh of your screen (144 a second on a 144 Hz monitor). [More](#frame-generation)
+- **NVIDIA Reflex (optional).** Shorter delay between your buttons and the picture on NVIDIA cards, when the card is the limit. Windows.
 - **HDR (optional).** On a screen with Windows HDR on, fire, magic and lights shine brighter than white. [More](#hdr)
 - **Item wheel.** Pick your items with the right stick. [More](#item-wheel)
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
 - **Gore (optional).** More blood, and it stays on the floor.
+- **Cheats (optional).** God mode, max level, all characters, and normal item timers in boss fights (the game runs them 2 to 3 times faster there). See [Settings](#settings).
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
 - **HD texture pack (coming).** Our own, optional; see [HD textures](#hd-textures-optional).
 - **New Diablo-style HUD.** Each player gets a small panel in their own corner of the screen: a red health orb with your health as a number, a turbo orb that goes from green to yellow to red as it fills, your name, level, gold, an XP bar, and your potions and keys. The liquid in the orbs moves, the orb pulses and the skull's eyes light up when your health is low. It comes with the game, no texture pack needed, and can be switched off. [More](#hud)
@@ -309,7 +311,7 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | Widescreen | Fills 16:9 and wider screens |
 | 60 fps | On by default; untick for the original 30 fps |
 | Anti-aliasing (MSAA, FXAA) | Smoother edges |
-| FSR upscaling | FSR 1 draws fewer pixels for slower cards. FSR 3 (Windows) gives the smoothest edges, in place of MSAA. Elsewhere FSR 3 falls back to FSR 1 |
+| Upscaling | AMD FSR 1 and NVIDIA Image Scaling (NIS) draw fewer pixels for slower cards; both work on any card. FSR 3 (Windows, any card) and NVIDIA DLSS / DLAA (Windows, NVIDIA RTX cards) give the smoothest edges, in place of MSAA. DLSS uses NVIDIA's own files: the launcher downloads them from NVIDIA (about 36 MB) when you first pick it. Without them, or without an RTX card, FSR 3 is used; elsewhere FSR 3 falls back to FSR 1 |
 | Aspect ratio | Auto follows your monitor, also 21:9 and 32:9 ultra wide. Pick 16:9, 16:10, 21:9 or 32:9 for a window of that shape, or to play 16:9 on an ultra wide monitor |
 | Camera zoom out | Shows more of the level around you, up to 150%, like a wider field of view. Only in levels |
 | Live camera | In a level, hold the left stick down (L3): the right stick moves the picture, LT zooms out, RT zooms in. L3 + both triggers goes back. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home goes back |
@@ -321,7 +323,8 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | Hero light | A cool light on the edges of heroes and monsters, so they stand out from dark floors: Off, Soft, Normal, Strong. Needs Smooth characters |
 | Water reflections | Water, ice water, slime and lava mirror their surroundings under Enhanced or Ray traced lighting. See [Water reflections](#water-reflections) |
 | Fog, motion blur, colour mood, brightness, contrast, colour strength | See [Fog, motion blur and colour](#fog-motion-blur-and-colour) |
-| Frame generation | Smoother motion on monitors faster than 60 Hz: AMD FSR 3 or Recomp. See [Frame generation](#frame-generation) |
+| Frame generation | Smoother motion on monitors faster than 60 Hz: AMD FSR 3, Recomp, or NVIDIA DLSS Frame Generation (RTX 40 and newer, Windows hardware-accelerated GPU scheduling on; new and still being tested; it works only while the game is the active window and uses NVIDIA's own files, which the launcher downloads). See [Frame generation](#frame-generation) |
+| NVIDIA Reflex | Less input delay on NVIDIA cards (GTX 900 and newer) when the card cannot hold 60 fps, for example with path traced lighting. On, or On + Boost. Windows; uses NVIDIA's own files, which the launcher downloads from NVIDIA when you first pick it |
 | HDR, HDR paper white, HDR highlights | Brighter highlights on an HDR screen. See [HDR](#hdr) |
 | Hit flash | How bright characters flash when hit (Soft, Full, Off) |
 | Gore | More blood, stains on the floor |
@@ -329,7 +332,7 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | HUD in your colour | Your HUD panel takes your hero's colour |
 | HUD style, size, opacity | Gothic corner panels or the Classic bar, and more. See [HUD](#hud) |
 | Graphics card, Graphics API | In the game's Recomp Settings > Display: which graphics card draws the game, and Direct3D 11 or Vulkan. Next start |
-| Cheats | God mode, max level, max gold, open all Tower gates, all shards and runes, unlock all characters (the eight secret characters on the select screen) |
+| Cheats | God mode, max level, max gold, open all Tower gates, all shards and runes, unlock all characters (the eight secret characters on the select screen), normal item timers in boss fights (the game runs them down three times as fast there) |
 | Classic inventory | The game's original inventory and shop |
 | HD textures | Pick a texture pack folder, or download our HD pack |
 | HD movies | Use the HD movies of our pack, when they are in the `movies` folder |
@@ -462,9 +465,14 @@ top right, player 3 bottom left, player 4 bottom right. The middle of the screen
 ## Frame generation
 
 Puts extra frames between the game's own 60, so motion looks smoother on a fast monitor. Choose it under
-**Recomp Settings > Graphics > Frame generation**. It is off by default. There are two kinds:
+**Recomp Settings > Graphics > Frame generation**. It is off by default. There are three kinds:
 
 - **AMD FSR 3** guesses one frame in between from the two pictures and their motion, so 60 fps looks like 120.
+- **NVIDIA DLSS Frame Generation** does the same with NVIDIA's own model, and switches NVIDIA Reflex on with it. It
+  is new and still being tested. It needs an RTX 40 card or newer, Windows with hardware-accelerated GPU scheduling
+  on, and NVIDIA's own files, which the launcher downloads when you pick it (about 36 MB). It starts with the next
+  game start, makes frames only while the game is the active window, and uses FSR 3 for upscaling instead of DLSS.
+  On other cards the choice is not shown.
 - **Recomp** draws the game's own 3D scene again for every refresh of your screen: on a 144 Hz monitor 2 or 3 frames
   between two real ones (144 pictures a second), on 240 Hz 3. Characters, the camera and the level are put where they
   are at that moment, between the two real frames. Edges and the HUD stay sharp; lighting, fog and the HUD come from the
@@ -570,6 +578,10 @@ This is the same build the installer runs. `python -I installer\build.py` packag
 
 - **Frame generation:** [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) 1.1.4 (FSR 3), copyright
   Advanced Micro Devices, MIT license. The Windows package includes AMD's signed `amd_fidelityfx_vk.dll`.
+- **NVIDIA upscaling:** [NVIDIA Image Scaling](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling) 1.0.3 and the
+  [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline) 2.14.16 headers, copyright NVIDIA Corporation, MIT license.
+  DLSS, DLSS Frame Generation and Reflex are NVIDIA's own software under NVIDIA's license: they are not part of this project or its packages, the launcher
+  downloads them from NVIDIA's Streamline release if you choose one. NVIDIA, RTX, DLSS and Reflex are trademarks of NVIDIA Corporation.
 - **Controllers:** [SDL 3](https://libsdl.org) and [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB) (zlib license).
 - **Linux and Android graphics:** [DXVK Native](https://github.com/doitsujin/dxvk) and [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d).
 - **Disassembly:** [Capstone](https://www.capstone-engine.org) (BSD license).

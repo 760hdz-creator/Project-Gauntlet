@@ -27,8 +27,8 @@ import zipfile
 
 FOLDER = "https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6"
 PARTS = {
-    "textures": ("1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S", "ProjectGauntlet-HD-Textures.zip", 2782323273,
-                 "45fb486b8d1501628851f4c9b7afc1fbef30458bf17d5fdb507b2edc4dcbfffd", ".png"),
+    "textures": ("1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S", "ProjectGauntlet-HD-Textures.zip", 2774624420,
+                 "d66a60be9f52eef904ab99ea7d4580884dc4f4afc3f7b5fbc9a68d1ab8188d3b", ".png"),
     "movies": ("1e6ukBTBzfJ_wTZJhGUMHcaGHAJVuqvyD", "ProjectGauntlet-HD-Movies.zip", 1781689780,
                "e9de7d719a65eb98638c0b54888f992d2addde7597bbd169c124accc6d4a7185", ".gtm"),
 }

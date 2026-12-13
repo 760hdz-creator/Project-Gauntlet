@@ -60,6 +60,10 @@ static int has_ext(const VkExtensionProperties *e, uint32_t n, const char *name)
     return 0;
 }
 
+/* NVIDIA Streamline in Vulkan mode (GT_FG=4, sl_up.cpp): its own versions of a few functions, else NULL */
+void *up_sl_vk_proc(void *instance, void *device, const char *name);
+void up_sl_vk_ready(void *instance, void *physical_device, void *device);
+
 static const char *const ext_base[] = { "VK_KHR_external_memory_win32", "VK_KHR_external_semaphore_win32", "VK_KHR_swapchain" };
 static const char *const ext_rt[] = { "VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_deferred_host_operations" };
 #define N(a) (sizeof (a) / sizeof *(a))
@@ -73,6 +77,8 @@ static int init(ID3D11Device *dev, ID3D11DeviceContext *ctx) {
     if (!gipa) return fail("vkGetInstanceProcAddr", 0);
     D->gipa = gipa;
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
+    void *slf = up_sl_vk_proc(NULL, NULL, "vkCreateInstance");   /* Streamline adds what DLSS frame generation needs */
+    if (slf) create = (PFN_vkCreateInstance)slf;
     PFN_vkEnumerateInstanceVersion iv = (PFN_vkEnumerateInstanceVersion)gipa(NULL, "vkEnumerateInstanceVersion");
     uint32_t ver = 0;
     if (iv) iv(&ver);
@@ -98,6 +104,8 @@ static int init(ID3D11Device *dev, ID3D11DeviceContext *ctx) {
     I(GetPhysicalDeviceWin32PresentationSupportKHR);
 #undef I
     D->gdpa = GetDeviceProcAddr;
+    if ((slf = up_sl_vk_proc(D->inst, NULL, "vkCreateDevice"))) CreateDevice = (PFN_vkCreateDevice)slf;
+    if ((slf = up_sl_vk_proc(D->inst, NULL, "vkEnumeratePhysicalDevices"))) EnumeratePhysicalDevices = (PFN_vkEnumeratePhysicalDevices)slf;
     if (debug) {
         PFN_vkCreateDebugUtilsMessengerEXT cm = (PFN_vkCreateDebugUtilsMessengerEXT)gipa(D->inst, "vkCreateDebugUtilsMessengerEXT");
         VkDebugUtilsMessengerCreateInfoEXT mi = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
@@ -240,6 +248,9 @@ static int init(ID3D11Device *dev, ID3D11DeviceContext *ctx) {
     VKF_BASE(X)
     if (D->rt) { VKF_RT(X) }
 #undef X
+#define X(n) if ((slf = up_sl_vk_proc(D->inst, D->vk, "vk" #n))) p##n = (PFN_vk##n)slf;
+    X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) X(AcquireNextImageKHR) X(QueuePresentKHR)
+#undef X
     pGetDeviceQueue(D->vk, D->qf, 0, &D->queue);
     if (D->fg) {
         VkdQueue *q[3] = { &D->present, &D->compute, &D->acquire };
@@ -263,6 +274,7 @@ static int init(ID3D11Device *dev, ID3D11DeviceContext *ctx) {
     }
     CloseHandle(fh);
     if (r != VK_SUCCESS) return fail("sharing the fence", r);
+    up_sl_vk_ready(D->inst, D->pd, D->vk);
     LOG("[vk] device ready on %s: ray queries %s, queue families main %u", D->name, D->rt ? "yes" : "no", D->qf);
     if (D->fg) LOG(", present %u, compute %u, acquire %u\n", pick[0], pick[1], pick[2]); else LOG(", too few queues for frame generation\n");
     return 1;

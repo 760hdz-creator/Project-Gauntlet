@@ -14,6 +14,7 @@
 #include "rt.h"
 #include "vk_present.h"
 #include "vk_fg.h"
+#include "vk_up.h"
 
 #define SLOTS 3
 #define MAX_IMG 8
@@ -30,6 +31,7 @@ static struct {
     Shared bb; UINT w, h;
     uint32_t frame; int check, stale;
     uint32_t checked, bad;
+    int sl;                                      /* GT_FG=4: NVIDIA's DLSS frame generation makes the frames (sl_up.cpp), in the normal swap chain's present */
     int fg; Shared fgt[4]; VkpScene scene;       /* frame generation: hud-less picture, motion vectors, depth; [3] our own in-between frame (GT_INTERP) */
     int ip, ip_ready;                            /* GT_INTERP=1: the in-between frames are ours (gpu_d3d11.c ip_*), ip_ready: one is waiting in fgt[3] */
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR caps; PFN_vkGetPhysicalDeviceSurfaceFormatsKHR formats;
@@ -72,7 +74,7 @@ static void chain_free(void) {
     vkd_queue_idle();        /* also done with the presents, whose semaphores are about to go */
     for (uint32_t i = 0; i < P.nimg; i++) if (P.done[i]) pDestroySemaphore(g_vkd.vk, P.done[i], NULL);
     memset(P.done, 0, sizeof P.done);
-    if (P.fg) { if (P.sc) fg_free(); }
+    if (P.fg && !P.sl) { if (P.sc) fg_free(); }
     else if (P.sc) pDestroySwapchainKHR(g_vkd.vk, P.sc, NULL);
     P.sc = VK_NULL_HANDLE; P.nimg = 0;
 }
@@ -108,12 +110,13 @@ static int chain_make(void) {
     if (P.check) { if (c.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; else P.check = 0; }
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.preTransform = c.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; ci.presentMode = P.mode; ci.clipped = VK_TRUE;
-    if (P.fg && !fg_make(&ci, &P.sc)) { P.fg = 0; LOG("[vkp] no frame generation here\n"); }
-    if (!P.fg) VK(pCreateSwapchainKHR(g_vkd.vk, &ci, NULL, &P.sc));
+    if (P.fg && !P.sl && !fg_make(&ci, &P.sc)) { P.fg = 0; LOG("[vkp] no frame generation here\n"); }
+    int amd = P.fg && !P.sl;
+    if (!amd) VK(pCreateSwapchainKHR(g_vkd.vk, &ci, NULL, &P.sc));
     uint32_t n = 0;
-    VK(P.fg ? fg_images(P.sc, &n, NULL) : pGetSwapchainImagesKHR(g_vkd.vk, P.sc, &n, NULL));
+    VK(amd ? fg_images(P.sc, &n, NULL) : pGetSwapchainImagesKHR(g_vkd.vk, P.sc, &n, NULL));
     if (n > MAX_IMG) return fail("swap chain image count", (long)n);
-    VK(P.fg ? fg_images(P.sc, &n, P.img) : pGetSwapchainImagesKHR(g_vkd.vk, P.sc, &n, P.img));
+    VK(amd ? fg_images(P.sc, &n, P.img) : pGetSwapchainImagesKHR(g_vkd.vk, P.sc, &n, P.img));
     P.nimg = n;
     VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (uint32_t i = 0; i < n; i++) VK(pCreateSemaphore(g_vkd.vk, &si, NULL, &P.done[i]));
@@ -149,6 +152,9 @@ static int open_impl(ID3D11Device *dev, ID3D11DeviceContext *ctx, HWND wnd, UINT
     I(modes, GetPhysicalDeviceSurfacePresentModesKHR); I(support, GetPhysicalDeviceSurfaceSupportKHR);
     I(destroy_surface, DestroySurfaceKHR); I(create_surface, CreateWin32SurfaceKHR);
 #undef I
+    void *slf;
+    if ((slf = up_sl_vk_proc(g_vkd.inst, NULL, "vkCreateWin32SurfaceKHR"))) P.create_surface = (PFN_vkCreateWin32SurfaceKHR)slf;
+    if ((slf = up_sl_vk_proc(g_vkd.inst, NULL, "vkDestroySurfaceKHR"))) P.destroy_surface = (PFN_vkDestroySurfaceKHR)slf;
     P.wnd = wnd;
     P.check = getenv("GT_VKCHECK") ? atoi(getenv("GT_VKCHECK")) : 0;
     VkWin32SurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
@@ -169,7 +175,12 @@ static int open_impl(ID3D11Device *dev, ID3D11DeviceContext *ctx, HWND wnd, UINT
     }
     const char *e = getenv("GT_FG");
     P.fg = e && (*e == '1' || *e == '2') && fg_available();
-    P.ip = P.fg && *e == '2';    /* GT_FG=2: our own in-between frames (gpu_d3d11.c ip_on_flip), shown by the frame generation swap chain */
+    if (e && *e == '4') {        /* NVIDIA DLSS frame generation; where it cannot run (the card, or the game was started with another setting), AMD's */
+        P.sl = up_sl_fg();
+        P.fg = P.sl || fg_available();
+        if (!P.sl) LOG("[vkp] DLSS frame generation is not running (it starts with the game, on an RTX 40 or newer card): AMD FSR 3 makes the frames\n");
+    }
+    P.ip = P.fg && e && *e == '2';    /* GT_FG=2: our own in-between frames (gpu_d3d11.c ip_on_flip), shown by the frame generation swap chain */
     e = getenv("GT_INTERP");     /* the same, for tests */
     if (e && *e == '1' && fg_available()) P.fg = P.ip = 1;
     return bb_make(w, h) && chain_make();
@@ -218,7 +229,7 @@ int vkp_fg_targets(ID3D11Texture2D *t[3]) {
     return 1;
 }
 void vkp_fg_scene(const VkpScene *s) { P.scene = *s; }
-int vkp_fg_mid(void) { return P.open && P.fg && fg_test_mid(); }
+int vkp_fg_mid(void) { return P.open && P.fg && !P.sl && fg_test_mid(); }
 ID3D11Texture2D *vkp_ip_target(void) { return P.open && P.ip ? P.fgt[3].tex : NULL; }
 void vkp_ip_ready(void) { P.ip_ready = 1; }
 
@@ -289,7 +300,7 @@ int vkp_present(void) {
             int k = chain_make();
             if (k != 1) return k;                        /* minimized: nothing to show, try again next frame */
         }
-        r = P.fg ? fg_acquire(P.sc, 1000000000ull, s->acquired, &im)
+        r = P.fg && !P.sl ? fg_acquire(P.sc, 1000000000ull, s->acquired, &im)
                  : pAcquireNextImageKHR(g_vkd.vk, P.sc, 1000000000ull, s->acquired, VK_NULL_HANDLE, &im);
     }
     if (r == VK_TIMEOUT || r == VK_NOT_READY || r == VK_ERROR_OUT_OF_DATE_KHR) { P.stale = r == VK_ERROR_OUT_OF_DATE_KHR; return 1; }   /* this frame is not shown */
@@ -329,13 +340,20 @@ int vkp_present(void) {
         pCmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, (uint32_t)nt, t);
         if (P.w != P.ext.width || P.h != P.ext.height) scene.ok = 0;       /* the window is being resized */
         else fg_test_copy(s->cb, P.bb.img, gen, 0);
+        if (P.sl) {
+            void *img[3] = { (void *)P.fgt[0].img, (void *)P.fgt[1].img, (void *)P.fgt[2].img };
+            void *view[3] = { (void *)P.fgt[0].view, (void *)P.fgt[1].view, (void *)P.fgt[2].view };
+            if (!up_sl_fg_frame((void *)s->cb, img, view, scene.R, scene.eye, scene.znear, scene.zfar, scene.fov, scene.ok, scene.reset,
+                                P.ext.width, P.ext.height, P.nimg)) return 0;
+        } else
         if (!fg_frame(s->cb, &P.fgt[0], &P.fgt[1], &P.fgt[2], P.ip && ip_ready ? &P.fgt[3] : NULL, &scene)) return 0;
         for (int i = 0; i < nt; i++) t[i] = barrier(P.fgt[i].img, 0, 0, gen, gen, g_vkd.qf, ex);
         pCmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, (uint32_t)nt, t);
     }
     b[0] = barrier(P.bb.img, 0, 0, gen, gen, g_vkd.qf, ex);
     /* AMD's swap chain hands out plain images and wants them readable by shaders */
-    b[1] = barrier(P.img[im], la, P.fg ? VK_ACCESS_SHADER_READ_BIT : 0, last, P.fg ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, ign, ign);
+    int amd = P.fg && !P.sl;
+    b[1] = barrier(P.img[im], la, amd ? VK_ACCESS_SHADER_READ_BIT : 0, last, amd ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, ign, ign);
     pCmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 2, b);
     VK(pEndCommandBuffer(s->cb));
 
@@ -353,8 +371,8 @@ int vkp_present(void) {
     s->busy = 1;
     if (FAILED(g_vkd.ctx4->lpVtbl->Wait(g_vkd.ctx4, g_vkd.fence, done))) return fail("D3D11 fence wait", 0);
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &P.done[im], 1, &P.sc, &im, NULL};
-    r = P.fg ? fg_present(&pi) : vkd_present(&pi);
-    if (P.fg) fg_test_done(0);
+    r = amd ? fg_present(&pi) : vkd_present(&pi);
+    if (amd) fg_test_done(0);
     P.cur = (P.cur + 1) % SLOTS;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) P.stale = 1;
     else if (r != VK_SUCCESS) return fail("vkQueuePresentKHR", r);

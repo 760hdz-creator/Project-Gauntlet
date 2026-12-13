@@ -47,7 +47,7 @@ static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_COUNT };
@@ -57,6 +57,7 @@ enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAME
 #define WM_APP_UPDATE (WM_APP + 4)   // launcher: update check finished (wp 1 = newer version in g_upd)
 #define WM_APP_UPDATING (WM_APP + 5) // launcher: wp 1 = new setup started (close), 0 = download failed
 #define WM_APP_ANDROID (WM_APP + 6)  // launcher: Android APK build finished (wp 1 = ok; g_error / g_apk)
+#define WM_APP_NVGET (WM_APP + 8)    // launcher: NVIDIA's DLSS files came (wp 1 = ok; g_error)
 #define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download / zip unpack finished (wp 1 = ok; g_error; lp bit 0 = the textures came, bit 1 = the movies)
 
 static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus;
@@ -582,6 +583,26 @@ static void GetHdPack(bool movies) {
     PostMessageW(g_wnd, WM_APP_HDGET, ok, (tex ? 1 : 0) | (movies ? 2 : 0));
 }
 
+// ---- NVIDIA DLSS: tools\gt_nvget.py takes NVIDIA's own files out of NVIDIA's Streamline release into <install>\nvidia ----
+static bool HaveNvidiaFiles() {
+    return Exists(g_instDir + L"\\nvidia\\sl.interposer.dll") && Exists(g_instDir + L"\\nvidia\\nvngx_dlss.dll") && Exists(g_instDir + L"\\nvidia\\sl.reflex.dll") &&
+           Exists(g_instDir + L"\\nvidia\\sl.dlss_g.dll");
+}
+static void GetNvidiaFiles() {
+    g_error.clear();
+    std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_nvget.py\" --root \"" + g_instDir + L"\"";
+    std::wstring err;
+    bool got = false;
+    int code = RunLines(cmd, g_instDir, [&](const std::string& l) {
+        if (!l.compare(0, 3, "## ")) PostStatus(L"NVIDIA files: " + Widen(l.substr(3)) + L"...");
+        else if (!l.compare(0, 7, "ERROR: ")) err = Widen(l.substr(7));
+        else if (!l.compare(0, 6, "DONE: ")) got = true;
+    });
+    bool ok = code == 0 && got;
+    if (!ok) g_error = err.empty() ? L"NVIDIA's files could not be downloaded." : err;
+    PostMessageW(g_wnd, WM_APP_NVGET, ok, 0);
+}
+
 // ---- launcher settings (settings.ini [settings], GT_* names the game reads) ----
 struct Choice { const wchar_t* label; const wchar_t* value; };   // value nullptr: the game's default (key removed)
 static const Choice kScale[] = {{L"Auto (fits your screen)", nullptr}, {L"2x  (960 lines)", L"2"}, {L"3x  (1440 lines)", L"3"},
@@ -591,14 +612,24 @@ static const Choice kAniso[] = {{L"Trilinear", L"1"}, {L"2x anisotropic", L"2"},
                                 {L"8x anisotropic", L"8"}, {L"16x anisotropic (default)", nullptr}};
 static const Choice kPads[] = {{L"1 (default)", nullptr}, {L"2", L"2"}, {L"3", L"3"}, {L"4", L"4"}};
 static const Choice kLighting[] = {{L"Original (default)", nullptr}, {L"Enhanced", L"1"}, {L"Ray traced (RTX, RX 6000+)", L"2"}, {L"Path traced (RTX, RX 6000+)", L"3"}};
-static const Choice kFrameGen[] = {{L"Off (default)", nullptr}, {L"AMD FSR 3 (120 Hz screens)", L"1"}, {L"Recomp (any fast screen)", L"3"}};
+static const Choice kFrameGen[] = {{L"Off (default)", nullptr}, {L"AMD FSR 3 (120 Hz screens)", L"1"}, {L"Recomp (any fast screen)", L"3"},
+                                   {L"NVIDIA DLSS (RTX 40 and newer)", L"4"}};   // only listed with an RTX card (g_nFsr == 16)
 static const Choice kHdr[] = {{L"Off (default)", nullptr}, {L"On (Windows HDR screens)", L"1"}};
 static const Choice kHdrWhite[] = {{L"Auto, as Windows (default)", nullptr}, {L"100 nits", L"100"}, {L"150 nits", L"150"}, {L"200 nits", L"200"},
                                    {L"250 nits", L"250"}, {L"300 nits", L"300"}};
 static const Choice kHdrHl[] = {{L"Off", L"0"}, {L"Medium (default)", nullptr}, {L"Strong", L"2"}};
 // FSR 1 is for slow cards; FSR 3 (Vulkan) gives the smoothest picture and replaces MSAA
 static const Choice kFsr[] = {{L"Off (default)", nullptr}, {L"FSR 1 Quality", L"1"}, {L"FSR 1 Balanced", L"2"}, {L"FSR 1 Performance (fastest)", L"3"},
-                              {L"FSR 3 Native (smoothest)", L"4"}, {L"FSR 3 Quality", L"5"}, {L"FSR 3 Balanced", L"6"}, {L"FSR 3 Performance", L"7"}};
+                              {L"FSR 3 Native (smoothest)", L"4"}, {L"FSR 3 Quality", L"5"}, {L"FSR 3 Balanced", L"6"}, {L"FSR 3 Performance", L"7"},
+                              // NVIDIA Image Scaling: the same sizes as FSR 1, NVIDIA's scaler (any card)
+                              {L"NVIDIA NIS Quality", L"8"}, {L"NVIDIA NIS Balanced", L"9"}, {L"NVIDIA NIS Performance", L"10"},
+                              // NVIDIA DLSS: only listed on an NVIDIA RTX card (HasRtx); NVIDIA's files are downloaded on the first pick
+                              {L"NVIDIA DLAA (RTX, sharpest)", L"11"}, {L"NVIDIA DLSS Quality (RTX)", L"12"}, {L"NVIDIA DLSS Balanced (RTX)", L"13"},
+                              {L"NVIDIA DLSS Performance (RTX)", L"14"}, {L"NVIDIA DLSS Ultra Performance (RTX)", L"15"}};
+static int g_nFsr = 11;   // 16 with an NVIDIA RTX card
+// NVIDIA Reflex: only shown with an NVIDIA card (g_nvidia); NVIDIA's files are downloaded on the first pick
+static const Choice kReflex[] = {{L"Off (default)", nullptr}, {L"On", L"1"}, {L"On + Boost", L"2"}};
+static bool g_nvidia;
 static const Choice kPbr[] = {{L"Off (default)", nullptr}, {L"On", L"1"}};
 static const Choice kFog[] = {{L"Off (default)", nullptr}, {L"Light", L"1"}, {L"Strong", L"2"}};
 static const Choice kMood[] = {{L"Original (default)", nullptr}, {L"Warm", L"1"}, {L"Cold", L"2"}, {L"Gothic", L"3"}, {L"Vivid", L"4"}};
@@ -633,16 +664,33 @@ static ComboSetting kCombos[] = {{ID_SCALE, L"GT_SCALE", kScale, 6}, {ID_MSAA, L
                                        {ID_SHARPEN, L"GT_SHARPEN", kSharpen, 4},
                                        {ID_HITFLASH, L"GT_HITFLASH", kHitFlash, 3},
                                        {ID_LIGHTING, L"GT_FX", kLighting, 4},
-                                       {ID_FRAMEGEN, L"GT_FG", kFrameGen, 3},
+                                       {ID_FRAMEGEN, L"GT_FG", kFrameGen, 3 /* InitMonitors: 4 with an RTX card */}, {ID_REFLEX, L"GT_REFLEX", kReflex, 3},
                                        {ID_HDR, L"GT_HDR", kHdr, 2}, {ID_HDRWHITE, L"GT_HDRWHITE", kHdrWhite, 6}, {ID_HDRHL, L"GT_HDRHL", kHdrHl, 3}, {ID_PBR, L"GT_PBR", kPbr, 2}, {ID_SMOOTH, L"GT_SMOOTH", kPbr, 2}, {ID_REFLECT, L"GT_REFLECT", kPbr, 2},
-                                       {ID_FSR, L"GT_FSR", kFsr, 8}, {ID_ZOOM, L"GT_ZOOM", kZoom, 6},
+                                       {ID_FSR, L"GT_FSR", kFsr, 11 /* InitMonitors: g_nFsr */}, {ID_ZOOM, L"GT_ZOOM", kZoom, 6},
                                        {ID_FOG, L"GT_FOG", kFog, 3}, {ID_BLUR, L"GT_BLUR", kFog, 3}, {ID_MOOD, L"GT_MOOD", kMood, 5},
                                        {ID_BRIGHT, L"GT_BRIGHT", kPercent, 7}, {ID_CONTRAST, L"GT_CONTRAST", kPercent, 7}, {ID_COLOR, L"GT_COLOR", kPercent, 7},
                                        {ID_MONITOR, L"GT_MONITOR", kMonitor, 1},
                                        {ID_DRAWDIST, L"GT_DRAWDIST", kDrawDist, 4}};
+// An NVIDIA RTX card is in the PC: the DLSS choices are listed. Any NVIDIA card (g_nvidia): the Reflex row is shown.
+static bool HasRtx() {
+    HMODULE dx = LoadLibraryW(L"dxgi.dll");
+    auto make = dx ? (HRESULT(WINAPI*)(REFIID, void**))(void*)GetProcAddress(dx, "CreateDXGIFactory1") : nullptr;
+    IDXGIFactory1* f = nullptr;
+    if (!make || FAILED(make(__uuidof(IDXGIFactory1), (void**)&f))) return false;
+    IDXGIAdapter1* a = nullptr;
+    bool rtx = false;
+    for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 d;
+        if (SUCCEEDED(a->GetDesc1(&d)) && d.VendorId == 0x10DE) { g_nvidia = true; if (wcsstr(d.Description, L"RTX")) rtx = true; }
+        a->Release();
+    }
+    f->Release();
+    return rtx;
+}
 static void InitMonitors() {
     EnumDisplayMonitors(nullptr, nullptr, MonEnum, 0);
-    for (auto& cs : kCombos) if (cs.id == ID_MONITOR) cs.n = g_nMonitors;
+    g_nFsr = HasRtx() ? 16 : 11;
+    for (auto& cs : kCombos) if (cs.id == ID_MONITOR) cs.n = g_nMonitors; else if (cs.id == ID_FSR) cs.n = g_nFsr; else if (cs.id == ID_FRAMEGEN) cs.n = g_nFsr == 16 ? 4 : 3;
 }
 
 // Cheats (settings.ini GT_* read by the game's hle.c). Each toggle sets its keys to the values, or removes them.
@@ -654,6 +702,7 @@ static const Cheat kCheats[] = {
     {L"Open all Tower gates (all crystals)", L"GT_CRYSTALS", L"1", nullptr, nullptr},
     {L"All shards and runes (unlocks the final worlds)", L"GT_SHARDS", L"7FE", L"GT_RUNES", L"FFFF"},
     {L"Unlock all characters (secret characters)", L"GT_ALLCHARS", L"1", nullptr, nullptr},
+    {L"Normal item timers in boss fights (the game runs them 3 times as fast)", L"GT_BOSSTIMER", L"1", nullptr, nullptr},
     // Cloud9 skip (GT_SKIPCLOUD9) is hidden until it is tested in the Spire (K1):
     // {L"Skip the Cloud9 bonus level (counts as completed)", L"GT_SKIPCLOUD9", L"1", nullptr, nullptr},
 };
@@ -1123,7 +1172,7 @@ static void BuildArt(int w, int h) {
         text(x, t + 24, g_titleFont, kAccent, L"Display");
         text(x, t + 84, g_smallFont, kDim, L"Used when the game starts. F11 also switches fullscreen in game.");
         rows({{200, L"Monitor"}, {250, L"Resolution"}, {300, L"Draw distance"}, {350, L"Anti-aliasing"},
-              {400, L"Texture filtering"}, {450, L"FSR upscaling"}, {500, L"Quality"}, {550, L"Camera zoom out"}});
+              {400, L"Texture filtering"}, {450, L"Upscaling"}, {500, L"Quality"}, {550, L"Camera zoom out"}});
         return;
     }
     if (g_launcher && g_page == PG_GRAPHICS) {
@@ -1131,6 +1180,7 @@ static void BuildArt(int w, int h) {
         text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
         rows({{305, L"Sharpening"}, {355, L"Hit flash"}, {405, L"Frame generation"}, {455, L"HDR"}, {505, L"HDR paper white"},
               {555, L"HDR highlights"}});
+        if (g_nvidia) rows({{605, L"NVIDIA Reflex"}});
         return;
     }
     if (g_launcher && g_page == PG_EFFECTS) {
@@ -1452,7 +1502,24 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_CH0: case ID_CH0 + 1: case ID_CH0 + 2: case ID_CH0 + 3: case ID_CH0 + 4:
         if (code == BN_CLICKED) SaveSettings();
         return true;
-    case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HITFLASH: case ID_LIGHTING: case ID_FRAMEGEN: case ID_FSR: case ID_MONITOR: case ID_DRAWDIST:
+    case ID_FSR: case ID_REFLEX: case ID_FRAMEGEN:   // a DLSS or Reflex choice needs NVIDIA's files: asked for once, fetched by a worker (WM_APP_NVGET)
+        if (code == CBN_SELCHANGE) {
+            if (SendDlgItemMessageW(h, id, CB_GETCURSEL, 0, 0) >= (id == ID_FSR ? 11 : id == ID_FRAMEGEN ? 3 : 1) && !HaveNvidiaFiles()) {
+                bool go = !g_worker.joinable() &&
+                    MessageBoxW(h, L"DLSS and Reflex need NVIDIA's own files (NVIDIA Streamline and the DLSS model).\n\n"
+                                   L"They are not part of Project Gauntlet: they are downloaded now from NVIDIA's GitHub "
+                                   L"(about 36 MB) into the nvidia folder next to the game, and NVIDIA's licence applies to "
+                                   L"them (its text is put in that folder).\n\nDownload them?",
+                                kAppName, MB_YESNO | MB_ICONQUESTION) == IDYES;
+                if (go) {
+                    SetWindowTextW(g_status, L"NVIDIA files: starting...");
+                    g_worker = std::thread(GetNvidiaFiles);
+                } else SendDlgItemMessageW(h, id, CB_SETCURSEL, 0, 0);   // back to Off
+            }
+            ShowQuality(); SaveSettings();
+        }
+        return true;
+    case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HITFLASH: case ID_LIGHTING: case ID_MONITOR: case ID_DRAWDIST:
     case ID_ZOOM: case ID_FOG: case ID_BLUR: case ID_MOOD: case ID_BRIGHT: case ID_CONTRAST: case ID_COLOR: case ID_HDR: case ID_HDRWHITE: case ID_HDRHL: case ID_PBR: case ID_SMOOTH: case ID_REFLECT:
         if (code == CBN_SELCHANGE) { ShowQuality(); SaveSettings(); }
         return true;
@@ -1621,6 +1688,18 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                                         : L"Could not check for updates (offline?).");
         }
         return 0;
+    case WM_APP_NVGET:
+        if (g_worker.joinable()) g_worker.join();
+        if (wp) SetWindowTextW(g_status, L"NVIDIA DLSS and Reflex ready.");
+        else {
+            if (SendDlgItemMessageW(h, ID_FSR, CB_GETCURSEL, 0, 0) >= 11) SendDlgItemMessageW(h, ID_FSR, CB_SETCURSEL, 0, 0);   // no files: back to Off
+            SendDlgItemMessageW(h, ID_REFLEX, CB_SETCURSEL, 0, 0);
+            if (SendDlgItemMessageW(h, ID_FRAMEGEN, CB_GETCURSEL, 0, 0) == 3) SendDlgItemMessageW(h, ID_FRAMEGEN, CB_SETCURSEL, 0, 0);
+            ShowQuality(); SaveSettings();
+            SetWindowTextW(g_status, L"NVIDIA's files could not be set up.");
+            MessageBoxW(h, g_error.c_str(), kAppName, MB_OK | MB_ICONERROR);
+        }
+        return 0;
     case WM_APP_HDGET:
         if (g_worker.joinable()) g_worker.join();
         EnableWindow(g_hdGetBtn, TRUE);
@@ -1735,7 +1814,7 @@ static void CreateLauncherControls() {
     MakeCombo(ID_DRAWDIST, kDrawDist, 4, cx, t + 295, cw);
     MakeCombo(ID_MSAA, kMsaa, 4, cx, t + 345, cw);
     MakeCombo(ID_ANISO, kAniso, 5, cx, t + 395, cw);
-    MakeCombo(ID_FSR, kFsr, 8, cx, t + 445, cw);
+    MakeCombo(ID_FSR, kFsr, g_nFsr, cx, t + 445, cw);
     MakeCombo(ID_QUALITY, kQuality, 6, cx, t + 495, cw);   // sets the lists above and two of Effects
     MakeCombo(ID_ZOOM, kZoom, 6, cx, t + 545, cw);   // GT_ZOOM: wider view in levels
     back(PG_DISPLAY);
@@ -1747,10 +1826,11 @@ static void CreateLauncherControls() {
     MakeCheck(L"Gothic HUD (off: Classic bar)", ID_HUDSTYLE, x, t + 230, 420);   // GT_HUDSTYLE: corner panels with orbs during play
     MakeCombo(ID_SHARPEN, kSharpen, 4, cx, t + 300, cw);
     MakeCombo(ID_HITFLASH, kHitFlash, 3, cx, t + 350, cw);
-    MakeCombo(ID_FRAMEGEN, kFrameGen, 3, cx, t + 400, cw);
+    MakeCombo(ID_FRAMEGEN, kFrameGen, g_nFsr == 16 ? 4 : 3, cx, t + 400, cw);
     MakeCombo(ID_HDR, kHdr, 2, cx, t + 450, cw);
     MakeCombo(ID_HDRWHITE, kHdrWhite, 6, cx, t + 500, cw);
     MakeCombo(ID_HDRHL, kHdrHl, 3, cx, t + 550, cw);
+    if (g_nvidia) MakeCombo(ID_REFLEX, kReflex, 3, cx, t + 600, cw);   // GT_REFLEX: less input delay when the card is the limit
     back(PG_GRAPHICS);
     // Effects
     MakeCombo(ID_LIGHTING, kLighting, 4, cx, t + 145, cw);

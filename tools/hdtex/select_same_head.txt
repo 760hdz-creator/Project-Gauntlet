@@ -1,0 +1,4 @@
+# Falconess: yellow has the falcon helmet; red, blue, green get it
+5ea505f9b80395bb-bf118b0f01b7a12e-000021d3	375	480	100	135	106fab723f27ae4f-55d87d98936ecaf2-000021d3	581e791b6fe4f9ab-a3897985f26fe177-000021d3	692d213c9a2ce26e-963b7efa75c546e8-000021d3
+# Hyena: yellow has the hyena face; red, blue, green get it
+# (not used: the Hyena shows the plain 4x pictures, user 2026-12-13) 4d670af9e74275ca-490e0c766d435a63-000021d3	505	650	135	140	399157006c8aad9-c0966900f4d84dfb-000021d3	6c5dd5bfb893593a-8493005e17bf0caf-000021d3	2df3ace089e85168-1dba2d8634934e6e-000021d3

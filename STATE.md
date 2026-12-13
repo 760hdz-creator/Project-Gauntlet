@@ -2543,3 +2543,188 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   Materials Off vs On on the Tower floor, Courtyard wall blotchiness, should Ultra turn Materials on, Recomp frame
   generation at 240 Hz, HDR on the main screen.
 - Seen once, not chased: the test window came up 2560x1357 and 2293x960 instead of 3376x1380 in two runs.
+- 2026-12-13 (day), UNCOMMITTED (backup out/invui_prename.c), install updated (install_copy.py):
+  USER: "character select: can only hit END or scroll to one letter, cannot spell after that". ROOT CAUSE (Classic HD
+  bar, bar.png present): the game stores the accepted letters in the player's name (+0xBE4) while the name is still
+  being typed; draw_hud took the typed line (g_hud.entry) only while that name was empty, so after the first accepted
+  letter the panel showed just the accepted letters: no letter being picked, no END box, no empty slots. The game's
+  input was fine all along (up / down = letter, A = next slot, A on END = done; log of run ne6 typed "78BX").
+  FIX (invui.c): g_hud.entry_typed[] marks lines drawn slot by slot; when the frame has one line per active panel,
+  a typed line wins over the half name. Seen in run ne7 (route out/input_ne6.txt, GT_HUDLOG=1 lists the texts):
+  "7 [END] ____", "79____", "78 [END] ___" ... "78bv". Only one player tested. The route's first presses must be
+  "30:start,31:a,33:sr:0.12,33.6:sr:0.12,34.5:a:0.2" to pick New (other timings land on Load).
+- 2026-12-13 about noon, UNCOMMITTED (backups out/lift_prebosstimer.py, out/hle_prebosstimer.c), install updated
+  (gauntlet.exe by install_copy.py, launcher.exe): CHEAT GT_BOSSTIMER=1 for GITHUB #10 ("item timers 2-3x faster in
+  boss fights"). CAUSE = the game's own rule: the player's item update 634D0 (loop at 63642, slot time at
+  player + 0x130 + 0x10 n, state byte + 0x330 == 2 = running) takes dt * 3.0 (double [114690]) while a boss fight is
+  on ([BED088] >= 0 and [1341FC] != 0 and [134200] == 0), plain dt when [BED088] < 0, and NOTHING in a boss level
+  before the boss is active. Cheat: lift.py SOURCE_PATCHES_ANY at L_000636AE multiplies by 1.0 when g_item_boss_x1
+  (main.c / oracle.c; set in hle.c from GT_BOSSTIMER, re-read on g_rs_gen). Rows: RECOMP SETTINGS > CHEATS "Normal
+  item timers at bosses", launcher Cheats page (7th checkbox, page NOT looked at), README features table. Linux
+  launcher (installer/linux) not checked for a cheat list.
+  MEASURED (Castle boss, route out/input_bosstimer.txt + GT_UNLOCK=105 GT_CRYSTALS=1 GT_POWERUPS=1 GT_PUPLOG=2, runs
+  bt_off / bt_on, 0 FATAL): off 18.2 s of item time per 6.05 s, on 6.07 s per 6.07 s. New test switch GT_PUPLOG=1
+  (log "[pup]" once a second: player 1's running items + the boss words), =2 also switches held items on.
+  dist/ProjectGauntlet-Setup-0.2.13.exe and the Windows zip were REBUILT by this (--skip-package): they are no longer
+  the released files; the released setup exe is kept as out/ProjectGauntlet-Setup-0.2.13_released.exe.
+  Not posted on the issue yet (ask the user).
+- 2026-12-13 afternoon, NVIDIA FEATURES (user: "way more AMD graphic settings, we need more Nvidia stuff"; plan agreed:
+  1 NIS, 2 DLSS upscaling + DLAA, 3 Reflex, 4 DLSS Frame Generation; "I trust your recommendation"). ALL UNCOMMITTED.
+  1. NIS DONE (backups out/gpu_d3d11_prenis.c, out/invui_prenis.c, out/setup_prenis.cpp). runtime/src/nis.h (new,
+     MIT notice inside): NVIDIA Image Scaling v1.0.3 scaler written again as ONE pixel shader (the SDK's is a compute
+     shader) + its two 64 x 6 filter tables (2 x 64 RGBA32F textures at t1 / t2) + nis_config (cbuffer b1).
+     GT_FSR=8 / 9 / 10 = NIS Quality / Balanced / Performance (ratios of FSR 1: 1.5 / 1.7 / 2.0; g_nis, g_fsr holds the
+     ratio). present_game: FXAA -> NIS into `big` -> last pass = the RCAS shader compiled with NO_SHARPEN (grade +
+     CRT only). Sharpness 0.4 + 0.4 x GT_SHARPEN. Menu row is now "Upscaling" (RsRow names / vals are [16] now),
+     launcher combo has 11 choices (page NOT looked at), README two lines. Linux menu lists NIS too (not built there).
+     SEEN (runs nis2 = FSR 1 Balanced, nis9 = NIS Balanced, 3376 x 1380, 847 lines drawn): "[gpu] NIS ready", 60 fps,
+     0 FATAL, picture right, edges a little crisper than FSR 1 (Castle map screen only; no 3D scene compared yet).
+     Install NOT updated with this yet.
+  2-4. FINDINGS (docs read from github.com/NVIDIA-RTX/Streamline v2.14.16 and NVIDIA/DLSS v310.9.16):
+     - Use STREAMLINE (sl.interposer.dll + plugins, MIT, NVIDIA-signed DLLs in the SDK zip, 276 MB), not the NGX static
+       libs (MSVC .lib, we build with llvm-mingw). Call it through GetProcAddress from one C++ file that includes the
+       sl headers (BaseStructure is 32 bytes without tail padding, so MSVC and mingw lay the structs out alike: CHECK
+       with static_assert on a few sizes).
+     - DLSS upscaling / DLAA: D3D11, D3D12 and Vulkan. Reflex: same. DLSS Frame Generation: D3D12 and VULKAN only (not
+       D3D11), needs Reflex, Windows "Hardware-accelerated GPU scheduling" on; no VSync with it on Vulkan; it takes
+       over vkQueuePresentKHR / vkAcquireNextImageKHR (our vk_present.c path).
+     - LICENCE (NVIDIA RTX SDKs licence, DLSS repo LICENSE.txt): the DLLs may be shipped in object code inside an
+       application, but with duties (end-user terms as protective as theirs, NVIDIA marks on splash / about box,
+       must not fall under an open source licence). DECISION (mine, the fallback the user was told about): our
+       installer does NOT contain NVIDIA's DLLs; the launcher downloads them from NVIDIA's own GitHub release on the
+       player's PC (as gt_hdget.py does for the HD pack). Never commit them.
+     - custom engine: sl::Preferences.projectId (a GUID of ours) instead of an NVIDIA application id.
+     NEXT: download the SDK zip to dist/_cache, read vk_up.c / up_start (FSR 3 inputs: lo colour, lz depth, motion
+     vectors, jitter) and feed the same to slEvaluateFeature(kFeatureDLSS) on the D3D11 device.
+  2. DLSS UPSCALING WORKS IN THE TEST BUILD (2026-12-13 about 1 PM, UNCOMMITTED; backups out/build_predlss.py,
+     out/gt_build_predlss.py, out/gpu_d3d11_prenis.c is from before NIS):
+     - runtime/src/sl_up.cpp (NEW, the runtime's one C++ file: clang compiles it by its name, flags gt_build.CXXFLAGS
+       = -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics, links with the C driver; build.py and
+       gt_build.py take *.cpp now; Linux build script untouched, the file is #ifdef _WIN32). Functions up_sl_load
+       (before the D3D11 device: LoadLibrary <exe dir>\nvidia\sl.interposer.dll, slInit with eUseManualHooking |
+       eDisableCLStateTracking | eUseFrameBasedResourceTagging, custom engine + projectId GUID, D3D11), up_sl_start
+       (slSetD3DDevice, slIsFeatureSupported on the device's adapter, an own ID3DDeviceContextState that is swapped
+       in around the DLSS calls so our D3D11 state survives), up_sl_size / up_sl_jitter / up_sl_run = the vk_up.h
+       interface with plain D3D11 textures (declared in vk_up.h; gpu_d3d11.c macros up_size / up_jitter / up_run /
+       UP_NAME pick by g_up.dlss). Constants: projection built from fov / near / far, clipToPrevClip = identity
+       (FRAME GENERATION WILL NEED THE REAL MATRICES), mvecScale 1 / render size, depth 0 near, SDR colour.
+     - runtime/src/sl/ (NEW): Streamline's MIT headers v2.14.16 (all but sl_nvperf.h) + LICENSE.txt. To commit.
+     - GT_FSR=11 DLAA, 12 Quality (1.5), 13 Balanced (1.724), 14 Performance (2.0), 15 Ultra Performance (3.0).
+       No files / no RTX card / old driver -> log line and FSR 3 at that size. GT_SLLOG=1 = Streamline's log lines.
+     - Test files: out/nvidia/ (sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll from
+       dist/_cache/nvidia/sl/bin/x64; out/ and dist/ are git-ignored). SDK zip: dist/_cache/nvidia/.
+     - SEEN (run dl12, GT_FSR=12, RTX 4080 SUPER, 3376 x 1380 window): "[dlss] DLSS ready, 2293x1029 to 3440x1543",
+       every 3D frame upscaled, 60 fps, 0 FATAL, Tower hub picture clean and sharp (scratchpad dl12_*.png).
+       The driver's own newer DLSS files are used (Streamline log: "OTA override", NVIDIA app setting on this PC).
+     - OPEN: (a) Streamline warns "presentCommon() was not observed": with manual hooking the swap chain should go
+       through slUpgradeInterface so its Present does Streamline's housekeeping (our Vulkan / second-device present
+       paths never call it: decide where). (b) menu + launcher rows for 11-15, README. (c) downloader for NVIDIA's
+       files into <install>\nvidia (nvngx_dlss.dll is a single file in github.com/NVIDIA/DLSS
+       lib/Windows_x86_64/rel; the sl.*.dll are only inside the 276 MB SDK zip: fetch just those members with HTTP
+       range requests). (d) DLAA and the other modes, a moving scene (ghosting), HDR, fullscreen, FG + DLSS together
+       not tested. (e) FSR 1 fallback ratio above 2 when neither DLSS nor Vulkan is there. (f) install NOT updated.
+  3. Reflex, 4. DLSS Frame Generation: not started.
+     DLSS FINISHED AND INSTALLED (2026-12-13 about 1:15 PM, UNCOMMITTED; backups out/invui_predlss.c,
+     out/setup_predlss.cpp, out/package_predlss.py):
+     - (a) done: sl_up.cpp up_sl_present wraps the window's swap chain with slUpgradeInterface on the first Present
+       and presents through the wrapper (gpu_d3d11.c SWAP_PRESENT at the three window Presents); the Streamline
+       warning is gone. (b) done: menu row has 16 choices, the DLSS ones are skipped unless rs_dlss_can() (a card
+       name with NVIDIA + RTX and up_sl_installed()); launcher kFsr has 16, listed only with HasRtx(); picking a
+       DLSS entry without <install>\nvidia files asks, then runs tools/gt_nvget.py in the worker (WM_APP_NVGET; No
+       or a failure puts Upscaling back to Off). (c) done: tools/gt_nvget.py (NEW, in package.py's tool list) reads
+       4 DLLs out of NVIDIA's Streamline SDK release zip with HTTP range requests (32 MB, 4 s here), size + SHA-256
+       pinned, writes NVIDIA's licence texts + README.txt into nvidia\. (e) done (FSR 1 ratio capped at 2).
+     - Licence files: runtime/src/nis_LICENSE.txt (NEW) and sl/LICENSE.txt are copied by package.py into licenses\.
+       README: features line, settings table row, Credits entry "NVIDIA upscaling".
+     - SEEN: DLAA (11), Quality (12), Balanced (13), Performance (14): ready lines, all 3D frames upscaled, 60 fps,
+       0 FATAL, clean pictures of the Tower hub; no files -> "[dlss] NVIDIA's files are not installed ... FSR 3
+       instead" and FSR 3 runs; DLSS Quality + GT_FG=1 (AMD frame generation): 60 drawn / 120 shown, memory flat
+       at 746 MB over a minute (FSR 3 + FG: 550 MB).
+     - NOT SEEN: Ultra Performance (15), a fast moving scene (ghosting), HDR, real fullscreen, Recomp FG (GT_FG=3),
+       the in-game menu row, the launcher's Display page + its download question (the scripted downloader was run
+       by hand into a scratch folder only), a PC without an RTX card, the player-PC build (gt_build.py with the
+       .cpp file) and the packaged installer.
+     - Install: gauntlet.exe (install_copy.py), launcher.exe, tools\gt_nvget.py copied. NO nvidia folder in the
+       install yet: the launcher asks on the first DLSS pick.
+  3. REFLEX DONE AND INSTALLED (2026-12-13 about 1:45 PM, UNCOMMITTED; backups out/sl_up_prereflex.cpp,
+     out/gpu_d3d11_prereflex.c): GT_REFLEX=1 (On) / 2 (On + Boost). sl_up.cpp: up_sl_load(mode, reflex) loads
+     kFeatureReflex + kFeaturePCL too (mode 0 = Reflex without DLSS), up_sl_start sets the options (now called for
+     every size setting, outside the g_up.ratio block), up_sl_frame() = new frame token + slReflexSleep +
+     SimulationStart marker, up_sl_mark(1/2/3). gpu_d3d11.c flip_impl: mark 1 at its start, mark 2 before
+     bb_present, mark 3 + up_sl_frame after it; g_sl = Streamline in use (Present goes through up_sl_present).
+     Menu row "NVIDIA Reflex" (after Frame generation, Windows), launcher Graphics page row at 605 (only with an
+     NVIDIA card: g_nvidia), same download question as DLSS; gt_nvget.py now fetches 6 files (+ sl.reflex.dll,
+     sl.pcl.dll); README settings table row + Credits.
+     SEEN: "[reflex] NVIDIA Reflex on" (GT_FSR off) and "on + boost" with DLSS Quality, 60 fps, 0 FATAL, no
+     Streamline errors; launcher Display + Graphics pages rendered with out/launch_preview.ps1 (keys 40,13,13 and
+     40,13,40,13): rows in place. NOT MEASURED: input delay (NVIDIA's own table: no gain when the game is not held
+     back by the card, and this game is capped at 60, so the gain is only for cards below 60 fps); with frame
+     generation / the Vulkan present path the sleep still runs but Present is not Streamline's.
+  4. DLSS FRAME GENERATION: PROBED, NOT BUILT YET (2026-12-13 about 2 PM). Standalone probe (scratchpad
+     probe\probe.cpp: slInit, slIsFeatureSupported, slGetFeatureRequirements) on the RTX 4080 SUPER:
+     - Streamline in D3D11 mode: kFeatureDLSS_G -> 28 (eErrorMissingOrInvalidAPI). In Vulkan mode: 0 = supported
+       (also DLSS and Reflex). Streamline takes ONE render API per slInit, so GT_FG = DLSS needs a second way of
+       starting Streamline: renderAPI eVulkan, slSetVulkanInfo, and DLSS upscaling then runs on the Vulkan device
+       too (the shared textures of vk_up.c).
+     - What it asks for on Vulkan: flags 0x1e (D3D12, Vulkan, VSync must be off, Windows hardware GPU scheduling
+       must be on), 2 extra compute queues + 1 extra graphics queue, device extensions VK_NV_optical_flow,
+       VK_KHR_external_semaphore(_win32), VK_KHR_timeline_semaphore, VK_KHR_maintenance4,
+       VK_KHR_external_memory(_win32), VK_KHR_push_descriptor, VK_NVX_binary_import, VK_NVX_image_view_handle,
+       VK_KHR_buffer_device_address; instance: external semaphore / memory capabilities,
+       get_physical_device_properties2; features timelineSemaphore, descriptorIndexing, bufferDeviceAddress,
+       synchronization2; tags depth (0), motion vectors (1), HUD-less colour (2), UI colour + alpha (23); Reflex
+       on Vulkan needs VK_NV_low_latency2 + VK_NV_low_latency. Driver here 621.47, needs 527.64.
+     DLSS FRAME GENERATION BUILT, RUNS, BUT THE MADE FRAMES ARE NOT SEEN YET (2026-12-13 about 2:45 PM,
+     UNCOMMITTED; backups out/*_predlssg.*): GT_FG=4.
+     - Start: gpu_init reads GT_FG=4 -> up_sl_load(0, reflex, vulkan=1): slInit with renderAPI eVulkan, features
+       DLSS_G + Reflex + PCL (Reflex is forced on: needed). DLSS upscaling (GT_FSR 11-15) is then replaced by FSR 3
+       at the same size, with a log line (one API per slInit; DLSS on the Vulkan device = a later step).
+     - vk_dev.c: vkCreateInstance, vkEnumeratePhysicalDevices, vkCreateDevice and the five swap chain calls come
+       from Streamline (up_sl_vk_proc -> its vkGetInstanceProcAddr / vkGetDeviceProcAddr); it adds its extensions,
+       features and queues itself. WITHOUT its vkEnumeratePhysicalDevices its plugins get no instance and crash in
+       a call through an empty pointer (found with the new "FATAL: in other modules:" line of main.c's crash
+       handler + llvm-objdump of sl.common.dll). vk_present.c: surface create / destroy from Streamline too;
+       P.sl = up_sl_fg(): normal swap chain path (no AMD swap chain), final layout PRESENT_SRC, and per frame
+       up_sl_fg_frame(): options (eOn after 4 scene frames, eOff without a scene, eRetainResourcesWhenOff),
+       constants with the real camera (R / eye of VkpScene: clipToPrevClip from the last frame's matrices), tags
+       hud-less colour / vectors / depth as eOnlyValidNow copies in our command buffer. present_path: GT_FG=4 -> nf 4.
+       GT_FG=4 while the game was started with another setting, or no RTX 40: AMD FSR 3 makes the frames (log).
+     - Menu: Frame generation row 4th choice "NVIDIA DLSS" (skipped without rs_dlss_can), launcher 4th entry only
+       with an RTX card, same download question; gt_nvget.py fetches 8 files now (36 MB; + sl.dlss_g.dll,
+       nvngx_dlssg.dll). README rows updated.
+     - SEEN (RTX 4080 SUPER, runs dg / rg): "[dlssg] NVIDIA DLSS frame generation ready (Reflex on)", swap chain
+       made through Streamline ("Requesting swap-chain (3376,1380) with 3 buffers, using 2"), "[dlssg] on", 60 fps,
+       0 FATAL, 0 Streamline errors. Regression runs fine: GT_FG=1 (120 shown), plain, DLSS Quality + Reflex + FG 1,
+       FSR 3 Quality + FG 4.
+     - NOT SEEN: A MADE FRAME. Streamline log: "DLSS-G disabled: window not focused": NVIDIA only makes frames in
+       the ACTIVE window, the test windows open inactive, and Windows refuses SetForegroundWindow from a background
+       start (also with AttachThreadInput; that test switch was removed again). The game logs every 300 frames
+       "[dlssg] on, N pictures shown for the last real frame" (+ a note when the window is not the active one):
+       N = 2 in the user's own started game (out\gauntlet.log in the install) = it works. Also not seen: picture
+       quality of the made frames (vector sign / scale, HUD), HDR, fullscreen, resize, switching GT_FG in game,
+       Windows without hardware GPU scheduling, RTX 20 / 30 cards.
+     - Install updated (gauntlet.exe, launcher.exe, tools\gt_nvget.py); the user's settings.ini untouched (GT_FG=1).
+  - FALCONESS + HYENA SELECT FIGURES, SAME HEAD IN ALL COLOURS (2026-12-13, user: "yellow looks good, red, blue and
+    green not, character selection only"). Cause: the SDXL redraw gave each colour variant its own head (red
+    Falconess: a woman's face instead of the falcon helmet, green: a blob; red / blue / green Hyena: a bear's head).
+    The 3D models in play are fine (checked in the hub, HD and original textures). NEW TOOL tools/hdtex/same_head.py
+    (the Medusa hand fix as a tool: ellipse around the good variant's head pasted into the others, offset measured on
+    the out/hdsrc originals) + list tools/hdtex/select_same_head.txt (Falconess yellow 5ea505f9 -> red 106fab72,
+    blue 581e791b, green 692d213c; Hyena yellow 4d670af9 -> red 39915700, blue 6c5dd5bf, green 2df3ace0). Six
+    pictures replaced in out/hdpack_sel and in the install's textures folder; old ones in out/hdpack_sel_bak_falhye.
+    Seen in game with 4 pads (out/input_sel4.txt, GT_PADS=4, GT_HDTEX=<install>\textures; hud_test_run.py's default
+    out/hdpack alone does NOT show the redrawn figures): all four colours of both figures carry the same head, 0
+    FATAL. Sheet out/hdreview/2026-12-13/01_falconess_hyena_four_colours_same_head.png. THE SHARE ZIP IS STALE AGAIN
+    (six figures changed). Not checked: other colour sets (hooded women, ogres, minotaurs, unicorn knights).
+  - HYENA: REDRAW DROPPED (2026-12-13, user after seeing the same-head result: "falconess looks good now, hyena looks
+    worse; this is how it's supposed to look for all colours" + a picture of the plain 4x figure, hollow eyes and the
+    original's jaw). All four Hyena figures now show the out/hdpack (dedithered 4x) pictures: the four redraws were
+    moved out of out/hdpack_sel into out/hdpack_sel_bak_hyena and the install's textures folder got the out/hdpack
+    files. Seen in game, 4 pads: all four colours are the original painting, 0 FATAL. Sheet
+    out/hdreview/2026-12-13/02_hyena_back_to_4x_all_colours.png. The Hyena line in select_same_head.txt is commented
+    out; when hdpack_sel is ever rebuilt from select_others.txt, leave the four hyena keys out. Falconess keeps the
+    same-head fix. Share zip still stale.
+  - RED FALCONESS: KEPT AS IS (2026-12-13). The user first said the red variant "looks bad, fix it to look like the
+    others"; a recolour of the blue figure was previewed (scratch only), then the user sent the sheet of the four
+    installed figures (yellow, red, blue, green with the same helmet) and said "this looks good keep these". Nothing
+    more was changed: the four Falconess pictures in out/hdpack_sel and in the install stay as after same_head.py.

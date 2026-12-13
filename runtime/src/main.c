@@ -102,6 +102,15 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
         if (v > (uintptr_t)base && v < (uintptr_t)base + 0x2000000) { LOG(" +%llX", (unsigned long long)(v - (uintptr_t)base)); n++; }
     }
     LOG("\n");
+    LOG("FATAL: in other modules:");   /* a crash inside a library (driver, NVIDIA / AMD DLL): who was on the stack there */
+    for (int i = 0, n = 0; sp + i < end && n < 12; i++) {
+        HMODULE m = NULL; char name[MAX_PATH];
+        if (sp[i] < 0x10000 || !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)sp[i], &m) || !m || m == base) continue;
+        if (!GetModuleFileNameA(m, name, sizeof name)) continue;
+        const char *b = strrchr(name, '\\');
+        LOG(" %s+%llX", b ? b + 1 : name, (unsigned long long)(sp[i] - (uintptr_t)m)); n++;
+    }
+    LOG("\n");
     ExitProcess(3);
 }
 
@@ -272,6 +281,7 @@ uint32_t gt_frame_need(void) {
 /* Culling (lift.py SOURCE_PATCHES on 94A80): g_cull_x widens the game's 4:3 side planes to the widescreen view
  * (set by gpu_d3d11.c), g_cull_far scales its far distance (GT_DRAWDIST = percent, 100..400). */
 float g_cull_x = 1.0f, g_cull_far = 1.0f;
+int g_item_boss_x1;   /* cheat GT_BOSSTIMER (hle.c, lift.py SOURCE_PATCHES_ANY) */
 float g_cam_live[3] = {1.0f, 0.0f, 0.0f};   /* live camera (hle.c fill_state): zoom factor on top of GT_ZOOM, picture shift x and y in half screens */
 float g_cull_zoom = 1.0f;   /* 1 / camera zoom (GT_ZOOM, set each frame by gpu_d3d11.c): wider side, top and bottom planes, longer far distance */
 

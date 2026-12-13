@@ -32,6 +32,8 @@ WRONG = "This is another game or version. Project Gauntlet needs Gauntlet: Dark 
 # overflow wraps, no FMA fusion (float results must match the guest bit for bit).
 CFLAGS = ["-O2", "-fno-tree-slp-vectorize", "-g", "-w", "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-fno-math-errno",
           "-D_CRT_SECURE_NO_WARNINGS"]
+# the runtime's one C++ file (sl_up.cpp): compiled by the same clang (it goes by the file name), no C++ library needed
+CXXFLAGS = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
 LIBS = ["-l" + lib for lib in ("winmm", "user32", "gdi32", "d3d11", "dxgi", "dxguid", "d3dcompiler", "shlwapi", "winhttp",
                                "shell32", "advapi32", "ole32", "windowscodecs")]
 
@@ -283,9 +285,9 @@ def main():
     os.makedirs(rt_obj)
     items = [(os.path.join(lifted, f), os.path.join(lifted, f[:-2] + ".o"), CFLAGS + ["-I" + inc])
              for f in sorted(os.listdir(lifted)) if f.endswith(".c")]
-    items += [(os.path.join(src_dir, f), os.path.join(rt_obj, f[:-2] + ".o"),
-               CFLAGS + ["-I" + inc, "-I" + src_dir, f'-DGT_VERSION="{a.version}"'])
-              for f in sorted(os.listdir(src_dir)) if f.endswith(".c")]
+    items += [(os.path.join(src_dir, f), os.path.join(rt_obj, os.path.splitext(f)[0] + ".o"),
+               CFLAGS + ["-I" + inc, "-I" + src_dir, f'-DGT_VERSION="{a.version}"'] + (CXXFLAGS if f.endswith(".cpp") else []))
+              for f in sorted(os.listdir(src_dir)) if f.endswith((".c", ".cpp"))]
     step(f"Compiling {len(items)} files with {jobs} jobs (1 to 3 minutes)")
     compile_all(jobs, cc, items)
 

@@ -1321,6 +1321,30 @@ void x86_hle(X86Context *c, uint32_t va) {
                 }
             }
         }
+        {   /* GT_BOSSTIMER=1 (cheat, GitHub issue #10): in a boss fight the game runs a used item's time down 3 times
+             * as fast (634D0, see lift.py SOURCE_PATCHES_ANY); with the cheat it runs at the normal rate there. */
+            static int bgen = -1; extern int g_rs_gen, g_item_boss_x1;
+            if (bgen != g_rs_gen) { bgen = g_rs_gen; const char *e = getenv("GT_BOSSTIMER"); g_item_boss_x1 = e && *e == '1'; }
+            /* GT_PUPLOG=1 (test): once a second, player 1's running items (slot:time) and the boss words the item
+             * update reads. GT_PUPLOG=2 also switches held items ON, so a scripted run has timers to watch. */
+            static int plog = -1; static double plast;
+            if (plog < 0) { const char *e = getenv("GT_PUPLOG"); plog = e ? atoi(e) : 0; }
+            if (plog && RD32(0xBD4D60u) == 0x4010u) {
+                double now = sched_now_100ns() / 1e7;
+                uint32_t p = 0xBB4F60u;
+                if (plog >= 2) for (int k = 0; k < 31; k++) if (g_mem[p + 0x330 + k] == 1 && RD32(p + 0x130 + k * 0x10)) g_mem[p + 0x330 + k] = 2;
+                if (now - plast >= 1.0) {
+                    plast = now;
+                    char line[200]; int n = 0;
+                    for (int k = 0; k < 31 && n < 150; k++) {
+                        uint32_t tb = RD32(p + 0x130 + k * 0x10); float t; memcpy(&t, &tb, 4);
+                        if (g_mem[p + 0x330 + k] == 2 && t > 0) n += snprintf(line + n, sizeof line - n, " %d:%.2f", k, t);
+                    }
+                    line[n] = 0;
+                    LOG("[pup] t=%.2f boss %d active %u hold %u cheat %d items%s\n", now, (int32_t)RD32(0xBED088u), RD32(0x1341FCu), RD32(0x134200u), g_item_boss_x1, line);
+                }
+            }
+        }
         {   /* GT_ALLCHARS=1 (cheat): every secret character can be picked. The game's useable_class (74E70) allows
              * class numbers 8 and up only when bit (class - 8) of the word at player + 0xBF0 is set; the cheat keeps
              * the low eight bits set in all four player slots (the select screen runs before a slot has joined). */

@@ -33,6 +33,8 @@
 #endif
 
 static float g_scale = 0; /* GT_SCALE=1..8: host render-target scale over the guest resolution; 0 = from the monitor */
+#include "nis.h"
+static int g_nis;       /* GT_FSR=8 to 10: NVIDIA Image Scaling does the enlarging (same sizes as FSR 1; g_fsr holds the ratio) */
 static float g_fsr = 0;   /* GT_FSR=1 Quality, 2 Balanced, 3 Performance: the window has this many times the lines drawn; 0 = off */
 static float g_mipbias = 0;
 static int g_msaa = 4;    /* GT_MSAA=1/2/4/8: samples per pixel on host render targets */
@@ -292,6 +294,7 @@ static const char *rcas_ps_src =
     "  float3 mn = min(min(b, d), min(f, h)), mx = max(max(b, d), max(f, h));\n"
     "  float3 lo = -mn / max(4 * mx, 1e-5), hi = (1 - mx) / min(4 * mn - 4, -1e-5), w3 = max(lo, hi);\n"
     "  float w = max(-0.1875, min(max(w3.r, max(w3.g, w3.b)), 0)) * lerp(0.6, 1, pp.x);\n"
+    "#ifdef NO_SHARPEN\n  w = 0;\n#endif\n"                                 /* after NIS, which sharpens while it scales */
     "  float3 c = saturate((w * (b + d + f + h) + e) / (4 * w + 1));\n"
     "  if (pp.z > 0) {\n"
     "    float sl = sin(uv.y * pp.w * 3.14159265); sl = 0.62 + 0.38 * sl * sl;\n"
@@ -541,7 +544,19 @@ static struct {
     float ratio, jx, jy, clear[4], clear_z; uint32_t n, last;
     Surface lo, *full; ZSurface lz, *fz; LARGE_INTEGER t;
     ID3D11RenderTargetView *react;            /* how much of a pixel is see-through: no motion vector fits it, so old frames count less there */
+    int dlss;                                 /* GT_FSR=11 to 15: NVIDIA DLSS does it (sl_up.cpp; 1 DLAA, 2 Quality, 3 Balanced, 4 Performance, 5 Ultra Performance) */
 } g_up;
+#ifdef _WIN32   /* the two upscalers do the same job with the same textures (vk_up.h) */
+#define up_size(w, h, ow, oh, t) (g_up.dlss ? up_sl_size(w, h, ow, oh, t) : up_vk_size(w, h, ow, oh, t))
+#define up_jitter(i, x, y) (g_up.dlss ? up_sl_jitter(i, x, y) : up_vk_jitter(i, x, y))
+#define up_run(f) (g_up.dlss ? up_sl_run(f) : up_vk_run(f))
+#define UP_NAME (g_up.dlss == 1 ? "DLAA" : g_up.dlss ? "DLSS" : "FSR 3")
+static int g_sl;                              /* NVIDIA Streamline is in use (DLSS or Reflex): Present goes through it */
+static int g_slvk;                            /* ... on the Vulkan device, for DLSS frame generation (GT_FG=4) */
+#define SWAP_PRESENT(sw) (g_sl ? up_sl_present(sw, 0, 0) : IDXGISwapChain_Present(sw, 0, 0))
+#else
+#define SWAP_PRESENT(sw) IDXGISwapChain_Present(sw, 0, 0)
+#endif
 
 static ID3D11RenderTargetView *fx_mat_rtv(Surface *s);
 /* The scene's shift of this frame in guest pixels. Only the vertex shader gets it: everything that reads the viewport
@@ -2362,7 +2377,7 @@ static DWORD WINAPI pc_thread(void *arg) {
                     ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_pc.slot[k].tex);
                     ID3D11Texture2D_Release(bb);
                     QueryPerformanceCounter(&c1);
-                    IDXGISwapChain_Present(swap, 0, 0);
+                    SWAP_PRESENT(swap);
                     QueryPerformanceCounter(&c2);
                     g_pc.t_copy += (double)(c1.QuadPart - c0.QuadPart) * 1000.0 / f.QuadPart;
                     { double pr = (double)(c2.QuadPart - c1.QuadPart) * 1000.0 / f.QuadPart; g_pc.t_pres += pr; if (pr > 2.0) g_pc.n_slow++; }
@@ -2907,7 +2922,7 @@ static void present_path(void) {
     static int gen = -1, want, fg, broken, vk_stay; extern int g_rs_gen;
     if (gen != g_rs_gen) {
         const char *e = getenv("GT_PRESENT"), *f = getenv("GT_FG"), *ip = getenv("GT_INTERP");
-        int nf = ip && *ip == '1' ? 2 : f && (*f == '1' || *f == '2') ? *f - '0' : 0, w = nf || (e && (*e == 'v' || *e == 'V'));
+        int nf = ip && *ip == '1' ? 2 : f && (*f == '1' || *f == '2' || *f == '4') ? *f - '0' : 0, w = nf || (e && (*e == 'v' || *e == 'V'));   /* 4: NVIDIA DLSS (vk_present.c) */
         if (f && *f == '3') {   /* Recomp at the screen's rate needs DXGI (its pacer); with blur or FSR 3 upscaling AMD's makes the frames */
             nf = blur_on() || g_up.want ? 1 : 0;
             w = nf;
@@ -2962,7 +2977,7 @@ static void bb_resize(UINT w, UINT h) {
 
 static void bb_present(void) {
 #ifndef _WIN32
-    if (swap) { IDXGISwapChain_Present(swap, 0, 0); return; }
+    if (swap) { SWAP_PRESENT(swap); return; }
 #else
     if (g_pc.on && swap) pc_present();
     else if (swap) {
@@ -2976,7 +2991,7 @@ static void bb_present(void) {
             }
             if (g_hdr.rtv) hdr_convert(g_hdr.real_srv, g_hdr.rtv, g_hdr.d3);
         }
-        IDXGISwapChain_Present(swap, 0, 0);
+        SWAP_PRESENT(swap);
     }
     g_hdr.d3 = 0;
     hdr_check();
@@ -3012,6 +3027,15 @@ void gpu_init(void) {
         static const float k[8] = {0, 1.5f, 1.7f, 2.0f, 1.0f, 1.5f, 1.7f, 2.0f};
         int m = atoi(getenv("GT_FSR"));
         if (m > 0 && m < 4) g_fsr = k[m];
+        if (m >= 8 && m <= 10) { g_fsr = k[m - 7]; g_nis = 1; }   /* NIS Quality, Balanced, Performance */
+        if (m >= 11 && m <= 15) {                                 /* NVIDIA DLSS: DLAA, Quality, Balanced, Performance, Ultra Performance */
+            static const float kd[5] = {1.0f, 1.5f, 1.724f, 2.0f, 3.0f};
+#ifdef _WIN32
+            g_up.ratio = kd[m - 11]; g_up.dlss = m - 10;          /* without DLSS (card, driver, files): FSR 3 at that size */
+#else
+            g_fsr = m > 11 ? (kd[m - 11] > 2 ? 2 : kd[m - 11]) : 0;
+#endif
+        }
         if (m > 3 && m < 8) {
 #ifdef _WIN32
             g_up.ratio = k[m];
@@ -3062,6 +3086,16 @@ void gpu_init(void) {
         if (want > 0 && !card) LOG("[gpu] GT_GPU=%d: no such graphics card, Windows picks\n", want);
     }
 #endif
+#ifdef _WIN32
+    {   /* NVIDIA Streamline (DLSS, Reflex) starts before the device */
+        const char *e = getenv("GT_REFLEX"), *f = getenv("GT_FG");
+        int reflex = e ? atoi(e) : 0, slvk = f && *f == '4';   /* GT_FG=4, DLSS frame generation: Streamline on the Vulkan device (see vk_up.h) */
+        if (slvk && g_up.dlss) { g_up.dlss = 0; LOG("[gpu] DLSS upscaling does not run together with DLSS frame generation yet: FSR 3 upscaling\n"); }
+        int ok = (g_up.dlss || reflex > 0 || slvk) && up_sl_load(g_up.dlss, reflex > 2 ? 2 : reflex > 0 ? reflex : 0, slvk);
+        if (!ok) g_up.dlss = 0;
+        g_slvk = ok && slvk; g_sl = ok;
+    }
+#endif
     HRESULT hr = D3D11CreateDeviceAndSwapChain(card, card ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, NULL, flags, NULL, 0,
                                                D3D11_SDK_VERSION, &sd, &swap, &dev, NULL, &ctx);
     if (FAILED(hr) && card) {
@@ -3072,18 +3106,20 @@ void gpu_init(void) {
     if (card) IDXGIAdapter_Release(card);
     if (FAILED(hr)) { LOG("[gpu] D3D11CreateDeviceAndSwapChain failed %08lX\n", hr); return; }
 #ifdef _WIN32
+    if (g_sl && !up_sl_start(dev, ctx)) g_up.dlss = 0;
+    g_sl = g_up.dlss || up_sl_reflex() || g_slvk;
     if (g_up.ratio > 0) {     /* FSR 3: the scene has its own smaller surface, everything else the monitor's size */
         MONITORINFO mi = {sizeof mi};
         GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi);
-        if (up_vk_available(dev, ctx)) {
+        if (g_up.dlss || up_vk_available(dev, ctx)) {
             g_up.want = 1; g_up.clear_z = 1; g_msaa = 1;
             g_scale = (mi.rcMonitor.bottom - mi.rcMonitor.top) / 448.0f;
             if (g_scale < 1) g_scale = 1;
             if (g_scale > 6) g_scale = 6;
             g_mipbias = -log2f(g_up.ratio) - 1;
-            LOG("[gpu] FSR 3: drawing %d lines for a monitor of %d\n", (int)(host_px(448) / g_up.ratio), (int)(mi.rcMonitor.bottom - mi.rcMonitor.top));
+            LOG("[gpu] %s: drawing %d lines for a monitor of %d\n", UP_NAME, (int)(host_px(448) / g_up.ratio), (int)(mi.rcMonitor.bottom - mi.rcMonitor.top));
         } else {
-            g_fsr = g_up.ratio > 1 ? g_up.ratio : 0;
+            g_fsr = g_up.ratio > 2 ? 2 : g_up.ratio > 1 ? g_up.ratio : 0;
             LOG("[gpu] FSR 3 is not available here: %s\n", g_fsr ? "FSR 1 instead" : "MSAA as set");
         }
     }
@@ -3095,7 +3131,7 @@ void gpu_init(void) {
         if (g_scale < 1) g_scale = 1;
         if (g_scale > 6) g_scale = 6;
         g_mipbias = -log2f(g_fsr);      /* the detail of the size the window shows */
-        LOG("[gpu] FSR 1: drawing %d lines for a monitor of %d\n", host_px(448), (int)(mi.rcMonitor.bottom - mi.rcMonitor.top));
+        LOG("[gpu] %s: drawing %d lines for a monitor of %d\n", g_nis ? "NIS" : "FSR 1", host_px(448), (int)(mi.rcMonitor.bottom - mi.rcMonitor.top));
     }
     if (!g_scale) {   /* auto: enough to cover the monitor's height (the 448-line safe area fills it) */
         MONITORINFO mi = {sizeof mi};
@@ -4575,6 +4611,7 @@ static void bb_prepare(void) {
 /* The game's picture into the viewport vp of the bound target (all other state is set by present_srv). With GT_FSR and a
  * viewport larger than the picture: FXAA at the picture's size, EASU, RCAS. */
 static void present_game(ID3D11ShaderResourceView *srv, const D3D11_VIEWPORT *vp) {
+    static ID3D11PixelShader *nis, *nis_last; static ID3D11Texture2D *nis_t[2]; static ID3D11ShaderResourceView *nis_srv[2]; static ID3D11Buffer *nis_cb; static int nis_failed;
     static ID3D11PixelShader *easu, *rcas; static FxTex big, aa; static int bw, bh, aw, ah, failed; static ID3D11Buffer *fxaa_cb;
     ID3D11ShaderResourceView *none = NULL;
     ID3D11Texture2D *t = NULL; D3D11_TEXTURE2D_DESC d;
@@ -4613,12 +4650,38 @@ static void present_game(ID3D11ShaderResourceView *srv, const D3D11_VIEWPORT *vp
             ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &big.rtv, NULL);
             ID3D11DeviceContext_ClearRenderTargetView(ctx, big.rtv, black);
             ID3D11DeviceContext_RSSetViewports(ctx, 1, vp);
-            ID3D11DeviceContext_PSSetShader(ctx, easu, NULL, 0);
+            if (g_nis && !nis && !nis_failed) {   /* NIS (nis.h): its shader, the two filter tables, the last pass without RCAS */
+                size_t n = strlen(rcas_ps_src) + 32; char *last = malloc(n);
+                snprintf(last, n, "#define NO_SHARPEN 1\n%s", rcas_ps_src);
+                ID3DBlob *a = compile(nis_ps_src, "ps_5_0"), *b = compile(last, "ps_5_0");
+                free(last);
+                if (a) { ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(a), ID3D10Blob_GetBufferSize(a), NULL, &nis); ID3D10Blob_Release(a); }
+                if (b) { ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &nis_last); ID3D10Blob_Release(b); }
+                for (int i = 0; i < 2; i++) {
+                    D3D11_TEXTURE2D_DESC td = {2, 64, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+                    D3D11_SUBRESOURCE_DATA sd = {i ? kNisCoefUsm : kNisCoefScale, 8 * sizeof(float), 0};
+                    if (SUCCEEDED(ID3D11Device_CreateTexture2D(dev, &td, &sd, &nis_t[i])))
+                        ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)nis_t[i], NULL, &nis_srv[i]);
+                }
+                D3D11_BUFFER_DESC bd = {48, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+                ID3D11Device_CreateBuffer(dev, &bd, NULL, &nis_cb);
+                if (!nis || !nis_last || !nis_srv[0] || !nis_srv[1] || !nis_cb) { nis_failed = 1; LOG("[gpu] NIS failed: FSR 1 instead\n"); }
+                else LOG("[gpu] NIS ready\n");
+            }
+            int use_nis = g_nis && !nis_failed;
+            if (use_nis) {   /* sharpness: 0.4 with the Sharpen setting off, up to 0.8 (NVIDIA's own default is 0.5) */
+                float k[12]; nis_config(0.4f + 0.4f * post_pp[0], k);
+                ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)nis_cb, 0, NULL, k, 0, 0);
+                ID3D11DeviceContext_PSSetConstantBuffers(ctx, 1, 1, &nis_cb);
+                ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 2, nis_srv);
+            }
+            ID3D11DeviceContext_PSSetShader(ctx, use_nis ? nis : easu, NULL, 0);
             ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
             ID3D11DeviceContext_Draw(ctx, 3, 0);
             ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &none);
+            if (use_nis) { ID3D11ShaderResourceView *no2[2] = {NULL, NULL}; ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 2, no2); }
             ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &bb_rtv, NULL);
-            ID3D11DeviceContext_PSSetShader(ctx, rcas, NULL, 0);
+            ID3D11DeviceContext_PSSetShader(ctx, use_nis ? nis_last : rcas, NULL, 0);
             srv = big.srv;
         }
     }
@@ -5514,14 +5577,14 @@ static int up_init(void) {
 
 static void up_off(void) {
     g_up.want = 0;
-    LOG("[gpu] FSR 3 upscaling stopped: full size from now on\n");
+    LOG("[gpu] %s upscaling stopped: full size from now on\n", UP_NAME);
 }
 
 static int up_start(void) {
     Surface *s = cur_rt, *l = &g_up.lo;
     int w = (int)(s->hw / g_up.ratio + 0.5f), h = (int)(s->hh / g_up.ratio + 0.5f);
     ID3D11Texture2D *t[UP_N];
-    if (!up_init() || !up_vk_size(w, h, s->hw, s->hh, t)) { up_off(); return 0; }
+    if (!up_init() || !up_size(w, h, s->hw, s->hh, t)) { up_off(); return 0; }
     for (int i = 0; i < UP_N; i++) if (g_upt.t[i].tex != t[i]) { mv_wrap(&g_upt.t[i], t[i]); g_up.last = 0; }
     if (l->hw != w || l->hh != h) {
         FxTex x = { l->tex, l->rtv, l->srv };
@@ -5533,7 +5596,7 @@ static int up_start(void) {
     l->addr = s->addr; l->w = s->w; l->h = s->h; l->k = s->k; l->last_frame = frame_no;
     g_up.lz.w = s->w; g_up.lz.h = s->h;
     g_up.full = s; g_up.fz = cur_zs;
-    up_vk_jitter(g_up.n++, &g_up.jx, &g_up.jy);
+    up_jitter(g_up.n++, &g_up.jx, &g_up.jy);
     ID3D11DeviceContext_ClearRenderTargetView(ctx, l->rtv, g_up.clear);
     ID3D11DeviceContext_ClearDepthStencilView(ctx, g_up.lz.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, g_up.clear_z, 0);
     const float zero[4] = {0};
@@ -5561,7 +5624,7 @@ static void up_finish(void) {
     if (ok) {
         ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_upt.t[UP_COLOR].tex, (ID3D11Resource *)l->tex);
         UpFrame u = { g_up.jx, g_up.jy, st->znear, st->zfar, st->fov, ms < 100 ? ms : 100, st->reset || g_up.last + 1 != frame_no };
-        ok = up_vk_run(&u);
+        ok = up_run(&u);
         if (ok) g_up.last = frame_no; else up_off();
     }
     /* into the full surface, with its depth */
@@ -5732,6 +5795,9 @@ static void touch_draw(void) {}
 static void flip_impl(uint32_t addr) {
     if (!ready()) return;
     frame_no++;
+#ifdef _WIN32
+    if (g_sl) up_sl_mark(1);
+#endif
     if (frame_no % 30 == 0 && hdtex_over_budget()) {
         /* HD textures past the VRAM budget: drop cache entries idle for 3 s so their HD views can be freed */
         for (int i = 0; i < TEX_CACHE; i++) {
@@ -5809,7 +5875,13 @@ static void flip_impl(uint32_t addr) {
     touch_draw();
     hdr_levels();
     if (s && g_hdr.test > 0 && frame_no % g_hdr.test == 0 && (int)frame_no >= shot_from) hdr_test();
+#ifdef _WIN32
+    if (g_sl) up_sl_mark(2);
     bb_present();
+    if (g_sl) { up_sl_mark(3); up_sl_frame(); }   /* Reflex: the driver holds the next frame back here */
+#else
+    bb_present();
+#endif
     last_flip_tick = GetTickCount();
     if (frame_no % 300 == 0) {
         static DWORD t0;

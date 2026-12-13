@@ -52,10 +52,11 @@ def main():
     if "runtime" in what:
         rt = os.path.join(OUT, "rt")
         os.makedirs(rt, exist_ok=True)
-        srcs = sorted(glob.glob(os.path.join(SRC, "*.c")))
-        rt_objs = [os.path.join(rt, os.path.basename(f)[:-2] + ".o") for f in srcs]
+        srcs = sorted(glob.glob(os.path.join(SRC, "*.c")) + glob.glob(os.path.join(SRC, "*.cpp")))   # sl_up.cpp: the one C++ file
+        rt_objs = [os.path.join(rt, os.path.splitext(os.path.basename(f))[0] + ".o") for f in srcs]
         flags = [f for f in gt_build.CFLAGS if f != "-w"] + ["-Wall", "-Wno-unused-function", "-Wno-missing-braces"]
-        gt_build.compile_all(a.jobs, cc, [(f, o, flags + [INC, "-I" + SRC]) for f, o in zip(srcs, rt_objs)])
+        gt_build.compile_all(a.jobs, cc, [(f, o, flags + [INC, "-I" + SRC] + (gt_build.CXXFLAGS if f.endswith(".cpp") else []))
+                                          for f, o in zip(srcs, rt_objs)])
         exe = os.path.join(OUT, "gauntlet.exe")
         link(cc, ["-static", "-g", "-o", exe] + rt_objs + objs("lifted") + gt_build.LIBS)
         code, out = gt_build.run([os.path.join(bin_dir, "llvm-nm.exe"), "--numeric-sort", exe])

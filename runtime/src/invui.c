@@ -2783,6 +2783,7 @@ static struct {
     int tried, ready, log;
     char entry[4][8];        /* name-entry lines the game drew this frame (mode 400B, y 340), in drawing order */
     int entry_n; uint32_t entry_frame; int entry_slot;
+    char entry_typed[4];     /* that line is a name being typed (slot by slot), not a finished name */
     char cap[3][64]; int cap_y[3], cap_n; uint32_t cap_frame;   /* caption lines the game drew this frame (see below) */
     char lvname[40]; int lv_epoch; uint32_t lv_frame;          /* level title (centre section), level load it belongs to */
     int menu, on_menus;      /* this frame is a 2D screen (select, name entry, stats); GT_HUDMENUS=0 hides the bar there */
@@ -2958,7 +2959,7 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
             if (g_hud.entry_frame != g_frame_id) { g_hud.entry_frame = g_frame_id; g_hud.entry_n = 0; g_hud.entry_slot = 99; }
             int slot = tx == -64 ? -1 : (tx - 8) / 18;
             if (slot < 0 || slot <= g_hud.entry_slot) {            /* a new line starts */
-                if (g_hud.entry_n < 4) memset(g_hud.entry[g_hud.entry_n++], 0, 8);
+                if (g_hud.entry_n < 4) { g_hud.entry_typed[g_hud.entry_n] = slot >= 0; memset(g_hud.entry[g_hud.entry_n++], 0, 8); }
             }
             char *e = g_hud.entry[g_hud.entry_n - 1];
             if (slot < 0) snprintf(e, 8, "%s", s);
@@ -3593,14 +3594,20 @@ static void draw_hud(void) {
             hud_text(g_hud.cap[ord[i]], cx, y, sz, 1, 1.0f, 0.97f, 0.90f, 1.0f);
     }
     if (gothic) { draw_hud_gothic(active); return; }   /* the player panels of the Gothic style; below: the Classic ones */
-    int entry_i = 0, entry_ok = g_hud.entry_frame + 1 >= g_frame_id;
+    int entry_i = 0, entry_ok = g_hud.entry_frame + 1 >= g_frame_id, n_act = 0, act_i = 0;
+    for (int port = 0; port < 4; port++) n_act += active[port];
+    int entry_all = entry_ok && g_hud.entry_n == n_act;          /* one line per panel: line k is the k-th player's */
     for (int port = 0; port < 4; port++) {
         if (!active[port]) continue;
         uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
         float cx = g_hud_off[port] + HUD_X0 + (kPanelU[port] + HUD_PANEL_U * 0.5f) * HUD_U2X, y0 = HUD_Y0;
         char name[24], buf[16];
         read_guest_cstr(pl + OFF_PL_NAME, name, sizeof name);
-        if (!name[0] && entry_ok && entry_i < g_hud.entry_n) snprintf(name, sizeof name, "%s", g_hud.entry[entry_i++]);
+        /* While a name is typed the game stores the accepted letters in the player's name already: the line it
+         * draws (letter being picked, END box, empty slots) is shown, not that half name. */
+        if (entry_all && g_hud.entry_typed[act_i]) snprintf(name, sizeof name, "%s", g_hud.entry[act_i]);
+        else if (!name[0] && entry_ok && entry_i < g_hud.entry_n) snprintf(name, sizeof name, "%s", g_hud.entry[entry_i++]);
+        act_i++;
         for (char *q = name + 1; *q; q++) *q = (char)tolower((unsigned char)*q);
         uint32_t hb = RD32(pl + OFF_PL_HEALTH); float hp; memcpy(&hp, &hb, 4);
         float mx = hud_max_health(pl);
@@ -3673,8 +3680,24 @@ static void draw_hud(void) {
  * ========================================================================= */
 enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET, RS_HDMOV, RS_GPU };
 #define RS_RESTART 1
-typedef struct { const char *label, *key, *help; int n; const char *names[8], *vals[8]; int def, flags, type, idx; } RsRow;
+typedef struct { const char *label, *key, *help; int n; const char *names[16], *vals[16]; int def, flags, type, idx; } RsRow;
 typedef struct { const char *title; const RsRow *rows; int n; } RsMenu;
+#ifdef _WIN32
+/* DLSS can be picked: an NVIDIA RTX card is in the PC and NVIDIA's files are in <game>\nvidia (the launcher gets them) */
+static int rs_dlss_can(void) {
+    extern char g_gpu_names[4][96];
+    extern int up_sl_installed(void);
+    static int can = -1;
+    if (can < 0) {
+        can = 0;
+        for (int k = 0; k < 4; k++) if (strstr(g_gpu_names[k], "NVIDIA") && strstr(g_gpu_names[k], "RTX")) can = 1;
+        can = can && up_sl_installed();
+    }
+    return can;
+}
+#else
+static int rs_dlss_can(void) { return 0; }
+#endif
 
 /* Quality: each preset sets these keys ("" = the default). The launcher has the same table (setup.cpp kPresets). */
 static const char *const kRsPresetKeys[] = { "GT_FSR", "GT_SCALE", "GT_MSAA", "GT_ANISO", "GT_FX", "GT_FOG" };
@@ -3705,12 +3728,15 @@ static const RsRow kRsDisplay[] = {
       { "", "1", "2", "3", "4" }, 0, RS_RESTART, RS_GPU },
     { "Graphics API", "GT_PRESENT", "How the picture reaches the screen. Auto: DirectX 11, and Vulkan when frame generation or FSR 3 need it", 2,
       { "Auto", "Vulkan" }, { "", "vulkan" }, 0 },
-    { "FSR upscaling", "GT_FSR", "FSR 1: faster, for slow cards. FSR 3: smoothest picture, instead of MSAA", 8,
-      { "Off", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 3 Native", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance" },
-      { "", "1", "2", "3", "4", "5", "6", "7" }, 0, RS_RESTART },
+    /* the DLSS choices are only offered on an NVIDIA RTX card with NVIDIA's files installed (rs_dlss_can) */
+    { "Upscaling", "GT_FSR", "FSR 1 / NIS: faster, any card. FSR 3 or NVIDIA DLSS (RTX cards; its files come with the launcher): smoothest, instead of MSAA", 16,
+      { "Off", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 3 Native", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance",
+        "NIS Quality", "NIS Balanced", "NIS Performance", "NVIDIA DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance" },
+      { "", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15" }, 0, RS_RESTART },
 #else
-    { "FSR upscaling", "GT_FSR", "Draws fewer pixels and scales up (faster; replaces Resolution)", 4, { "Off", "Quality", "Balanced", "Performance" },
-      { "", "1", "2", "3" }, 0, RS_RESTART },
+    { "Upscaling", "GT_FSR", "Draws fewer pixels and scales up (faster; replaces Resolution). AMD FSR 1 or NVIDIA NIS, any card", 7,
+      { "Off", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "NIS Quality", "NIS Balanced", "NIS Performance" },
+      { "", "1", "2", "3", "8", "9", "10" }, 0, RS_RESTART },
 #endif
     { "Draw distance", "GT_DRAWDIST", "How far the world is drawn", 4, { "Normal", "Far", "Very far", "Max" },
       { "", "150", "200", "300" }, 0, RS_RESTART },
@@ -3738,8 +3764,17 @@ static const RsRow kRsEffects[] = {
 };
 static const RsRow kRsGraphics[] = {
 #if defined(_WIN32)
+#ifdef _WIN32   /* NVIDIA DLSS is only offered on an RTX card with NVIDIA's files (rs_dlss_can); it starts with the game */
+    { "Frame generation", "GT_FG", "Frames between the game's 60. AMD FSR 3 / NVIDIA DLSS (RTX 40+, next start): one. Recomp: one each refresh", 4,
+      { "Off", "AMD FSR 3", "Recomp", "NVIDIA DLSS" }, { "", "1", "3", "4" }, 0 },
+#else
     { "Frame generation", "GT_FG", "Frames between the game's 60. AMD FSR 3: one (120 Hz). Recomp: one each refresh, from the 3D scene", 3,
       { "Off", "AMD FSR 3", "Recomp" }, { "", "1", "3" }, 0 },
+#endif
+#ifdef _WIN32
+    { "NVIDIA Reflex", "GT_REFLEX", "Less input delay on NVIDIA cards when the card cannot hold 60 fps (its files come with the launcher)", 3,
+      { "Off", "On", "On + Boost" }, { "", "1", "2" }, 0, RS_RESTART },
+#endif
     { "HDR", "GT_HDR", "Brighter fire and lights on a screen with Windows HDR on (not with AMD FSR 3 frame generation)", 2,
       { "Off", "On" }, { "", "1" }, 0 },
     { "HDR paper white", "GT_HDRWHITE", "How bright white is with HDR (Auto: as Windows shows SDR)", 6,
@@ -3789,6 +3824,7 @@ static const RsRow kRsCheats[] = {
     { "Open all Tower gates", "GT_CRYSTALS", "All crystals", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "All shards and runes", "GT_SHARDS", "Unlocks the final worlds", 2, { "Off", "On" }, { "", "7FE" }, 0 },
     { "Unlock all characters", "GT_ALLCHARS", "Secret characters on the select screen", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Normal item timers at bosses", "GT_BOSSTIMER", "Items last as long as elsewhere (game: 3 times shorter)", 2, { "Off", "On" }, { "", "1" }, 0 },
 };
 #define RS_N(a) ((int)(sizeof a / sizeof a[0]))
 static const RsMenu kRsMenus[] = {
@@ -3885,6 +3921,10 @@ static void rs_change(const RsRow *r, int step) {
         extern char g_gpu_names[4][96];
         while (i > 0 && !g_gpu_names[i - 1][0]) i = (i + step + r->n) % r->n;
     }
+    if (!strcmp(r->key, "GT_FSR") && step && !rs_dlss_can())
+        while (atoi(r->vals[i]) >= 11) i = (i + step + r->n) % r->n;
+    if (!strcmp(r->key, "GT_FG") && step && !rs_dlss_can())
+        while (atoi(r->vals[i]) == 4) i = (i + step + r->n) % r->n;
 #endif
     if (r->type == RS_HDTEX) {
         char folder[512];

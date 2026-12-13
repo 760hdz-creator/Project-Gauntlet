@@ -219,6 +219,11 @@ void x86_hook(X86Context *c, uint32_t va) {
                 memcpy(ls[i], v, sizeof v);
             }
         }
+        {   /* player 1's class under the cursor (+0x10, the number useable_class 74E70 tests) and the unlock word (+0xBF0) */
+            static uint32_t lc = 0xFFFFFFFFu;
+            uint32_t c = RD32(0xBB4F60 + 0x10) | (uint32_t)RD16(0xBB4F60 + 0xBF0) << 16;
+            if (c != lc) { lc = c; LOG("[select] t=%.1f p1 class %u type %u unlock word %04X\n", sched_now_100ns() / 1e7, c & 0xFFFF, RD32(0xBB4F60 + 0x8), c >> 16); }
+        }
         if (memcmp(cur, last, sizeof cur)) {
             LOG("[select] t=%.1f e8 %X %X %X %X  f84 %X f7c %X\n", sched_now_100ns() / 1e7, cur[0], cur[1], cur[2], cur[3], cur[4], cur[5]);
             memcpy(last, cur, sizeof cur);
@@ -621,9 +626,18 @@ static void fill_state(uint32_t dst, int port) {
             }
         }
     }
+    /* L3 + R3 pressed together (both sticks clicked) open / close RECOMP SETTINGS, like F1. The game does not see the
+     * two clicks. */
+    if (port >= 0 && port < 4) {
+        static int both_prev[4];
+        int both = (h.Gamepad.wButtons & 0x00C0) == 0x00C0;
+        if (both && !both_prev[port]) invui_rs_toggle(port);
+        both_prev[port] = both;
+        if (both) h.Gamepad.wButtons &= (uint16_t)~0x00C0u;
+    }
     /* Live camera (gpu_d3d11.c zoom_frame): while the left stick is held down (L3), the right stick moves the picture
-     * and the triggers zoom (LT out, RT in); L3 + R3 goes back to the set view. The game and the item wheel do not see
-     * the right stick, R3 and the triggers meanwhile. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home resets.
+     * and the triggers zoom (LT out, RT in); L3 with both triggers pulled goes back to the set view (L3 + R3 opens
+     * RECOMP SETTINGS now). The game and the item wheel do not see the right stick, R3 and the triggers meanwhile. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home resets.
      * GT_CAMPAD=0 switches the pad part off. */
     if (port >= 0 && port < 4) {
         extern float g_cam_live[3];
@@ -634,10 +648,10 @@ static void fill_state(uint32_t dst, int port) {
         if (dt < 0) dt = 0; if (dt > 0.05f) dt = 0.05f;
         float zi = 0, px = 0, py = 0; int reset = 0;
         if (on && (h.Gamepad.wButtons & 0x0040)) {
-            if (h.Gamepad.wButtons & 0x0080) reset = 1;
+            if (h.Gamepad.bLeftTrigger > 200 && h.Gamepad.bRightTrigger > 200) reset = 1;
             if (abs(h.Gamepad.sThumbRX) > 8000) px = h.Gamepad.sThumbRX / 32767.0f;
             if (abs(h.Gamepad.sThumbRY) > 8000) py = h.Gamepad.sThumbRY / 32767.0f;
-            zi = (h.Gamepad.bRightTrigger - h.Gamepad.bLeftTrigger) / 255.0f;
+            zi = reset ? 0 : (h.Gamepad.bRightTrigger - h.Gamepad.bLeftTrigger) / 255.0f;
             h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0; h.Gamepad.bLeftTrigger = h.Gamepad.bRightTrigger = 0;
             h.Gamepad.wButtons &= (uint16_t)~0x0080u;
         }
@@ -1306,6 +1320,18 @@ void x86_hle(X86Context *c, uint32_t va) {
                     if (hp < mf) { memcpy(&hb, &mf, 4); WR32(p + 0x3658, hb); }
                 }
             }
+        }
+        {   /* GT_ALLCHARS=1 (cheat): every secret character can be picked. The game's useable_class (74E70) allows
+             * class numbers 8 and up only when bit (class - 8) of the word at player + 0xBF0 is set; the cheat keeps
+             * the low eight bits set in all four player slots (the select screen runs before a slot has joined). */
+            static int allc = -1, agen; extern int g_rs_gen;
+            if (allc < 0 || agen != g_rs_gen) { agen = g_rs_gen; const char *e = getenv("GT_ALLCHARS"); allc = e && *e == '1'; }
+            if (allc)
+                for (int i = 0; i < 4; i++) {
+                    uint32_t p = 0xBB4F60u + (uint32_t)i * 0x6140u;
+                    uint16_t m = RD16(p + 0xBF0);
+                    if ((m & 0xFF) != 0xFF) WR16(p + 0xBF0, (uint16_t)(m | 0xFF));
+                }
         }
         {   /* Launcher cheats, applied to every living player (players 0xBB4F60, stride 0x6140, health float +0x3658).
              * GT_GOLD=1: gold (+0x3668, the game caps it at 99999) kept at 99999.

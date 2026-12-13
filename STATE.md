@@ -2240,6 +2240,236 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     strip after the last match first (equal enemies), limit 4 units from the camera-move position. NEXT: in the
     Armory look at GT_MVVIEW=1..3 and GT_MVLOG=1 (share of strips with a partner on the knights; are fast limbs past
     the 4-unit limit, or wrong partners?), and run the same test with GT_FG=2 (our own in-between frames) to compare.
+  - GHOSTING: CAUSE MEASURED, FIX IN (commit 0ae3049 holds it, pushed to GitLab + forge + GitHub with all 0.2.13 work;
+    NO release yet: waits for the user's upload of the textures zip -> tools/gt_hdget.py size + SHA-256).
+    Checks in the Armory: mv log 98.6% of draws found again, yet moving along the vectors only halves the
+    difference (0.20% against 0.37%), whole characters left; our own frames (GT_FG=2) 1.358% = no better than AMD
+    1.310%. NEW GT_MVHIST=1 (mvec.c): distance of each moving strip's partner from the camera-move position, per 600
+    frames. Before: ... <1 9000, <1.5 1900, <2 1000, <3 1100, <4 2000 to 5900 = a SECOND GROUP at 3-4 units = the same
+    part of the neighbour knight (about 1% of moving matches). FIX mvec.c mv_match: a partner further than GT_MVFAR
+    (default 1 unit, 0 = off) counts only when it is the next strip in draw order; else the strip is unmatched.
+    After (run mvh4): <1.5 290, <2 110, <3 96, <4 0 to 115: the far group is gone; found again 99.3%.
+    Frame test with the fix (run fgn3): 1.412% (worst 5.89%) - NOT comparable, that run fired a big lightning spell
+    through most saved pairs. Only ONE saved pair shows a knight close up without lightning: its made frame is
+    clean (sheet 45_knights_with_fix_before_made_true_after.png, bottom row). So: cause removed by measurement,
+    the picture gain is seen on one sample only. To prove it: same test with GT_MVFAR=0 against default on a route
+    that casts no magic, or ask the reporter after the release. Backups out/mvec_prehist.c.
+  - ISSUE 8 FIXED (uncommitted: recomp/lift.py SOURCE_PATCHES for 45990, backup out/lift_prewarlock.py; relifted with
+    tools/relift.sh, runtime rebuilt). enemy_ai_control (45990), type 0x18 Warlock, states 0 / 3 / 4: timer [enemy+2D4]
+    > 0 = visible, counts down by [BEB238] (60 Hz ticks this frame); the enemy hides (timer = -60 - rand 60) only when
+    the timer goes BELOW 0, a timer that lands ON 0 starts a new visible time (60 + rand 60). 30 fps: step 2, odd
+    timers pass 0 -> hides about every second cycle. 60 fps: step 1, always lands on 0 -> NEVER hides. Patch: both
+    reads of [BEB238] in that block (L_00045AC6, L_00045B06) -> gt_ticks30() * 2 (2 per 30 Hz tick; 30 fps unchanged).
+    Test: out/enemylog.patch (GT_ENEMYLOG=18; applied for the run, taken out again) + make_route A:6
+    (out/input_rt_J.txt; Dream pads load J1 J2 J3 J6 J4 J5), 60 fps, run warj: 51469 trace lines, 0 FATAL. State 3:
+    23567 visible / 15696 hidden frames; of all hidden frames 13615 have transparency above 200. One Warlock's
+    line: 14 -> 75 (landed on 0, visible again), 15 -> -52 hidden (trans 240) -> 61 visible ... as at 30 fps.
+    Not looked at on screen; 30 fps not re-run (same step as before by construction). No reply on GitHub yet.
+    NOT COMMITTED: this, STATE.md since 0ae3049.
+  - 2026-12-12 late, all UNCOMMITTED: (1) tools/gt_hdget.py pins the new textures zip (same Drive id, 2780803382 bytes,
+    SHA-256 0c358de7...718ce3; Drive answers that size on a 1-byte range request; full download test NOT done, the
+    user was asked). (2) runtime/src/linux/include/windows.h: VK_NUMPAD2/4/6/8 added (the live camera keys in hle.c
+    did not compile on Linux). (3) User's install C:\Games\Project Gauntlet updated by hand on request: gauntlet.exe
+    = out/gauntlet.exe of 10:35 PM (old one kept as gauntlet.exe.bak-0.2.9), amd_fidelityfx_vk.dll beside it, 599
+    changed textures written from the new zip. VERSION there still 0.2.9, launcher.exe still the 0.2.9 one.
+  - LINUX ROUTE CRASH (WSL), CAUSE FOUND, NOT A GAME BUG AS FAR AS SEEN: route A dies near frame 1800 with host
+    signal 11 in memset inside libvulkan_lvp.so (lavapipe). /proc/<pid>/maps grows ~170000 per 6 s in the hub
+    (5630 draws a frame) up to vm.max_map_count 1048576; then lavapipe's mmap fails and it writes to -1. gdb
+    (break mmap): every mapping is 4096 bytes made by lavapipe for one descriptor set, called from
+    dxvk::DxvkDescriptorPool::alloc <- drawIndexed (one set per draw). This morning's binary (gauntlet_ip) does the
+    same; GT_WIDESIDES / GT_MSAA / GT_SCALE / GT_WIDESCREEN / GT_FX make no difference. The attract demo has far
+    fewer draws, so it lived. Not tested on a real GPU driver (none in WSL). For Linux level tests in WSL:
+    sudo sysctl vm.max_map_count higher (needs the user), or fewer draws. Scripts G:\gt-old\wsl_route*.sh,
+    wsl_mem.sh, wsl_mmapbt.sh; build with today's lifted code = ~/gt/d0211/gauntlet_new.
+  - LINUX ROUTE, SOLVED AS A TEST PROBLEM (2026-12-12 11:30 PM). Two things kept route A in the hub in WSL:
+    (1) the lavapipe mapping limit above: the user raised it (wsl -d Ubuntu-24.04 -u root sysctl -w
+    vm.max_map_count=16777216; it is LOST when the WSL VM restarts, set it again in the same command line as the
+    test); (2) a fresh save shows Sumner's welcome scroll (several pages, "Press A"), which the Windows route
+    never meets: G:\gt-old\input_rt_A_lin.txt = input_rt_A.txt + nine A presses from 58.6 s. With both
+    (G:\gt-old\wsl_route7.sh, GT_SCALE=1 GT_MSAA=1 GT_FX=0 GT_ANISO=1, today's lifted code): levelL1 -> levelA1,
+    60 fps in the Courtyard, 0 FATAL, 31 shots, picture right (G:\gt-old\route_linux7\sheet2.png). lavapipe still
+    leaks ~55 MB/s (RSS 12.5 GB after 215 s, 15.5 GB in the VM): keep WSL runs under ~220 s. NOT yet looked at on
+    Linux in a level: GT_FX=1 (Enhanced lighting), hero light, live camera, ultra wide sides, Warlocks.
+  - 2026-12-12 NIGHT, USER PLAYTEST OF THE INSTALL ("texture pack not loaded: HUD, wheel, shop wrong"), all
+    UNCOMMITTED, backups out/{rsettings,dsound,invui}_premix.c, out/setup_premix.cpp, out/gt_hdget_premix.py:
+    (1) CAUSE 1: the HUD art (out/hud: bar.png bar_arc.png bar_iron.png font.png font.txt; it also themes the wheel
+    and the shop text) was in NO package: not in the installer (art is local only by rule), not in the textures zip.
+    Log line "[hud] hud: art not found, game HUD stays". FIX: the textures zip now holds hud/ (5 files appended);
+    tools/gt_hdget.py unpacks hud/ to <root>/hud; invui.c hud_dir() looks in GT_HDHUD, "hud", <GT_HDTEX>/hud,
+    <GT_HDTEX>/../hud. NEW ZIP: 21966 entries, 2782323273 bytes, SHA-256 45fb486b...bfffd, pinned in gt_hdget.py:
+    THE USER MUST UPLOAD IT AGAIN (the Drive copy is the 2780803382-byte one without hud/).
+    (2) CAUSE 2, DATA LOSS BUG: rsettings.c ini_write read settings.ini as bytes; the install's file was UTF-16
+    (BOM FF FE), so it ended at the first 0 byte and the first setting changed in game wiped the file. FIX:
+    ini_text() converts UTF-16LE (and drops a UTF-8 mark), used by ini_write and rs_ini_get; written back 8-bit.
+    Not run against a UTF-16 file yet. The install's settings.ini was written back by hand (old values + the
+    user's GT_FX=2 GT_SHARPEN=100 GT_SCALE=4; broken file kept as settings.ini.bak-broken-1212).
+    (3) VOLUME MIXER (user request): RECOMP SETTINGS > AUDIO: Master GT_VOL, Music GT_VOLMUSIC, Sound effects
+    GT_VOLSFX, Movies GT_VOLMOVIE (Off 10 25 40 55 70 85 100%, gain = fraction squared). dsound.c dsound_volumes()
+    (called at init and from rs_set), music = ADPCM voices of 0x1F80 bytes, movies = the stream. Builds; NOT heard,
+    not seen on screen, launcher has no mixer rows.
+    (4) HUD (user requests): row "HUD in your colour" removed from the game menu and the launcher (always on;
+    GT_HUDTINT=0 still works as a test switch, the launcher deletes the key); the turbo arc is no longer tinted
+    (art is green / yellow / red); panels of players who do not play are not drawn (GT_HUDEMPTY=1: old dimmed
+    panels). Run hud1 (route A, 1 player): one panel + centre, arc green/yellow, 0 FATAL, 60 fps. 2-4 players not
+    tested.
+    (5) LAUNCHER HD page (user request): two rows, "Use the HD textures" and "Use the HD movies", each: path,
+    Folder..., Zip... and a status line. Folder = used in place (GT_HDTEX / GT_HDMOVIES=<dir>, [launcher] HdFolder /
+    HdMovFolder); Zip = gt_hdget.py --root <install> --zip <file> --as textures|movies, unpacked into
+    <install>\textures (+ hud) or \movies. Kind check: a movies folder/zip in the textures row (and the reverse,
+    and a zip that is neither) is refused with a message. Tested from the command line: 3 refusals + a full unpack
+    (21959 textures + 5 hud files). The launcher compiles; ITS PAGE WAS NOT LOOKED AT (preview.ps1 shows the main
+    page only, on the primary monitor) and the buttons were not clicked. In-game "HD movies" row keeps a custom
+    folder (RS_HDMOV, reads HdMovFolder).
+    (6) Install C:\Games\Project Gauntlet again updated by hand: gauntlet.exe (11:37 PM build), launcher.exe = the
+    new dist\ProjectGauntlet-Setup-0.2.11.exe (old payload inside: do NOT use its Update), tools\gt_hdget.py, hud\.
+    Note: the install had been updated to 0.2.11 by the launcher at 11:05 PM (launcher.exe.bak-0.2.9 is really the
+    0.2.11 launcher), which rebuilt gauntlet.exe from 0.2.11 code: an update from a release overwrites a hand copy.
+    For a release: VERSION is still 0.2.11; package.py must run again (payload has the old gt_hdget.py).
+  - 2026-12-13 just after midnight, UNCOMMITTED, backups out/hle_premouse.c, out/gpu_d3d11_pregpu.c; install
+    C:\Games\Project Gauntlet updated again (gauntlet.exe 12:05 AM build, launcher.exe):
+    (a) USER: "game froze after I changed it to recomp rtx". NOT FOUND. The install's out\gauntlet.log is from the
+    11:08-11:26 PM run (0.2.11 release build, "[hud] art not found"); no later run wrote a log although the user
+    says they played the new build: OPEN QUESTION (ask how the game was started). Tried here: user's settings
+    (GT_FX=2 FOG=2 SMOOTH PBR REFLECT FG=1) + input_fgrs.txt (AMD -> Recomp -> Off -> Recomp -> AMD) windowed:
+    0 FATAL, all switches fine (run frz2). Cannot test fullscreen + HDR on the primary monitor (rule). One run
+    (sel1, GT_FG=1 from the project's settings.ini) stopped logging at character select at t=30 s; 6 repeats
+    with GT_WATCHDOG did not hang. GT_WATCHDOG=N is not a hang detector: it prints 3 stacks at N seconds and EXITS
+    (exit code 4). TRAP: test runs read G:\Project Gauntlet\settings.ini (untracked; had GT_FG=1 and
+    GT_HUDTINT=0 written by earlier menu tests): pass GT_FG=0 GT_HUDTINT=1 explicitly.
+    (b) Old HUD behind the new one (user): with empty panels gone, the game's own HUD texts showed beside the panel
+    (green "LV 99" digit in levels; the last "_" of the name line and the y 359 digits at name entry). FIX in
+    invui_hud_hide_text: mode 4010 texts with y >= 296 while a panel is up, and the name-entry band y 336..362 on
+    menu screens, are not drawn. Seen gone in runs hud2 / gpu2. A faint dark strip along the bottom ~60 px between
+    the panels is still there, cause not found.
+    (c) User: "can't see the END / letters at character select": in my shots the END box and the slots show in the
+    panel; not reproduced (maybe seen before the hud folder was in the install).
+    (d) NEW (user requests): L3 + R3 together open / close RECOMP SETTINGS (hle.c; live camera reset is now L3 + both
+    triggers); mouse in the menu (invui.c rs_mouse / rs_mouse_input, Windows only: hover selects, left click = open
+    / next value, right click = value before / back, "Back" line clickable, hover above / below the list scrolls);
+    DISPLAY rows "Graphics card" (GT_GPU=1..4, DXGI order, names shown, restart; gpu_d3d11.c picks the adapter,
+    vk_dev.c follows by LUID) and "Graphics API" (GT_PRESENT "" / vulkan = output path only, rendering stays
+    D3D11). Tested: GT_GPU=2 (AMD iGPU) run: chosen, 40 fps, 0 FATAL. NOT tested: mouse, L3 + R3 (no pad / mouse
+    in the harness), GT_PRESENT row from the menu, Linux build of all of tonight's code.
+    (e) Launcher: test switches GT_LAUNCHER_AT=x,y and GT_LAUNCHER_PAGE=n (PG_HD = 7); picture script
+    <scratchpad>\lshot.ps1 (PrintWindow on the second monitor). HD page looked at: both rows, 21959 textures / 36
+    movies found. Buttons now "Pick folder" / "Pick zip", subtitle and download button reworded (user did not see
+    that a zip could be loaded). Zip buttons still not clicked in the real launcher.
+  - 2026-12-13 12:20 AM, UNCOMMITTED (backup out/gpu_d3d11_prepcfix.c), install updated (gauntlet.exe 12:18 AM):
+    USER: "Recomp frame generation makes my game flicker". ROOT CAUSE FOUND AND FIXED: with Ray traced lighting
+    (GT_FX=2/3) fx_compose_again (the effects on our in-between pictures) ran the occlusion pass again (GT_IPFXREDO
+    default 2); that pass reads the rays' result (t5 / "rq", ln.w > 0.5) which is bound for the real frame only ->
+    occlusion 0 -> every picture of ours nearly black / murky, the real frame (shown only when t > 0.98) right.
+    Measured (new switch GT_PCDUMP=F: saves every queued picture of frames F..F+3, names _<n>o ours / _<n>r real):
+    mean brightness real 34.8, ours 5.1 (GT_FX=2 alone); Enhanced (GT_FX=1) 53.1 / 53.1 = fine. FIX: g_fx.traced
+    (set in fx_apply when t5 was there); fx_compose_again skips the redo passes then. After: 34.8 / 34.8 and, with
+    the user's settings (FX=2 FOG=2 SMOOTH PBR REFLECT), 56.5 / 56.5; picture looked at (runs c1, c2), 0 FATAL.
+    Why the earlier "GT_FX=2 with the pacer: clean" missed it: only the pacer counters were read, GT_SHOTBB saves
+    the real frame, never ours. ALWAYS check ours with GT_PCDUMP.
+    Also new: pacer log line "pacer ms per refresh: lock wait, copy + present (mean, worst)". At 144 Hz: 0.3-0.7 ms
+    mean, worst 5-10 ms, 0 missed. STILL OPEN: on the 240 Hz main screen run frz2 had ~300 of 1,200 refreshes
+    missed + ~265 pictures thrown away per 300 frames (period 4.17 ms); cannot be tested by me there (second
+    monitor rule; frz2 landed on the main screen because GT_MONITOR=0 was passed: never pass GT_MONITOR /
+    GT_FULLSCREEN in tests). Ask the user how Recomp looks now at 240 Hz.
+  - 2026-12-13 12:40 AM: (a) WHY THE INSTALL WROTE NO LOG since 11:26 PM: out/gauntlet.exe (tools/build.py) is a
+    CONSOLE program (subsystem 3), the release link (gt_build.py) uses -mwindows. Installed by hand it opened a
+    console window and main.c then keeps stderr on it (no out\gauntlet.log). Possible cause of the user's "freeze":
+    a click into that console (selection mode) blocks every LOG write = the game stands still; NOT proven.
+    ALWAYS update the install with `python -I out/install_copy.py` (copies + sets subsystem 2, refuses while the
+    game runs), never plain cp.
+    (b) TRAP, RULE BROKEN 3 TIMES: test windows of runs frz2, h169 and wr1 ended MAXIMIZED ON THE MAIN SCREEN
+    (window rect -8,-8 2576x1396, back buffer 2560x1357) about 8 s after the harness had put them on the second
+    monitor. Cause not found (no maximize in our code or the harness; the 2400x1350 window did it both times, the
+    3376x1380 one only in frz2). After every run check `grep "back buffer" out/<tag>.log`: only 2293x960 and
+    3376x1380 may appear. Do not use other window sizes until this is understood.
+    (c) USER: "fix the 240 Hz judder on my main screen" + "the HUD is not in the right spot". 240 Hz: evidence so
+    far (frz2, on the main screen by accident): 304-317 refreshes missed per 300 game frames = one per game frame,
+    pacer loop 177 Hz instead of 240. At 144 Hz (second monitor) 0 missed, lock wait 0.00, copy + present 0.3-0.7 ms.
+    No root cause yet: needs the new "pacer ms per refresh" log line from the 240 Hz screen (user's log, or the
+    user's OK for a test there). HUD: asked the user where it is wrong (one player: panel at the left slot,
+    centre piece in the middle; picture scratchpad h169.png).
+  - 2026-12-13 12:45 AM, UNCOMMITTED (backup out/gpu_d3d11_prep2.c), install updated (install_copy.py):
+    CORRECTION to (b) above: NO TRAP. The USER moved those test windows to the main screen by hand to see 240 Hz.
+    Other window sizes are fine. Tests still start on the second monitor; the user may move them.
+    240 Hz JUDDER (Recomp frame generation, GT_FG=3) ROOT CAUSE + FIX. Cause: the pacer copied + presented on the
+    game's device: the copies sat in the same GPU command queue as the game's drawing; with Ray traced lighting
+    Present blocked (2-buffer flip chain, GPU busy 10 ms+ per frame). Proof: new test clock GT_PCHZ=240 (+
+    GT_IPHZ=240) reproduces it on the 144 Hz monitor: user's settings 237-534 presents over 2 ms and 64-218 refreshes
+    missed per 300 frames; GT_FX=0: 0 and 0 (1199 of 1199 new). FIX (gpu_d3d11.c g_p2, p2_open / p2_show /
+    p2_close): the pacer has its OWN D3D11 device + flip swap chain (3 buffers) on a disabled STATIC child window
+    over the client area (made on the window's thread through wndproc WM_APP+77, destroyed by WM_APP+78); slots are
+    D3D11_RESOURCE_MISC_SHARED textures opened on the second device; a slot is shown only when the game's device
+    has finished it (event query per slot, End in pc_present, GetData DONOTFLUSH in the pacer: "picture not drawn
+    yet" in the log = the old picture stays one refresh). HDR: FP16 slots -> scRGB colour space set on that swap
+    chain (NOT TESTED, nor fullscreen). GT_PC2=0 = the old one-device way.
+    RESULT on the user's real 240 Hz screen (run q240e, user's settings, 60 fps): per 300 frames 1171-1178 of 1198
+    refreshes a new picture, 2 missed, 2-6 thrown away, 20-27 not drawn yet; before: 880-890 new, 304-317 missed,
+    260-294 thrown away. 0 FATAL. Log line now also gives copy / present ms and presents over 2 ms.
+    NOT DONE: Linux build of tonight's code; picture of the child window's output (GT_SHOTBB / GT_PCDUMP read the
+    slots, not the screen); live FG switch (input_fgrs.txt) + resize + F11 with the second device; HUD position
+    question still open with the user.
+  - 2026-12-13 12:50 AM, UNCOMMITTED (backup out/invui_prexp.c), install updated:
+    USER: HUD "far left during gameplay, normal spot in shop / character selection, second player far right; normal
+    only when a 3rd or 4th player plays; the inventory wheel follows the HUD; add an XP bar".
+    invui.c: g_hud_off[4] (logical units, set in draw_hud): 1 or 2 active players, not a menu screen
+    (g_hud.menu), nobody shopping (+0xBC8 == 7): first active player's panel at the screen's left edge + 6, second
+    at the right edge - 6 (edges from g_ui.ox / scale / bb_w, so also on ultra wide); else 0. hud_slice /
+    hud_slice_tint add g_hud_dx; texts and arc use the offset; hud_panel_cx (wheel, tray) adds it. GT_HUDEDGE=0 =
+    always in the bar. Centre piece (level name, runes, shards) stays in the middle.
+    XP bar: thin blue bar along the panel's foot (y0 + 93.6 K, 236 art px wide): (exp - need(lv)) / (need(lv+1) -
+    need(lv)), exp = player + 0x3664, need(n) from ModifyExp 67A30: n <= 60 (30 n + 1000)(n - 1), above
+    0x11F8 n - 0x1B0D0; full at level 99. GT_HUDXP=0 hides, GT_HUDXPTEST=percent for tests.
+    Found on the way: the game's own turbo meter (blits BCD8E0 + port * 16, 4 each) was never hidden, only covered
+    by the HD panel -> added to kHudBlits.
+    Seen in pictures (runs xp1, xp2, 3376x1380): select screen normal spot, hub panel far left, meter gone, bar at
+    40% test fill. NOT seen: wheel over the moved panel (out/input_wheel.txt opens the pause menu on this save, not
+    the wheel), 2 players (far right), shop, real XP values below level 99.
+  - 2026-12-13 1:15 AM, UNCOMMITTED (backup out/invui_pregothic.c), install updated (exe + hud\gothic\*.png):
+    GOTHIC HUD (user's spec + mockup "Compact four-hero dungeon HUD.png" in Downloads). Default style now.
+    ART: tools/make_gothic_hud.py (ours, numpy / scipy / PIL in the gt-hd venv) -> out/hud/gothic/panel.png
+    (1720 x 680 = 430 x 170 panel units x 4, drawn for a LEFT corner: rings, spikes, winged skull, two plates, glass
+    shine; orb insides see-through), potion.png, key.png, coin.png (128 x 128). Loaded from <hud dir>/gothic; any
+    missing -> Classic panels ("[hud] Gothic HUD art loaded" / "not found" in the log). NOT in the HD zip / HUD_FILES
+    of gt_hdget.py yet.
+    CODE (invui.c): pixel shader mode 7 = orb liquid (params y fill, z time, w glow; colour = liquid), mode 8 = soft
+    glow. draw_hud_gothic(active): port 0 top left, 1 top right (mirrored picture, texts not), 2 bottom left, 3
+    bottom right, anchored to the visible picture's corners (g_ui.ox/oy/scale/bb_w/bb_h), margins 14 / 8 px at 1080,
+    100% = 0.84 of the spec's size (user: smaller, closer to the corner, clear of boss bars). draw_hud: `gothic` =
+    style && art && !g_hud.menu (3D scene) && nobody shopping (+0xBC8 == 7) && !GT_HUDEMPTY; then only the centre
+    slice + radar / level / boss / captions are drawn (unchanged code), then the Gothic panels; else the Classic
+    panels as before (incl. the far left / right move for 1-2 players). Wheel / tray: hud_panel_cx, hud_wheel_cy,
+    hud_tray_y: under the panel for ports 0-1, over it for ports 2-3.
+    DATA (all read live): health float +0x3658, max = hud_max_health (player_max_health 66EC0; health above it =
+    full orb, exact number), turbo shown float +0x990 (0..100), gold +0x3668, level +0x6108, exp +0x3664 with
+    hud_exp_need (ModifyExp 67A30), potions +0x3660, keys +0x365C, class kClassNames[+0xC, else +0x8], joined
+    +0xE8. Effects: eased fills, hurt flash, turbo-spent flash (drop > 8), full-turbo glow, level-up glow, item
+    count change flash, zero = dimmed, low health (< 25% of max: OUR threshold, not the game's) pulse + glow +
+    skull eyes.
+    SETTINGS (GAMEPLAY rows + env): GT_HUDSTYLE ("" Gothic / classic), GT_HUDSCALE 70..130, GT_HUDALPHA 50..100,
+    GT_HUDLIQUID=0, GT_HUDLOW=0. Not in the launcher yet.
+    SEEN in pictures (3376 x 1380, runs go1-go3): select screen Classic, hub Gothic top left, centre piece
+    unchanged, level 1 (500 health, turbo part full) and level 99, XP test fill 68%. NOT TESTED: players 2-4 (the
+    2p route did not join a second player), mirrored right side, wheel / tray placement, shop switch, low health,
+    pickups, level-up, other resolutions / 4:3, style switch in the menu, Linux build. Class name for alternate
+    characters (+0xC as index) unverified.
+  - 2026-12-13 1:45 AM, UNCOMMITTED, install updated (gauntlet.exe + launcher.exe):
+    GOTHIC HUD round 2 (user requests). Launcher Graphics page: checkbox "Gothic HUD (off: Classic bar)" =
+    GT_HUDSTYLE "" / classic. Panel shows the player's chosen NAME (+0xBE4, class only when empty). Turbo orb is
+    green, yellow from 40%, red when full (as the Classic arc), with "MP" on it. Gold / potion / key pictures =
+    the game's own (get_icon_srv "GOLD" / "POTION" / "KEY", ours as fallback; at zero they are dimmed, so NOT
+    confirmed by eye which one is drawn). Wheel: for top corners it hangs under the panel (r * 1.22 + 16 clear of
+    the parchment) and its L1 / R1 + hint rows go UNDER the wheel (hud_wheel_below). Test switches: GT_HUDFAKE=1
+    (four panels from one player), GT_HUDCORNER=n (shift corners), GT_HUDHPTEST=percent.
+    SEEN (runs t1, t2, w1, w2, n1, n2, 0 FATAL): four corners with the right side mirrored and texts readable,
+    centre piece unchanged, low health (15%: dark orb, red eyes), wheel under a top panel and over a bottom one,
+    name, MP, turbo colours. STILL NOT TESTED: a real second player, shop switch, pickups / level-up flashes,
+    other resolutions, style switch inside the game menu, Linux.
+    NEW CHEAT GT_ALLCHARS=1 ("Unlock all characters": launcher Cheats page + RECOMP SETTINGS > CHEATS). hle.c
+    keeps the low 8 bits of the word at player + 0xBF0 set in all four slots; the game's useable_class (74E70)
+    tests bit (class - 8) of it for class numbers >= 8. Verified (runs ac3 on / ac4 off, route
+    out/input_char4b.txt): on = the locked slot shows the Jackal with stats and "Select", game loads players\jac
+    and plays; off = "?" without Select. New log line "[select] ... p1 class N type T unlock word XXXX". Not
+    checked: whether the word is written into a save (then the unlock would stay after the cheat is off), the
+    other seven secret characters, the select screen in this harness opens at t=31.8 (class pick 35..38), not 38.
   - STILL OPEN from the list: character select figures (owner verdict on
     out/hdreview/select_figures_sdxl_test.png).
   - 3D PICKUPS DROPPED (2026-12-12, the user saw out/hdreview/2026-12-12/13_pickup_textures_now.png and

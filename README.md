@@ -88,7 +88,7 @@ Everything here is optional or can be switched off in the launcher.
 - **Gore (optional).** More blood, and it stays on the floor.
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
 - **HD texture packs.** Optional; see [HD textures](#hd-textures-optional).
-- **New HUD (coming).** A new bar in your character's colour. Not in a release yet. The middle box shows the level name and the runestones and shards your group has found, and a boss's health in boss fights.
+- **New HUD (coming).** Not in a release yet; the art comes with our HD pack. Two styles: **Gothic** puts a small panel in each player's corner, with a health orb, a turbo orb (green, yellow, red when full), your name, level, gold, an XP bar, potions and keys. **Classic** is a bar in your character's colour. In both, the middle box shows the level name, the runestones and shards your group has found, and a boss's health in boss fights. Without the art the game shows its original HUD.
 - **HD movies (coming).** 36 of the game's movies, 4 times sharper. Not in a release yet; they come with our HD pack, see [HD textures](#hd-textures-optional).
 - **Updates itself.** The launcher downloads new versions for you.
 
@@ -300,8 +300,8 @@ Each player gets their own shop, so up to 4 players can shop at once.
 ## Settings
 
 Open the launcher and choose **Recomp Settings** (Display, Graphics, Effects, Gameplay, HD Textures, Controls, Cheats, Tools).
-The same settings are in the game too: pause, then **Recomp Settings** (or press F1), and use your controller or
-keyboard. Most change at once; window and renderer settings (resolution, widescreen, 60 fps, anti-aliasing and
+The same settings are in the game too: pause, then **Recomp Settings** (or press F1, or click both sticks: L3 + R3),
+and use your controller, keyboard or mouse. Most change at once; window and renderer settings (resolution, widescreen, 60 fps, anti-aliasing and
 similar) say "next start". Everything is saved in `settings.ini` in the game folder. The launcher window can be resized.
 
 | Setting | What it does |
@@ -313,7 +313,7 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | FSR upscaling | FSR 1 draws fewer pixels for slower cards. FSR 3 (Windows) gives the smoothest edges, in place of MSAA. Elsewhere FSR 3 falls back to FSR 1 |
 | Aspect ratio | Auto follows your monitor, also 21:9 and 32:9 ultra wide. Pick 16:9, 16:10, 21:9 or 32:9 for a window of that shape, or to play 16:9 on an ultra wide monitor |
 | Camera zoom out | Shows more of the level around you, up to 150%, like a wider field of view. Only in levels |
-| Live camera | In a level, hold the left stick down (L3): the right stick moves the picture, LT zooms out, RT zooms in. L3 + R3 goes back. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home goes back |
+| Live camera | In a level, hold the left stick down (L3): the right stick moves the picture, LT zooms out, RT zooms in. L3 + both triggers goes back. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home goes back |
 | Quality | Low, Medium, High or Ultra set the settings above, lighting and fog at once. In the launcher, **Auto-detect now** picks one for your graphics card |
 | Sharpen, CRT look | Picture filters |
 | Lighting | Original, Enhanced, Ray traced or Path traced. See [Lighting](#lighting) |
@@ -328,10 +328,17 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | Gore | More blood, stains on the floor |
 | Radar | A small radar in the middle of the HUD bar (off by default) |
 | HUD in your colour | Your HUD panel takes your hero's colour |
+| HUD style, size, opacity | Gothic corner panels or the Classic bar (also a checkbox on the launcher's Graphics page); size 70 to 130%, opacity 50 to 100%. Animated liquid and low health effects can be switched off. In the game's Recomp Settings > Gameplay |
+| Graphics card, Graphics API | In the game's Recomp Settings > Display: which graphics card draws the game, and Direct3D 11 or Vulkan. Next start |
+| Cheats | God mode, max level, max gold, open all Tower gates, all shards and runes, unlock all characters (the eight secret characters on the select screen) |
 | Classic inventory | The game's original inventory and shop |
 | HD textures | Pick a texture pack folder, or download our HD pack |
 | HD movies | Use the HD movies of our pack, when they are in the `movies` folder |
 | Controls | Remap controller buttons (keyboard keys in the launcher). Every connected controller is found automatically |
+
+The Gothic HUD panel (top left corner, player 1), with the item wheel open under it:
+
+![Gothic HUD panel](docs/images/hud_gothic_panel.jpg)
 
 Camera zoom out. Left: Off. Right: 150%.
 

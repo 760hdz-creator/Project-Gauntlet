@@ -44,6 +44,8 @@ static float g_wide = 1;  /* widescreen: main 640x480 targets are this much wide
 static int g_aniso = 16;  /* GT_ANISO=0/1..16: anisotropic filtering on minifying linear samplers */
 
 static HWND g_hwnd;
+char g_gpu_names[4][96];   /* the PC's graphics cards in DXGI order (GT_GPU=1..4), "" = none; shown by RECOMP SETTINGS */
+void *gpu_window(void) { return (void *)g_hwnd; }   /* invui.c: the mouse in RECOMP SETTINGS */
 static ID3D11Device *dev;
 static ID3D11DeviceContext *ctx;
 static IDXGISwapChain *swap;
@@ -77,6 +79,12 @@ static void toggle_fullscreen(HWND h) {
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_CLOSE: LOG("[gpu] window closed\n"); ExitProcess(0);
+    case WM_APP + 77: {   /* p2_open: the pacer's child window, made on this (the window's) thread */
+        RECT r; GetClientRect(h, &r);
+        return (LRESULT)CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_DISABLED | 0x4 /* SS_BLACKRECT */, 0, 0,
+                                        r.right, r.bottom, h, NULL, GetModuleHandleW(NULL), NULL);
+    }
+    case WM_APP + 78: if (w) DestroyWindow((HWND)w); return 0;   /* p2_close */
     case WM_KEYDOWN:
         if (w == VK_ESCAPE) { LOG("[gpu] escape\n"); ExitProcess(0); }
         if (w == VK_F11) { toggle_fullscreen(h); return 0; }
@@ -340,6 +348,7 @@ static void dc_check(void) {     /* somebody else changed the state: forget ever
     dc.gen = dc_gen; dc.topo = -1;
 }
 #define DC_RAW(f, ...) ((ctx)->lpVtbl->f((ctx), __VA_ARGS__))   /* a state call that does not bump dc_gen */
+static char g_shot_sfx[24];   /* GT_PCDUMP: added to the name of a saved picture */
 /* our own in-between frames (GT_INTERP, see ip_on_flip) */
 static void ip_wrap(void); static void ip_rec_clear(uint32_t flags); static void ip_rec_fx(void); static int ip_mv0 = -1;
 /* GT_FG=3, our in-between frames at the screen's rate: a thread of its own (the pacer) owns the swap chain. It waits for each
@@ -352,7 +361,7 @@ static struct {
     int on, want, run, cs_ok, built, nb;
     CRITICAL_SECTION cs; HANDLE th;
     ID3D11Texture2D *real;
-    struct { ID3D11Texture2D *tex; ID3D11RenderTargetView *rtv; int busy; UINT w, h; DXGI_FORMAT fmt; } slot[PC_SLOTS];
+    struct { ID3D11Texture2D *tex; ID3D11RenderTargetView *rtv; int busy; UINT w, h; DXGI_FORMAT fmt; HANDLE sh; ID3D11Query *q; } slot[PC_SLOTS];   /* sh, q: for the second device (g_p2) */
     int next, q[PC_Q], qh, qn, keep;      /* keep: the pacer throws away above this many waiting */
     IDXGIOutput *out;
     double period;                         /* ms between two refreshes of the screen, measured by the pacer */
@@ -360,6 +369,8 @@ static struct {
     int batch[8];                          /* this frame's pictures: a slot, or -1 for the real frame */
     uint32_t shown, repeat, drop, late;    /* per refresh: a new picture, nothing new, a picture thrown away, a refresh missed */
     float tlog[16]; int tn;
+    uint32_t notready;                     /* refreshes at which the next picture was not drawn yet (second device) */
+    double t_wait, t_lock, t_work, m_wait, m_lock, m_work, t_copy, t_pres; uint32_t t_n, n_slow;   /* ms per refresh: the vblank wait, the wait for the lock, copy + present (sums and worst) */
 } g_pc;
 #endif
 /* HDR (GT_HDR=1, see "HDR" below): the game still draws SDR, into g_pc.real; one pass makes the scRGB picture (16-bit float, 1.0 =
@@ -837,6 +848,7 @@ static struct {
     struct { float p[3], e, c[3], ext; } lights[96], prev[32];   /* 64 emitters of this frame + 32 fading ones */
     int nl, nprev;
     ID3D11ShaderResourceView *t4, *t5;
+    int traced;   /* this frame's occlusion and light came from the rays (t5 was set in fx_apply) */
     /* ray tracing (rt_vk.c): GT_FX=2. GT_RTLIGHTS (1..16), GT_RTRAYS per
      * light, GT_RTAO rays per pixel, GT_RTAORAD world units */
     int rt, rt_lights, rt_rays, rt_ao; float rt_rad;
@@ -1781,6 +1793,7 @@ compose:
     c[19] = g_fx.t6 ? (float)s->hw / (g_fx.aw / 2) : 0;
     g_fx.t4 = g_fx.view >= 10 ? g_fx.lt.srv : g_fx.lt1.srv; g_fx.t8 = g_fx.spn ? g_fx.sp1.srv : NULL;   /* 10, 11: not blurred */
     fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
+    g_fx.traced = g_fx.t5 != NULL;
     if ((g_fx.late_fog = g_fx.t6 != NULL)) ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &g_fx.t6);
     g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL; g_fx.t8 = NULL; g_fx.t10 = NULL;
     s->dirty = 1;
@@ -1808,7 +1821,11 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
     ID3D11DeviceContext_RSSetState(ctx, NULL);
     static int redo = -1;
     if (redo < 0) { const char *e = getenv("GT_IPFXREDO"); redo = e ? atoi(e) : 2; }   /* 2: occlusion again (its edges show most; 0.91% off the true frame vs 1.35% without, +30 W), 1 occlusion and light, 3 light only, 0 none */
-    if (g_fx.lit && redo) {   /* as fx_apply, without fog and bloom */
+    /* Not with ray traced lighting: its occlusion and light passes read the rays' result, which exists for the real
+     * frame only. Running them again without it gave occlusion 0: every picture of ours came out nearly black, the
+     * real frames between them right (the "flicker" of Recomp frame generation with Ray traced lighting). Ours then
+     * take the real frame's occlusion and light as they are. */
+    if (g_fx.lit && redo && !g_fx.traced) {   /* as fx_apply, without fog and bloom */
         if (redo != 3) {
             fx_pass(0, &g_fx.ao0, NULL, g_fx.aw, g_fx.ah, NULL, z->srv, NULL, NULL, c);
             fx_pass(1, &g_fx.ao1, NULL, g_fx.aw, g_fx.ah, g_fx.ao0.srv, z->srv, NULL, NULL, c);
@@ -2178,6 +2195,104 @@ static void pc_unlock(void) { if (g_pc.cs_ok) LeaveCriticalSection(&g_pc.cs); }
 static void pc_clear_queue(void) {   /* under the lock */
     for (; g_pc.qn; g_pc.qn--, g_pc.qh = (g_pc.qh + 1) % PC_Q) g_pc.slot[g_pc.q[g_pc.qh]].busy--;
 }
+/* The pacer's own device, swap chain and window. With one device the pictures' copies wait in the same command queue
+ * as the game's drawing: with Ray traced lighting the graphics card works through a frame for 10 ms and more, and the
+ * pictures of those refreshes came out together afterwards (240 Hz screen: about 200 of 1,200 refreshes without a
+ * picture, Present blocked over 2 ms hundreds of times; with lighting effects off 0). A second device has a queue of
+ * its own, which Windows runs between the game's work. Its swap chain needs a window of its own: a disabled child
+ * (mouse and keys go to the game's window) over the whole client area while the pacer runs. The slots are shared
+ * textures; a slot is shown only when the game's device has finished drawing it (an event query). GT_PC2=0: the old
+ * way, on the game's swap chain. */
+static struct {
+    int ok; ID3D11Device *dev; ID3D11DeviceContext *ctx; IDXGISwapChain *swap; HWND wnd;
+    ID3D11Texture2D *tex[PC_SLOTS]; HANDLE from[PC_SLOTS]; UINT w, h, cw, ch; DXGI_FORMAT fmt;
+} g_p2;
+static void pc_slot_free(int i) {
+    if (g_pc.slot[i].q) ID3D11Query_Release(g_pc.slot[i].q);
+    if (g_pc.slot[i].rtv) ID3D11RenderTargetView_Release(g_pc.slot[i].rtv);
+    if (g_pc.slot[i].tex) ID3D11Texture2D_Release(g_pc.slot[i].tex);
+    memset(&g_pc.slot[i], 0, sizeof g_pc.slot[i]);
+}
+static void p2_open(void) {   /* on the game's thread (pc_start) */
+    memset(&g_p2, 0, sizeof g_p2);
+    const char *e = getenv("GT_PC2");
+    if (e && *e == '0') return;
+    IDXGIDevice *xd = NULL; IDXGIAdapter *ad = NULL;
+    if (FAILED(ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice, (void **)&xd))) return;
+    HRESULT hr = IDXGIDevice_GetAdapter(xd, &ad);
+    IDXGIDevice_Release(xd);
+    if (FAILED(hr)) return;
+    hr = D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION, &g_p2.dev, NULL, &g_p2.ctx);
+    IDXGIAdapter_Release(ad);
+    if (FAILED(hr)) { LOG("[ip] second device failed %08lX, one device\n", hr); return; }
+    RECT r; GetClientRect(g_hwnd, &r);
+    g_p2.cw = (UINT)r.right; g_p2.ch = (UINT)r.bottom;
+    DWORD_PTR res = 0;   /* the window lives on another thread: it makes the child (wndproc), half a second at most */
+    if (SendMessageTimeoutW(g_hwnd, WM_APP + 77, 0, 0, SMTO_ABORTIFHUNG, 500, &res)) g_p2.wnd = (HWND)res;
+    if (!g_p2.wnd) { ID3D11DeviceContext_Release(g_p2.ctx); ID3D11Device_Release(g_p2.dev); memset(&g_p2, 0, sizeof g_p2); LOG("[ip] second device: no window, one device\n"); return; }
+    g_p2.ok = 1;
+    LOG("[ip] pictures shown by a second device (own queue)\n");
+}
+static void p2_close(void) {   /* on the game's thread, the pacer thread has ended */
+    for (int i = 0; i < PC_SLOTS; i++) if (g_p2.tex[i]) ID3D11Texture2D_Release(g_p2.tex[i]);
+    if (g_p2.swap) IDXGISwapChain_Release(g_p2.swap);
+    if (g_p2.ctx) { ID3D11DeviceContext_ClearState(g_p2.ctx); ID3D11DeviceContext_Release(g_p2.ctx); }
+    if (g_p2.dev) ID3D11Device_Release(g_p2.dev);
+    if (g_p2.wnd) PostMessageW(g_hwnd, WM_APP + 78, (WPARAM)g_p2.wnd, 0);
+    memset(&g_p2, 0, sizeof g_p2);
+}
+/* Pacer thread, under the lock: slot k onto the second device's swap chain. 1 = presented. */
+static int p2_show(int k) {
+    RECT r;
+    if (GetClientRect(g_hwnd, &r) && ((UINT)r.right != g_p2.cw || (UINT)r.bottom != g_p2.ch) && r.right > 0 && r.bottom > 0) {   /* the window changed size */
+        g_p2.cw = (UINT)r.right; g_p2.ch = (UINT)r.bottom;
+        SetWindowPos(g_p2.wnd, NULL, 0, 0, r.right, r.bottom, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+    UINT w = g_pc.slot[k].w, h = g_pc.slot[k].h; DXGI_FORMAT fmt = g_pc.slot[k].fmt;
+    if (!g_pc.slot[k].sh) return 0;
+    if (g_p2.from[k] != g_pc.slot[k].sh) {
+        if (g_p2.tex[k]) { ID3D11Texture2D_Release(g_p2.tex[k]); g_p2.tex[k] = NULL; }
+        g_p2.from[k] = NULL;
+        if (FAILED(ID3D11Device_OpenSharedResource(g_p2.dev, g_pc.slot[k].sh, &IID_ID3D11Texture2D, (void **)&g_p2.tex[k]))) return 0;
+        g_p2.from[k] = g_pc.slot[k].sh;
+    }
+    if (!g_p2.swap || g_p2.w != w || g_p2.h != h || g_p2.fmt != fmt) {
+        HRESULT hr = E_FAIL;
+        if (g_p2.swap && g_p2.fmt == fmt) hr = IDXGISwapChain_ResizeBuffers(g_p2.swap, 0, w, h, fmt, 0);
+        else {
+            if (g_p2.swap) { IDXGISwapChain_Release(g_p2.swap); g_p2.swap = NULL; }
+            IDXGIDevice *xd = NULL; IDXGIAdapter *ad = NULL; IDXGIFactory *fac = NULL;
+            if (SUCCEEDED(ID3D11Device_QueryInterface(g_p2.dev, &IID_IDXGIDevice, (void **)&xd))) {
+                if (SUCCEEDED(IDXGIDevice_GetAdapter(xd, &ad))) {
+                    if (SUCCEEDED(IDXGIAdapter_GetParent(ad, &IID_IDXGIFactory, (void **)&fac))) {
+                        DXGI_SWAP_CHAIN_DESC sd = {0};
+                        sd.BufferCount = 3; sd.BufferDesc.Width = w; sd.BufferDesc.Height = h; sd.BufferDesc.Format = fmt;
+                        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow = g_p2.wnd; sd.SampleDesc.Count = 1;
+                        sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                        hr = IDXGIFactory_CreateSwapChain(fac, (IUnknown *)g_p2.dev, &sd, &g_p2.swap);
+                        if (SUCCEEDED(hr)) IDXGIFactory_MakeWindowAssociation(fac, g_p2.wnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+                        IDXGIFactory_Release(fac);
+                    }
+                    IDXGIAdapter_Release(ad);
+                }
+                IDXGIDevice_Release(xd);
+            }
+            IDXGISwapChain3 *s3 = NULL;
+            if (SUCCEEDED(hr) && fmt == DXGI_FORMAT_R16G16B16A16_FLOAT && SUCCEEDED(IDXGISwapChain_QueryInterface(g_p2.swap, &IID_IDXGISwapChain3, (void **)&s3))) {
+                IDXGISwapChain3_SetColorSpace1(s3, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);   /* scRGB, as the game's HDR swap chain */
+                IDXGISwapChain3_Release(s3);
+            }
+        }
+        if (FAILED(hr)) { static int once; if (!once++) LOG("[ip] second device: swap chain %ux%u failed %08lX\n", w, h, hr); return 0; }
+        g_p2.w = w; g_p2.h = h; g_p2.fmt = fmt;
+    }
+    ID3D11Texture2D *bb = NULL;
+    if (FAILED(IDXGISwapChain_GetBuffer(g_p2.swap, 0, &IID_ID3D11Texture2D, (void **)&bb))) return 0;
+    ID3D11DeviceContext_CopyResource(g_p2.ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_p2.tex[k]);
+    ID3D11Texture2D_Release(bb);
+    IDXGISwapChain_Present(g_p2.swap, 0, 0);
+    return 1;
+}
 static DWORD WINAPI pc_thread(void *arg) {
     (void)arg;
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
@@ -2193,12 +2308,24 @@ static DWORD WINAPI pc_thread(void *arg) {
         if ((o = g_pc.out) != NULL) IDXGIOutput_AddRef(o);
         pc_unlock();
         tick++;
+        static int test_hz = -1;   /* GT_PCHZ=N (test): a clock of N Hz instead of the screen's refreshes (240 on a slower screen) */
+        if (test_hz < 0) test_hz = getenv("GT_PCHZ") ? atoi(getenv("GT_PCHZ")) : 0;
+        if (test_hz > 0) {
+            static LONGLONG next;
+            LARGE_INTEGER n; QueryPerformanceCounter(&n);
+            LONGLONG step = f.QuadPart / test_hz;
+            if (!next || n.QuadPart > next + 8 * step) next = n.QuadPart;
+            next += step;
+            while (n.QuadPart < next) { if ((next - n.QuadPart) * 1000 / f.QuadPart >= 2) Sleep(1); else YieldProcessor(); QueryPerformanceCounter(&n); }
+        } else
         for (int v = 0; v < every; v++)
             if (!o || FAILED(IDXGIOutput_WaitForVBlank(o))) { Sleep(g_pc.period > 1 ? (DWORD)(g_pc.period / every) : 7); }
         if (o) IDXGIOutput_Release(o);
+        LARGE_INTEGER tw0 = t0;
         QueryPerformanceCounter(&t1);
         double dt = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart;
         t0 = t1;
+        (void)tw0;
         {   /* the refresh period: the median of the last 15 waits (a late wake-up does not count; a new screen does within 8) */
             static double h[15]; static int hn, init;
             if (!init) { for (int i = 0; i < 15; i++) h[i] = g_pc.period; init = 1; }
@@ -2208,23 +2335,49 @@ static DWORD WINAPI pc_thread(void *arg) {
             for (int i = 1; i < 15; i++) for (int j = i; j > 0 && c[j - 1] > c[j]; j--) { double x = c[j]; c[j] = c[j - 1]; c[j - 1] = x; }
             g_pc.period = c[7];
         }
+        LARGE_INTEGER tl0, tl1, tl2; QueryPerformanceCounter(&tl0);
         pc_lock();
+        QueryPerformanceCounter(&tl1);
         while (g_pc.qn > (g_pc.keep ? g_pc.keep : 5)) { g_pc.slot[g_pc.q[g_pc.qh]].busy--; g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--; g_pc.drop++; }   /* behind: catch up */
-        if (swap && g_pc.qn) {
+        if (swap && g_pc.qn && g_p2.ok) {
+            int k = g_pc.q[g_pc.qh];
+            /* drawn yet? (the game's device; asking does not flush) Not: the picture on the screen stays one more refresh */
+            if (g_pc.slot[k].q && ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)g_pc.slot[k].q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) g_pc.notready++;
+            else {
+                g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--;
+                LARGE_INTEGER c1, c2; QueryPerformanceCounter(&c1);
+                if (p2_show(k)) g_pc.shown++;
+                QueryPerformanceCounter(&c2);
+                { double pr = (double)(c2.QuadPart - c1.QuadPart) * 1000.0 / f.QuadPart; g_pc.t_pres += pr; if (pr > 2.0) g_pc.n_slow++; }
+                g_pc.slot[k].busy--;
+            }
+        } else if (swap && g_pc.qn) {
             int k = g_pc.q[g_pc.qh];
             g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--;
             ID3D11Texture2D *bb = NULL;
             if (SUCCEEDED(IDXGISwapChain_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&bb))) {
                 D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(bb, &d);
                 if (d.Width == g_pc.slot[k].w && d.Height == g_pc.slot[k].h && d.Format == g_pc.slot[k].fmt) {
+                    LARGE_INTEGER c0, c1, c2; QueryPerformanceCounter(&c0);
                     ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_pc.slot[k].tex);
                     ID3D11Texture2D_Release(bb);
+                    QueryPerformanceCounter(&c1);
                     IDXGISwapChain_Present(swap, 0, 0);
+                    QueryPerformanceCounter(&c2);
+                    g_pc.t_copy += (double)(c1.QuadPart - c0.QuadPart) * 1000.0 / f.QuadPart;
+                    { double pr = (double)(c2.QuadPart - c1.QuadPart) * 1000.0 / f.QuadPart; g_pc.t_pres += pr; if (pr > 2.0) g_pc.n_slow++; }
                     g_pc.shown++;
                 } else ID3D11Texture2D_Release(bb);
             }
             g_pc.slot[k].busy--;
         } else g_pc.repeat++;
+        QueryPerformanceCounter(&tl2);
+        {
+            double a = (double)(tl1.QuadPart - tl0.QuadPart) * 1000.0 / f.QuadPart, b = (double)(tl2.QuadPart - tl1.QuadPart) * 1000.0 / f.QuadPart;
+            g_pc.t_lock += a; g_pc.t_work += b; g_pc.t_n++;
+            if (a > g_pc.m_lock) g_pc.m_lock = a;
+            if (b > g_pc.m_work) g_pc.m_work = b;
+        }
         pc_unlock();
     }
     return 0;
@@ -2237,6 +2390,7 @@ static void pc_start(void) {
     } else LOG("[ip] no multithread protection\n");
     if (g_pc.period < 1) g_pc.period = 1000.0 / display_hz();
     g_pc.ph = 0; g_pc.fdt = 0; g_pc.last.QuadPart = 0;
+    p2_open();
     g_pc.run = 1;
     g_pc.th = CreateThread(NULL, 0, pc_thread, NULL, 0, NULL);
     if (g_pc.th) SetThreadPriority(g_pc.th, THREAD_PRIORITY_TIME_CRITICAL);
@@ -2247,11 +2401,8 @@ static void pc_stop(void) {
     if (g_pc.th) { WaitForSingleObject(g_pc.th, 1000); CloseHandle(g_pc.th); g_pc.th = NULL; }
     pc_clear_queue();
     if (g_pc.out) { IDXGIOutput_Release(g_pc.out); g_pc.out = NULL; }
-    for (int i = 0; i < PC_SLOTS; i++) {
-        if (g_pc.slot[i].rtv) ID3D11RenderTargetView_Release(g_pc.slot[i].rtv);
-        if (g_pc.slot[i].tex) ID3D11Texture2D_Release(g_pc.slot[i].tex);
-        memset(&g_pc.slot[i], 0, sizeof g_pc.slot[i]);
-    }
+    p2_close();
+    for (int i = 0; i < PC_SLOTS; i++) pc_slot_free(i);
     if (g_pc.real && !g_hdr.on) {
         if (g_hdr.real_srv) { ID3D11ShaderResourceView_Release(g_hdr.real_srv); g_hdr.real_srv = NULL; g_hdr.srv_of = NULL; }
         ID3D11Texture2D_Release(g_pc.real); g_pc.real = NULL;
@@ -2267,13 +2418,18 @@ static int pc_take(void) {
             if (g_pc.slot[i].busy) continue;
             DXGI_FORMAT fmt = g_hdr.on ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
             if (!g_pc.slot[i].tex || g_pc.slot[i].w != bb_w || g_pc.slot[i].h != bb_h || g_pc.slot[i].fmt != fmt) {
-                if (g_pc.slot[i].rtv) ID3D11RenderTargetView_Release(g_pc.slot[i].rtv);
-                if (g_pc.slot[i].tex) ID3D11Texture2D_Release(g_pc.slot[i].tex);
-                memset(&g_pc.slot[i], 0, sizeof g_pc.slot[i]);
-                D3D11_TEXTURE2D_DESC d = {bb_w, bb_h, 1, 1, fmt, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+                pc_slot_free(i);
+                D3D11_TEXTURE2D_DESC d = {bb_w, bb_h, 1, 1, fmt, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, g_p2.ok ? D3D11_RESOURCE_MISC_SHARED : 0};
                 if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_pc.slot[i].tex)) ||
                     FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_pc.slot[i].tex, NULL, &g_pc.slot[i].rtv))) { pc_unlock(); return -1; }
                 g_pc.slot[i].w = bb_w; g_pc.slot[i].h = bb_h; g_pc.slot[i].fmt = fmt;
+                if (g_p2.ok) {   /* the handle the second device opens it with, and the "drawn" signal */
+                    IDXGIResource *res = NULL; D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+                    if (SUCCEEDED(ID3D11Texture2D_QueryInterface(g_pc.slot[i].tex, &IID_IDXGIResource, (void **)&res))) {
+                        IDXGIResource_GetSharedHandle(res, &g_pc.slot[i].sh); IDXGIResource_Release(res);
+                    }
+                    ID3D11Device_CreateQuery(dev, &qd, &g_pc.slot[i].q);
+                }
             }
             g_pc.slot[i].busy = 1; g_pc.next = (i + 1) % PC_SLOTS;
             pc_unlock();
@@ -2313,6 +2469,7 @@ static int pc_times(float *ts) {
     g_pc.ph -= 1;
     return n;
 }
+static void screenshot_tex(ID3D11Texture2D *src);
 /* GT_FG=3 at bb_present: the real frame into a slot, this frame's pictures into the queue. */
 static void pc_present(void) {
     if (!g_pc.built) {   /* no pictures of ours this frame (movies, menus before the first flip): the real one at each time */
@@ -2325,6 +2482,23 @@ static void pc_present(void) {
     if (need && g_pc.real && (rs = pc_take()) >= 0) {
         if (g_hdr.on) hdr_convert(g_hdr.real_srv, g_pc.slot[rs].rtv, g_hdr.d3);
         else ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_pc.slot[rs].tex, (ID3D11Resource *)g_pc.real);
+    }
+    {   /* GT_PCDUMP=F: saves every picture of frames F..F+3 as shown (GT_SHOTDIR), named ..._<n>o (ours) / r (the real one) */
+        static int df = -2;
+        if (df == -2) df = getenv("GT_PCDUMP") ? atoi(getenv("GT_PCDUMP")) : -1;
+        if (df >= 0 && (int)frame_no >= df && (int)frame_no < df + 4)
+            for (int i = 0; i < g_pc.nb; i++) {
+                int k = g_pc.batch[i] < 0 ? rs : g_pc.batch[i];
+                if (k < 0) continue;
+                snprintf(g_shot_sfx, sizeof g_shot_sfx, "_%d%c", i, g_pc.batch[i] < 0 ? 'r' : 'o');
+                screenshot_tex(g_pc.slot[k].tex);
+                g_shot_sfx[0] = 0;
+            }
+    }
+    for (int i = 0; i < g_pc.nb; i++) {   /* "drawn" signals: after everything sent so far */
+        int k = g_pc.batch[i] < 0 ? rs : g_pc.batch[i], dup = 0;
+        for (int j = 0; j < i; j++) dup |= (g_pc.batch[j] < 0 ? rs : g_pc.batch[j]) == k;
+        if (k >= 0 && !dup && g_pc.slot[k].q) ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)g_pc.slot[k].q);
     }
     ID3D11DeviceContext_Flush(ctx);
     pc_lock();
@@ -2862,8 +3036,40 @@ void gpu_init(void) {
     DXGI_SWAP_CHAIN_DESC sd = swap_desc();
     UINT flags = 0;
     if (getenv("GT_D3DDEBUG")) flags |= D3D11_CREATE_DEVICE_DEBUG;
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, NULL, 0, D3D11_SDK_VERSION,
-                                               &sd, &swap, &dev, NULL, &ctx);
+    /* GT_GPU=N (RECOMP SETTINGS > DISPLAY > Graphics card): the Nth graphics card of the PC (1..4, as logged below)
+     * instead of the one Windows picks. The Vulkan side (vk_dev.c) follows it: it opens the card with the same LUID. */
+    IDXGIAdapter *card = NULL;
+#ifdef _WIN32
+    {
+        const char *e = getenv("GT_GPU");
+        int want = e ? atoi(e) : 0, k = 0;
+        IDXGIFactory1 *f1 = NULL;
+        if (SUCCEEDED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&f1))) {
+            IDXGIAdapter1 *a1 = NULL;
+            for (UINT i = 0; IDXGIFactory1_EnumAdapters1(f1, i, &a1) == S_OK; i++) {
+                DXGI_ADAPTER_DESC1 d1;
+                if (SUCCEEDED(IDXGIAdapter1_GetDesc1(a1, &d1)) && !(d1.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && k < 4) {
+                    WideCharToMultiByte(CP_UTF8, 0, d1.Description, -1, g_gpu_names[k], sizeof g_gpu_names[k], NULL, NULL);
+                    g_gpu_names[k][sizeof g_gpu_names[k] - 1] = 0;
+                    k++;
+                    LOG("[gpu] graphics card %d: %s (%u MB)%s\n", k, g_gpu_names[k - 1], (unsigned)(d1.DedicatedVideoMemory >> 20), k == want ? "  <- chosen" : "");
+                    if (k == want && !card) { card = (IDXGIAdapter *)a1; continue; }   /* kept until the device exists */
+                }
+                IDXGIAdapter1_Release(a1);
+            }
+            IDXGIFactory1_Release(f1);
+        }
+        if (want > 0 && !card) LOG("[gpu] GT_GPU=%d: no such graphics card, Windows picks\n", want);
+    }
+#endif
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(card, card ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, NULL, flags, NULL, 0,
+                                               D3D11_SDK_VERSION, &sd, &swap, &dev, NULL, &ctx);
+    if (FAILED(hr) && card) {
+        LOG("[gpu] the chosen graphics card failed (%08lX), Windows picks\n", hr);
+        hr = D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, NULL, 0, D3D11_SDK_VERSION,
+                                           &sd, &swap, &dev, NULL, &ctx);
+    }
+    if (card) IDXGIAdapter_Release(card);
     if (FAILED(hr)) { LOG("[gpu] D3D11CreateDeviceAndSwapChain failed %08lX\n", hr); return; }
 #ifdef _WIN32
     if (g_up.ratio > 0) {     /* FSR 3: the scene has its own smaller surface, everything else the monitor's size */
@@ -5255,6 +5461,10 @@ static void ip_on_flip(Surface *s) {
                 tl[o] = 0;
                 LOG("[ip] pacer: %d pictures for 300 frames, screen %.2f Hz; refreshes: %u a new picture, %u nothing new, %u missed; %u thrown away; times%s\n",
                     g_ip.shown, 1000.0 / g_pc.period, g_pc.shown, g_pc.repeat, g_pc.late, g_pc.drop, tl);
+                if (g_pc.t_n) LOG("[ip] pacer ms per refresh: lock wait %.2f (worst %.1f), copy + present %.2f (worst %.1f; copy %.2f, present %.2f, %u presents over 2 ms), %u refreshes, %u picture not drawn yet\n",
+                                  g_pc.t_lock / g_pc.t_n, g_pc.m_lock, g_pc.t_work / g_pc.t_n, g_pc.m_work, g_pc.t_copy / g_pc.t_n, g_pc.t_pres / g_pc.t_n, g_pc.n_slow, g_pc.t_n, g_pc.notready);
+                g_pc.notready = 0;
+                g_pc.t_lock = g_pc.t_work = g_pc.m_lock = g_pc.m_work = g_pc.t_copy = g_pc.t_pres = 0; g_pc.t_n = g_pc.n_slow = 0;
                 g_pc.shown = g_pc.repeat = g_pc.late = g_pc.drop = 0; g_pc.tn = 0;
             }
 #endif
@@ -5423,7 +5633,7 @@ static void screenshot_tex(ID3D11Texture2D *src) {
         char path[MAX_PATH];
         const char *dir = getenv("GT_SHOTDIR") ? getenv("GT_SHOTDIR") : "out\\shots";   /* GT_SHOTDIR=<dir> */
         CreateDirectoryA(dir, NULL);
-        snprintf(path, sizeof path, "%s\\f%05u_t%05.1f.bmp", dir, frame_no, sched_now_100ns() / 1e7);
+        snprintf(path, sizeof path, "%s\\f%05u_t%05.1f%s.bmp", dir, frame_no, sched_now_100ns() / 1e7, g_shot_sfx);
         FILE *f = fopen(path, "wb");
         if (f) {
             uint32_t w = d.Width, h = d.Height, sz = w * h * 4;

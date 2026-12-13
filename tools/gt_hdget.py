@@ -2,8 +2,13 @@
 button runs).
 
 usage: python -I tools/gt_hdget.py --root <install dir> [--textures] [--movies]
-  --textures -> <root>/textures (the folder the game's HD texture loader reads by default)
+       python -I tools/gt_hdget.py --root <install dir> --zip <pack zip> --as textures|movies
+  --textures -> <root>/textures (the folder the game's HD texture loader reads by default) and <root>/hud (the HD HUD
+                art of the texture pack: bar*.png, font.png, font.txt)
   --movies   -> <root>/movies   (the folder the game's HD movie loader reads by default)
+  --zip      -> a pack zip the player already has (the launcher's "Zip..." buttons), unpacked the same way. --as says
+                which pack the player picked it for: a zip of the other kind, or of neither, is refused before a file
+                of it is written, so textures and movies cannot end up in each other's folder.
 Each part is one zip in a shared Google Drive folder (FOLDER). A broken download goes on where it stopped. The zip is
 checked against its size and SHA-256 below before a file of it is unpacked, and only .png / .gtm files of its own
 folder (and the attribution text) are taken out of it. The zip is deleted afterwards.
@@ -22,8 +27,8 @@ import zipfile
 
 FOLDER = "https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6"
 PARTS = {
-    "textures": ("1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S", "ProjectGauntlet-HD-Textures.zip", 2666182369,
-                 "de914d37f80f323169af8ffc488d085affdac194709c72205dfc70d7860b7922", ".png"),
+    "textures": ("1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S", "ProjectGauntlet-HD-Textures.zip", 2782323273,
+                 "45fb486b8d1501628851f4c9b7afc1fbef30458bf17d5fdb507b2edc4dcbfffd", ".png"),
     "movies": ("1e6ukBTBzfJ_wTZJhGUMHcaGHAJVuqvyD", "ProjectGauntlet-HD-Movies.zip", 1781689780,
                "e9de7d719a65eb98638c0b54888f992d2addde7597bbd169c124accc6d4a7185", ".gtm"),
 }
@@ -97,6 +102,20 @@ def sha256(part, path, size):
     return h.hexdigest()
 
 
+HUD_FILES = ("bar.png", "bar_arc.png", "bar_iron.png", "font.png", "font.txt")   # the texture pack's hud/ folder
+
+
+def zip_kind(path):
+    """What a pack zip holds: (textures, movies) = the number of textures/*.png and of movies/*.gtm in it."""
+    tex = mov = 0
+    with zipfile.ZipFile(path) as z:
+        for m in z.namelist():
+            low = m.lower()
+            tex += low.startswith("textures/") and low.endswith(".png")
+            mov += low.startswith("movies/") and low.endswith(".gtm")
+    return tex, mov
+
+
 def unpack(part, path, root, ext):
     out = os.path.join(root, part)
     os.makedirs(out, exist_ok=True)
@@ -109,6 +128,13 @@ def unpack(part, path, root, ext):
             keep = m == part + "/" + base and base.lower().endswith(ext) and base not in ("", ".", "..") and "\\" not in base and ":" not in base
             if m == "ATTRIBUTION.md":
                 keep, base = True, "ATTRIBUTION.md"
+            if part == "textures" and m == "hud/" + base and base in HUD_FILES:      # the HD HUD art: <root>/hud
+                os.makedirs(os.path.join(root, "hud"), exist_ok=True)
+                tmp = os.path.join(root, "hud", base + ".part")
+                with z.open(m) as s, open(tmp, "wb") as d:
+                    shutil.copyfileobj(s, d, 1 << 20)
+                os.replace(tmp, os.path.join(root, "hud", base))
+                continue
             if not keep:
                 continue
             tmp = os.path.join(out, base + ".part")
@@ -127,8 +153,34 @@ def main():
     ap.add_argument("--root", required=True)
     ap.add_argument("--textures", action="store_true")
     ap.add_argument("--movies", action="store_true")
+    ap.add_argument("--zip")
+    ap.add_argument("--as", dest="kind", choices=("textures", "movies"))
     a = ap.parse_args()
     root = os.path.abspath(a.root)
+    if a.zip:
+        if not a.kind:
+            fail("--zip needs --as textures or --as movies.")
+        name = os.path.basename(a.zip)
+        other = "movies" if a.kind == "textures" else "textures"
+        try:
+            tex, mov = zip_kind(a.zip)
+        except (OSError, zipfile.BadZipFile):
+            fail("%s is not a zip file that can be read." % name)
+        have = {"textures": tex, "movies": mov}
+        if not have[a.kind]:
+            if have[other]:
+                fail("%s holds the HD %s, not the HD %s. Pick it in the HD %s row." % (name, other, a.kind, other))
+            fail("%s is not a Project Gauntlet HD %s pack (no %s folder with %s files in it)."
+                 % (name, a.kind, a.kind, PARTS[a.kind][4]))
+        with zipfile.ZipFile(a.zip) as z:
+            need = sum(i.file_size for i in z.infolist()) + (1 << 28)
+        if shutil.disk_usage(root).free < need:
+            fail("Not enough room on the disk for the HD %s: %s free, %s needed."
+                 % (a.kind, gb(shutil.disk_usage(root).free), gb(need)))
+        step("%s: unpacking %s" % (a.kind, name))
+        n = unpack(a.kind, a.zip, root, PARTS[a.kind][4])
+        print("DONE: %s %d" % (a.kind, n), flush=True)
+        return
     want = [p for p in ("textures", "movies") if getattr(a, p)]
     if not want:
         fail("Nothing chosen (--textures, --movies).")

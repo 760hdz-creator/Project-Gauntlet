@@ -176,6 +176,10 @@ void linux_pump_events(void);      /* sdl_plat.c: SDL events (close, Esc, F11, A
 #define VK_DELETE 0x2E
 #define VK_NUMPAD0 0x60
 #define VK_NUMPAD1 0x61
+#define VK_NUMPAD2 0x62
+#define VK_NUMPAD4 0x64
+#define VK_NUMPAD6 0x66
+#define VK_NUMPAD8 0x68
 #define VK_NUMPAD9 0x69
 #define VK_MULTIPLY 0x6A
 #define VK_ADD 0x6B

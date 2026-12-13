@@ -1239,6 +1239,15 @@ SOURCE_PATCHES = [
     (0x6A3F0, "L_0006A73B:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006A73B:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+0]
     (0x6A3F0, "L_0006AABB:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006AABB:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+A80]
     (0x6A3F0, "L_0006AFDE:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006AFDE:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+A84]
+    # Warlocks (enemy type 0x18, Mansion) never vanished at 60 fps (GitHub issue 8). enemy_ai_control (45990) counts the
+    # visible time [enemy+2D4] down by [BEB238] (60 Hz ticks this frame) and hides the enemy only when the timer goes BELOW 0;
+    # a timer that lands on 0 starts a new visible time. At 30 fps the step is 2, so an odd timer (60 + rand 60) passes 0 and
+    # the enemy hides. At 60 fps the step is 1 and every timer lands on 0: never hidden. The step is now 2 on each 30 Hz
+    # tick (0 or 2 a frame at 60 fps, 2 at 30 fps as before), for the visible and for the hidden time.
+    (0x45990, "L_00045AC6:;\n    ecx = (ecx & 0xFFFF0000u) | (uint16_t)(RD16((uint32_t)(0xBEB238u)));",
+     "L_00045AC6:;\n    ecx = (ecx & 0xFFFF0000u) | (uint16_t)(gt_ticks30() * 2);", 1),
+    (0x45990, "L_00045B06:;\n    eax = (eax & 0xFFFF0000u) | (uint16_t)(RD16((uint32_t)(0xBEB238u)));",
+     "L_00045B06:;\n    eax = (eax & 0xFFFF0000u) | (uint16_t)(gt_ticks30() * 2);", 1),
     # 5DDA0 init_prefs resets the options block [BCDC20..BCDC3F] (sfx, music, stereo, ...) to defaults. The game reads
     # T:\GameOptions.opt only when a save loads and writes it only when a save is created, so audio changes were lost
     # at every start. gt_prefs_restore (runtime hle.c) loads the copy the host keeps up to date (gt_prefs_poll).

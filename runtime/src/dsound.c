@@ -176,12 +176,32 @@ static float db_gain(int32_t vol) {
 
 /* ------------------------------------------------------------------ mixer */
 
+/* Volume mixer (RECOMP SETTINGS > AUDIO), percent, default 100: GT_VOL everything, GT_VOLMUSIC the level and menu
+ * music, GT_VOLSFX every other sound (effects, voices, ambience), GT_VOLMOVIE the movies' sound. The gain is the
+ * square of the fraction (50% sounds about half as loud). Read on the game's thread: at start and from rs_set.
+ * Music = the game's two mono Xbox ADPCM ring buffers of 0x1F80 bytes (refilled by aud_poll); nothing else has
+ * that size and format. */
+static float g_vol_gain[3] = { 1.0f, 1.0f, 1.0f };   /* music, other sounds, movies; the master is folded in */
+void dsound_volumes(void) {
+    static const char *const keys[4] = { "GT_VOL", "GT_VOLMUSIC", "GT_VOLSFX", "GT_VOLMOVIE" };
+    float f[4];
+    for (int i = 0; i < 4; i++) {
+        const char *e = getenv(keys[i]);
+        float p = e && *e ? (float)atof(e) : 100.0f;
+        p = p < 0 ? 0 : p > 100.0f ? 100.0f : p;
+        f[i] = (p / 100.0f) * (p / 100.0f);
+    }
+    for (int i = 0; i < 3; i++) g_vol_gain[i] = f[0] * f[i + 1];
+}
+static int voice_is_music(const Voice *v) { return v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && v->bytes == 0x1F80u; }
+
 static void mix_voice(Voice *v, float *out, int n) {
     uint32_t frames = fmt_frames(&v->fmt, v->bytes);
     if (!v->data || !frames) { v->playing = 0; return; }
     uint32_t rate = v->freq ? v->freq : v->fmt.rate;
     double step = (double)rate / OUT_RATE;
-    float gl = db_gain(v->volume + v->bin_vol[0]), gr = db_gain(v->volume + v->bin_vol[1]);
+    float gm = g_vol_gain[voice_is_music(v) ? 0 : 1];
+    float gl = db_gain(v->volume + v->bin_vol[0]) * gm, gr = db_gain(v->volume + v->bin_vol[1]) * gm;
     for (int i = 0; i < n; i++) {
         if (v->pos >= frames) {
             if (!v->looping) { v->playing = 0; v->pos = 0; return; }
@@ -205,6 +225,7 @@ static void mix_stream(float *out, int n) {
     const Fmt *f = &s->fmt;
     if (f->tag != WAVE_FORMAT_PCM_ || !f->block_align) return;
     double step = (double)f->rate / OUT_RATE;
+    float gv = g_vol_gain[2];
     for (int i = 0; i < n; i++) {
         if (s->wr - s->rd < f->block_align) return;   /* underrun */
         const uint8_t *p = s->fifo + (s->rd % FIFO_BYTES);
@@ -224,8 +245,8 @@ static void mix_stream(float *out, int n) {
             }
             l += (l1 - l) * t; r += (r1 - r) * t;
         }
-        out[2 * i] += l;
-        out[2 * i + 1] += r;
+        out[2 * i] += l * gv;
+        out[2 * i + 1] += r * gv;
         s->frac += step;
         while (s->frac >= 1.0) { s->frac -= 1.0; s->rd += f->block_align; }
     }
@@ -314,6 +335,7 @@ static void dsound_init(void) {
     static int done;
     if (done++) return;
     InitializeCriticalSection(&g_lock);
+    dsound_volumes();
     /* stream vtable: one sentinel per slot */
     g_stream_vtbl = karea_alloc(4 * STREAM_SLOTS);
     for (int i = 0; i < STREAM_SLOTS; i++) WR32(g_stream_vtbl + 4 * i, HSENTINEL_BASE + 4 * i);

@@ -10,6 +10,11 @@
 #include <string.h>
 #include "rt.h"
 #include "rsettings.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+void dsound_volumes(void);   /* dsound.c: reads the volume mixer settings again */
 
 int g_rs_gen = 1;
 
@@ -21,15 +26,44 @@ static void env_set(const char *key, const char *val) {
 #endif
 }
 
-/* settings.ini: replace or add KEY=val in [settings]; val "" removes the line. The rest of the file is kept as is. */
-static void ini_write(const char *key, const char *val) {
+/* settings.ini as 8-bit text (malloc, 0-terminated; NULL when missing or empty). A file saved as UTF-16 (Windows
+ * keeps that format once a file has its byte order mark: Notepad "Unicode", PowerShell Out-File) is converted: read
+ * as bytes it ended at its first 0 byte, and the first setting changed in game wiped every other line. The game
+ * writes it back as 8-bit text, which the launcher (WritePrivateProfileString) and the game both read. */
+static char *ini_text(size_t *n_out) {
     FILE *f = fopen("settings.ini", "rb");
     char *old = NULL; size_t n = 0;
     if (f) {
         fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
-        if (len > 0 && len < (1 << 20)) { old = malloc((size_t)len + 1); n = fread(old, 1, (size_t)len, f); old[n] = 0; }
+        if (len > 0 && len < (1 << 20)) { old = malloc((size_t)len + 2); n = fread(old, 1, (size_t)len, f); old[n] = old[n + 1] = 0; }
         fclose(f);
     }
+    if (old && n >= 2 && (uint8_t)old[0] == 0xFF && (uint8_t)old[1] == 0xFE) {
+        size_t units = (n - 2) / 2;
+        char *t = malloc(units * 3 + 1); size_t o = 0;
+#ifdef _WIN32
+        if (units) o = (size_t)WideCharToMultiByte(CP_ACP, 0, (const wchar_t *)(old + 2), (int)units, t, (int)(units * 3), NULL, NULL);
+#else
+        for (size_t i = 0; i < units; i++) {   /* UTF-8 (surrogate pairs are not expected in a settings file) */
+            unsigned u = (uint8_t)old[2 + 2 * i] | ((unsigned)(uint8_t)old[3 + 2 * i] << 8);
+            if (u < 0x80) t[o++] = (char)u;
+            else if (u < 0x800) { t[o++] = (char)(0xC0 | (u >> 6)); t[o++] = (char)(0x80 | (u & 63)); }
+            else { t[o++] = (char)(0xE0 | (u >> 12)); t[o++] = (char)(0x80 | ((u >> 6) & 63)); t[o++] = (char)(0x80 | (u & 63)); }
+        }
+#endif
+        t[o] = 0; free(old); old = t; n = o;
+    } else if (old && n >= 3 && (uint8_t)old[0] == 0xEF && (uint8_t)old[1] == 0xBB && (uint8_t)old[2] == 0xBF) {
+        memmove(old, old + 3, n - 3 + 1); n -= 3;   /* UTF-8 mark: "[settings]" must start its line */
+    }
+    if (n_out) *n_out = n;
+    return old;
+}
+
+/* settings.ini: replace or add KEY=val in [settings]; val "" removes the line. The rest of the file is kept as is. */
+static void ini_write(const char *key, const char *val) {
+    size_t n = 0;
+    char *old = ini_text(&n);
+    FILE *f;
     size_t cap = n + strlen(key) + strlen(val) + 64;
     char *out = malloc(cap); size_t o = 0;
     int in_settings = 0, done = 0, saw_section = 0;
@@ -69,26 +103,29 @@ void rs_set(const char *key, const char *val) {
     env_set(key, val);
     ini_write(key, val);
     g_rs_gen++;
+    if (!strncmp(key, "GT_VOL", 6)) dsound_volumes();
     LOG("[rs] %s=%s\n", key, val);
 }
 
 /* settings.ini value of `key` in [section] (the launcher's own keys, e.g. [launcher] HdFolder); "" when missing */
 void rs_ini_get(const char *section, const char *key, char *out, size_t cap) {
     out[0] = 0;
-    FILE *f = fopen("settings.ini", "rb");
-    if (!f) return;
-    char line[1024], want[64];
+    char *text = ini_text(NULL);
+    if (!text) return;
+    char want[64];
     snprintf(want, sizeof want, "[%s]", section);
     int in = 0; size_t klen = strlen(key);
-    while (fgets(line, sizeof line, f)) {
+    for (char *line = text; *line; ) {
+        char *e = strchr(line, '\n'), *next = e ? e + 1 : line + strlen(line);
         char *q = line; while (*q == ' ' || *q == '\t') q++;
-        if (*q == '[') { in = !strncmp(q, want, strlen(want)); continue; }
-        if (in && !strncmp(q, key, klen) && q[klen] == '=') {
+        if (*q == '[') in = !strncmp(q, want, strlen(want));
+        else if (in && !strncmp(q, key, klen) && q[klen] == '=') {
             char *v = q + klen + 1; size_t n = strcspn(v, "\r\n");
             if (n >= cap) n = cap - 1;
             memcpy(out, v, n); out[n] = 0;
             break;
         }
+        line = next;
     }
-    fclose(f);
+    free(text);
 }

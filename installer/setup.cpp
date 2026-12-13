@@ -45,9 +45,9 @@ static const wchar_t kUninstKey[] = L"Software\\Microsoft\\Windows\\CurrentVersi
 static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
-       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
+       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_COUNT };
@@ -57,9 +57,9 @@ enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAME
 #define WM_APP_UPDATE (WM_APP + 4)   // launcher: update check finished (wp 1 = newer version in g_upd)
 #define WM_APP_UPDATING (WM_APP + 5) // launcher: wp 1 = new setup started (close), 0 = download failed
 #define WM_APP_ANDROID (WM_APP + 6)  // launcher: Android APK build finished (wp 1 = ok; g_error / g_apk)
-#define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download finished (wp 1 = ok; g_error; lp 1 = the textures came)
+#define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download / zip unpack finished (wp 1 = ok; g_error; lp bit 0 = the textures came, bit 1 = the movies)
 
-static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse;
+static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus;
 static bool g_updAvail, g_updBusy;   // launcher: a newer version exists / it is downloading (the UPDATE menu item)
 static bool g_updating, g_running, g_ok, g_launcher;
 static bool g_portable;   // started by RecompLauncher: everything stays in its data folder (no registry, shortcuts or updates)
@@ -537,8 +537,35 @@ static void BuildAndroid() {
     PostMessageW(g_wnd, WM_APP_ANDROID, ok, 0);
 }
 
+// HD movie files (.gtm) in d itself (the game's HD movie loader reads one folder, not its subfolders).
+static int CountGtms(const std::wstring& d) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((d + L"\\*.gtm").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int n = 0;
+    do n += !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY); while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
 // ---- HD pack: tools\gt_hdget.py downloads the textures (and the movies) into <install>\textures and \movies ----
 static HWND g_hdGetBtn;
+// A pack zip the player already has (the Zip... buttons): gt_hdget.py checks that it is the pack of that row
+// (textures\*.png or movies\*.gtm inside) before it unpacks it into <install>\textures (+ hud) or \movies.
+static void UnpackHdZip(std::wstring zip, bool movies) {
+    g_error.clear();
+    std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_hdget.py\" --root \"" +
+                       g_instDir + L"\" --zip \"" + zip + L"\" --as " + (movies ? L"movies" : L"textures");
+    std::wstring err;
+    bool got = false;
+    int code = RunLines(cmd, g_instDir, [&](const std::string& l) {
+        if (!l.compare(0, 3, "## ")) PostStatus(L"HD pack: " + Widen(l.substr(3)) + L"...");
+        else if (!l.compare(0, 7, "ERROR: ")) err = Widen(l.substr(7));
+        else if (!l.compare(0, 6, "DONE: ")) got = true;
+    });
+    bool ok = code == 0 && got;
+    if (!ok) g_error = err.empty() ? L"The zip could not be unpacked." : err;
+    PostMessageW(g_wnd, WM_APP_HDGET, ok, movies ? 2 : 1);
+}
 static void GetHdPack(bool movies) {
     g_error.clear();
     std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_hdget.py\" --root \"" +
@@ -552,7 +579,7 @@ static void GetHdPack(bool movies) {
     });
     bool ok = code == 0 && tex;
     if (!ok) g_error = err.empty() ? L"The HD pack download failed." : err;
-    PostMessageW(g_wnd, WM_APP_HDGET, ok, tex);
+    PostMessageW(g_wnd, WM_APP_HDGET, ok, (tex ? 1 : 0) | (movies ? 2 : 0));
 }
 
 // ---- launcher settings (settings.ini [settings], GT_* names the game reads) ----
@@ -626,6 +653,7 @@ static const Cheat kCheats[] = {
     {L"Max gold (99,999)", L"GT_GOLD", L"1", nullptr, nullptr},
     {L"Open all Tower gates (all crystals)", L"GT_CRYSTALS", L"1", nullptr, nullptr},
     {L"All shards and runes (unlocks the final worlds)", L"GT_SHARDS", L"7FE", L"GT_RUNES", L"FFFF"},
+    {L"Unlock all characters (secret characters)", L"GT_ALLCHARS", L"1", nullptr, nullptr},
     // Cloud9 skip (GT_SKIPCLOUD9) is hidden until it is tested in the Spire (K1):
     // {L"Skip the Cloud9 bonus level (counts as completed)", L"GT_SKIPCLOUD9", L"1", nullptr, nullptr},
 };
@@ -640,7 +668,20 @@ static void UpdateHdStatus() {
     }
     int n = CountPngs(d);
     SetWindowTextW(g_hdStatus, n ? (std::to_wstring(n) + L" HD textures found.").c_str()
+                                 : CountGtms(d) || CountGtms(d + L"\\movies") ? L"This folder holds HD movies, not textures: pick it in the HD movies row."
                                  : L"No PNG files in this folder.");
+}
+// The HD movies row: empty = the movies folder next to the game.
+static void UpdateHdMovStatus() {
+    if (!g_hdMovStatus) return;
+    std::wstring d = GetText(g_hdMov);
+    bool def = d.empty();
+    if (def) d = g_instDir + L"\\movies";
+    int n = CountGtms(d);
+    SetWindowTextW(g_hdMovStatus, n ? (std::to_wstring(n) + (def ? L" HD movies found in the movies folder next to the game." : L" HD movies found.")).c_str()
+                                  : def ? L"No HD movies yet: pick their folder or zip, or download the pack."
+                                  : CountPngs(d) ? L"This folder holds HD textures, not movies: pick it in the HD textures row."
+                                  : L"No HD movie files (.gtm) in this folder.");
 }
 // Quality: the choice each preset makes in these lists (the same table as the game's, runtime invui.c kRsPresets).
 static const int kPresetIds[6] = {ID_FSR, ID_SCALE, ID_MSAA, ID_ANISO, ID_LIGHTING, ID_FOG};
@@ -706,15 +747,19 @@ static void LoadSettings() {
     SetOn(ID_FPS60, IniGet(g_instDir, L"settings", L"GT_FPS") != L"30");   // 60 fps is the default
     SetOn(ID_CLASSICINV, IniGet(g_instDir, L"settings", L"GT_INVUI") == L"0");   // the HD item wheel is the default
     SetOn(ID_RADAR, IniGet(g_instDir, L"settings", L"GT_RADAR") == L"1");
+    SetOn(ID_HUDSTYLE, IniGet(g_instDir, L"settings", L"GT_HUDSTYLE") != L"classic");   // Gothic corner panels unless "classic"
     SetOn(ID_GORE, !IniGet(g_instDir, L"settings", L"GT_GORE").empty() && IniGet(g_instDir, L"settings", L"GT_GORE") != L"0");
-    SetOn(ID_HUDTINT, IniGet(g_instDir, L"settings", L"GT_HUDTINT") != L"0");   // the HUD in the player's colour is the default
     for (int i = 0; i < kNumCheats; i++) SetOn(ID_CH0 + i, !IniGet(g_instDir, L"settings", kCheats[i].key1).empty());
     std::wstring tex = IniGet(g_instDir, L"settings", L"GT_HDTEX"), folder = IniGet(g_instDir, L"launcher", L"HdFolder");
     if (folder.empty() && tex != L"0") folder = tex;
     SetOn(ID_HD_USE, tex != L"0");
-    SetOn(ID_HD_MOVIES, IniGet(g_instDir, L"settings", L"GT_HDMOVIES") != L"0");   // on by default: used when <install>\movies holds them
+    std::wstring mov = IniGet(g_instDir, L"settings", L"GT_HDMOVIES"), movFolder = IniGet(g_instDir, L"launcher", L"HdMovFolder");
+    if (movFolder.empty() && mov != L"0") movFolder = mov;
+    SetOn(ID_HD_MOVIES, mov != L"0");   // on by default: used when the folder (default <install>\movies) holds them
+    SetWindowTextW(g_hdMov, movFolder.c_str());
     SetWindowTextW(g_hd, folder.c_str());
     UpdateHdStatus();
+    UpdateHdMovStatus();
 }
 static void SaveSettings() {
     for (auto& cs : kCombos) {
@@ -730,7 +775,8 @@ static void SaveSettings() {
     IniSet(g_instDir, L"settings", L"GT_GORE", IsOn(ID_GORE) ? L"3" : L"");
     IniSet(g_instDir, L"settings", L"GT_PADS", L"");   // the game finds the controllers itself now (old setting removed)
     IniSet(g_instDir, L"settings", L"GT_RADAR", IsOn(ID_RADAR) ? L"1" : L"");   // radar in the HUD bar
-    IniSet(g_instDir, L"settings", L"GT_HUDTINT", IsOn(ID_HUDTINT) ? L"" : L"0");
+    IniSet(g_instDir, L"settings", L"GT_HUDSTYLE", IsOn(ID_HUDSTYLE) ? L"" : L"classic");   // player panels during play
+    IniSet(g_instDir, L"settings", L"GT_HUDTINT", L"");   // the HUD in the player's colour is always on now (old setting removed)
     for (int i = 0; i < kNumCheats; i++) {
         bool on = IsOn(ID_CH0 + i);
         IniSet(g_instDir, L"settings", kCheats[i].key1, on ? kCheats[i].val1 : L"");
@@ -739,7 +785,10 @@ static void SaveSettings() {
     std::wstring folder = GetText(g_hd);
     IniSet(g_instDir, L"launcher", L"HdFolder", folder);
     IniSet(g_instDir, L"settings", L"GT_HDTEX", !IsOn(ID_HD_USE) ? L"0" : folder);
-    IniSet(g_instDir, L"settings", L"GT_HDMOVIES", IsOn(ID_HD_MOVIES) ? L"" : L"0");
+    std::wstring movFolder = GetText(g_hdMov);
+    if (!_wcsicmp(movFolder.c_str(), (g_instDir + L"\\movies").c_str())) movFolder.clear();   // the default folder
+    IniSet(g_instDir, L"launcher", L"HdMovFolder", movFolder);
+    IniSet(g_instDir, L"settings", L"GT_HDMOVIES", !IsOn(ID_HD_MOVIES) ? L"0" : movFolder);
 }
 // Starts the game in dir and waits for it, also when it starts itself again (a first start does, as the Xbox reboots).
 static int RunGame(const std::wstring& dir) {
@@ -1099,7 +1148,7 @@ static void BuildArt(int w, int h) {
     }
     if (g_launcher && g_page == PG_HD) {
         text(x, t + 24, g_titleFont, kAccent, L"HD Textures and Movies");
-        text(x, t + 84, g_smallFont, kDim, L"A PCSX2-format pack: pick the folder with its PNG replacements.");
+        text(x, t + 84, g_smallFont, kDim, L"Already have a pack? Pick its zip: the launcher unpacks it into the right folder.");
         return;
     }
     if (g_launcher && g_page == PG_TOOLS) {
@@ -1239,12 +1288,46 @@ static void BrowseDir() {
 static void BrowseHd() {
     std::wstring s = BrowseFolder();
     if (s.empty()) return;
+    if (!CountPngs(s) && (CountGtms(s) || CountGtms(s + L"\\movies"))) {   // the movie pack picked in the texture row
+        MessageBoxW(g_wnd, g_launcher ? L"This folder holds HD movies, not HD textures.\n\nPick it in the HD movies row."
+                                      : L"This folder holds HD movies, not HD textures.", kAppName, MB_OK | MB_ICONWARNING);
+        return;
+    }
     SetWindowTextW(g_hd, s.c_str());
     UpdateHdStatus();
     if (g_launcher) {
         SetOn(ID_HD_USE, true);
         SaveSettings();
     }
+}
+static void BrowseHdMov() {
+    std::wstring s = BrowseFolder();
+    if (s.empty()) return;
+    if (!CountGtms(s) && CountGtms(s + L"\\movies")) s += L"\\movies";   // the unpacked zip's top folder was picked
+    if (!CountGtms(s)) {
+        MessageBoxW(g_wnd, CountPngs(s) ? L"This folder holds HD textures, not HD movies.\n\nPick it in the HD textures row."
+                                        : L"This folder has no HD movie files (.gtm).", kAppName, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    SetWindowTextW(g_hdMov, s.c_str());
+    UpdateHdMovStatus();
+    SetOn(ID_HD_MOVIES, true);
+    SaveSettings();
+}
+// Zip... : a pack zip from the disk, unpacked into the game's folder by a worker (the result comes as WM_APP_HDGET).
+static void PickHdZip(bool movies) {
+    if (g_worker.joinable()) return;
+    wchar_t file[MAX_PATH] = L"";
+    OPENFILENAMEW of = {sizeof of};
+    of.hwndOwner = g_wnd;
+    of.lpstrFilter = L"HD pack zip (*.zip)\0*.zip\0All files\0*.*\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (!GetOpenFileNameW(&of)) return;
+    EnableWindow(g_hdGetBtn, FALSE);
+    SetWindowTextW(g_status, L"HD pack: checking the zip...");
+    g_worker = std::thread(UnpackHdZip, std::wstring(file), movies);
 }
 
 static void Start() {
@@ -1356,10 +1439,16 @@ static bool LauncherCommand(HWND h, int id, int code) {
         return true;
     }
     case ID_HD_BROWSE: BrowseHd(); return true;
+    case ID_HD_ZIP: PickHdZip(false); return true;
+    case ID_HDM_BROWSE: BrowseHdMov(); return true;
+    case ID_HDM_ZIP: PickHdZip(true); return true;
     case ID_HD_EDIT:
         if (code == EN_KILLFOCUS) { UpdateHdStatus(); SaveSettings(); }
         return true;
-    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_HD_MOVIES: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE: case ID_RADAR: case ID_HUDTINT: case ID_LETTERBOX:
+    case ID_HDM_EDIT:
+        if (code == EN_KILLFOCUS) { UpdateHdMovStatus(); SaveSettings(); }
+        return true;
+    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_HD_MOVIES: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE: case ID_RADAR: case ID_HUDSTYLE: case ID_LETTERBOX:
     case ID_CH0: case ID_CH0 + 1: case ID_CH0 + 2: case ID_CH0 + 3: case ID_CH0 + 4:
         if (code == BN_CLICKED) SaveSettings();
         return true;
@@ -1491,7 +1580,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return (LRESULT)g_fieldBrush;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
-        SetTextColor((HDC)wp, (HWND)lp == g_status || (HWND)lp == g_hdStatus ? kDim : kText);
+        SetTextColor((HDC)wp, (HWND)lp == g_status || (HWND)lp == g_hdStatus || (HWND)lp == g_hdMovStatus ? kDim : kText);
         SetBkMode((HDC)wp, TRANSPARENT);
         return (LRESULT)ArtBrushFor((HDC)wp, (HWND)lp);
     case WM_DRAWITEM: DrawButton((const DRAWITEMSTRUCT*)lp); return TRUE;
@@ -1536,14 +1625,20 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (g_worker.joinable()) g_worker.join();
         EnableWindow(g_hdGetBtn, TRUE);
         if (wp) {
-            SetWindowTextW(g_hd, (g_instDir + L"\\textures").c_str());      // the pack that came is the one in use
-            SetOn(ID_HD_USE, true);
-            SetOn(ID_HD_MOVIES, true);
+            if (lp & 1) {
+                SetWindowTextW(g_hd, (g_instDir + L"\\textures").c_str());      // the pack that came is the one in use
+                SetOn(ID_HD_USE, true);
+            }
+            if (lp & 2) {
+                SetWindowTextW(g_hdMov, L"");                                    // the movies folder next to the game
+                SetOn(ID_HD_MOVIES, true);
+            }
             SaveSettings();
             UpdateHdStatus();
-            SetWindowTextW(g_status, L"HD pack ready.");
+            UpdateHdMovStatus();
+            SetWindowTextW(g_status, lp == 2 ? L"HD movies ready." : lp == 1 ? L"HD textures ready." : L"HD pack ready.");
         } else {
-            SetWindowTextW(g_status, L"The HD pack download failed.");
+            SetWindowTextW(g_status, L"The HD pack could not be set up.");
             MessageBoxW(h, g_error.c_str(), kAppName, MB_OK | MB_ICONERROR);
         }
         return 0;
@@ -1649,7 +1744,7 @@ static void CreateLauncherControls() {
     MakeCheck(L"CRT scanlines", ID_CRT, x + 330, t + 130, 310);
     MakeCheck(L"Gore", ID_GORE, x, t + 180, 310);           // GT_GORE=3: more blood on kills, stains on the floor
     MakeCheck(L"Radar", ID_RADAR, x + 330, t + 180, 310);   // GT_RADAR=1: radar in the HUD bar's centre section
-    MakeCheck(L"HUD in your colour", ID_HUDTINT, x, t + 230, 320);
+    MakeCheck(L"Gothic HUD (off: Classic bar)", ID_HUDSTYLE, x, t + 230, 420);   // GT_HUDSTYLE: corner panels with orbs during play
     MakeCombo(ID_SHARPEN, kSharpen, 4, cx, t + 300, cw);
     MakeCombo(ID_HITFLASH, kHitFlash, 3, cx, t + 350, cw);
     MakeCombo(ID_FRAMEGEN, kFrameGen, 3, cx, t + 400, cw);
@@ -1673,12 +1768,19 @@ static void CreateLauncherControls() {
     MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel
     back(PG_GAMEPLAY);
     // HD textures
-    g_hdUse = MakeCheck(L"Use the HD texture pack", ID_HD_USE, x, t + 130, 400);
-    g_hd = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HD_EDIT, x, t + 182, fw - 140, 36);
-    Make(L"BUTTON", L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_BROWSE, x + fw - 130, t + 178, 130, 44, g_smallFont);
-    g_hdStatus = Make(L"STATIC", L"", SS_LEFT, ID_HD_STATUS, x, t + 232, fw, 36, g_smallFont);
-    MakeCheck(L"Use the HD movies (the movies folder next to the game)", ID_HD_MOVIES, x, t + 290, fw);
-    g_hdGetBtn = Make(L"BUTTON", L"Download the HD pack...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 350, 320, 52, g_smallFont);
+    // two rows, one per pack: its folder (used in place), or its zip (unpacked into the game's folder). Each row
+    // refuses the other pack, so textures and movies do not get mixed up.
+    g_hdUse = MakeCheck(L"Use the HD textures", ID_HD_USE, x, t + 124, 400);
+    g_hd = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HD_EDIT, x, t + 166, fw - 270, 36);
+    Make(L"BUTTON", L"Pick folder", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_BROWSE, x + fw - 260, t + 162, 125, 44, g_smallFont);
+    Make(L"BUTTON", L"Pick zip", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_ZIP, x + fw - 125, t + 162, 125, 44, g_smallFont);
+    g_hdStatus = Make(L"STATIC", L"", SS_LEFT, ID_HD_STATUS, x, t + 210, fw, 32, g_smallFont);
+    MakeCheck(L"Use the HD movies", ID_HD_MOVIES, x, t + 252, 400);
+    g_hdMov = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HDM_EDIT, x, t + 294, fw - 270, 36);
+    Make(L"BUTTON", L"Pick folder", BS_PUSHBUTTON | WS_TABSTOP, ID_HDM_BROWSE, x + fw - 260, t + 290, 125, 44, g_smallFont);
+    Make(L"BUTTON", L"Pick zip", BS_PUSHBUTTON | WS_TABSTOP, ID_HDM_ZIP, x + fw - 125, t + 290, 125, 44, g_smallFont);
+    g_hdMovStatus = Make(L"STATIC", L"", SS_LEFT, ID_HDM_STATUS, x, t + 338, fw, 32, g_smallFont);
+    g_hdGetBtn = Make(L"BUTTON", L"No pack yet? Download it...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 384, 360, 52, g_smallFont);
     back(PG_HD);
     // Tools
     Make(L"BUTTON", L"Open the logs", BS_PUSHBUTTON | WS_TABSTOP, ID_LOGS, x, t + 150, 320, 52, g_smallFont);
@@ -1863,7 +1965,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetTimer(g_wnd, 1, 40, nullptr);   // embers
     if (launcher) {
         CreateLauncherControls();
-        ShowWindow(g_wnd, SW_SHOW);
+        // tests: GT_LAUNCHER_AT=x,y places the window (a second monitor), GT_LAUNCHER_PAGE=n opens page n (PG_*)
+        wchar_t tv[64];
+        int tx = 0, ty = 0;
+        if (GetEnvironmentVariableW(L"GT_LAUNCHER_AT", tv, 64) && swscanf(tv, L"%d,%d", &tx, &ty) == 2)
+            SetWindowPos(g_wnd, nullptr, tx, ty, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (GetEnvironmentVariableW(L"GT_LAUNCHER_PAGE", tv, 64) && _wtoi(tv) > 0 && _wtoi(tv) < (int)PG_COUNT) ShowPage(_wtoi(tv));
+        ShowWindow(g_wnd, tx || ty ? SW_SHOWNOACTIVATE : SW_SHOW);
         if (g_portable) {
             EnableWindow(GetDlgItem(g_wnd, ID_UNINSTALL), FALSE);
             SetWindowTextW(g_status, (std::wstring(L"Version ") + kVersion + L". RecompLauncher brings the updates.").c_str());

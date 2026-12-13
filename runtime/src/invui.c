@@ -20,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 
+#include <time.h>
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -228,6 +229,9 @@ static const SlotItemDef kLegendItems[9] = {
  * ========================================================================= */
 static uint32_t g_frame_id = 1;
 static float hud_panel_cx(int port);   /* centre of a player's HUD panel: the wheel and the tray sit over it */
+static float hud_wheel_cy(int port, float cy, float r);
+static float hud_tray_y(int port, float iy, float isz);
+static int hud_wheel_below(int port);   /* Gothic HUD, a top corner: the wheel hangs under the panel, its hints go under the wheel */
 static uint32_t g_panel_seen_frame[4] = { 0, 0, 0, 0 };
 static float    g_panel_game_alpha[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 
@@ -555,6 +559,23 @@ static const char *const kInvuiPsSrc =
     "    float l = dot(t.rgb, float3(0.299, 0.587, 0.114));\n"
     "    float3 h = c.rgb * l * i.params.y;\n"
     "    c = float4(lerp(h, l.xxx, i.params.z) + max(h - 1.0, 0.0).yzx * 0.25 + max(h - 1.0, 0.0).zxy * 0.25, c.a * t.a);\n"
+    "  } else if (mode == 7) {\n"                      /* Gothic HUD orb: liquid of colour c.rgb in a glass ball; y = fill 0..1, z = time (s), w = glow */
+    "    float2 p = i.uv * 2.0 - 1.0; float d = length(p);\n"
+    "    float m = 1.0 - smoothstep(1.0 - fwidth(d) * 1.5, 1.0, d);\n"
+    "    float f = i.params.y, t = i.params.z;\n"
+    "    float sy = 0.92 - 1.84 * f + 0.030 * sin(p.x * 6.0 + t * 2.1) + 0.018 * sin(p.x * 11.0 - t * 3.3);\n"
+    "    if (f <= 0.001) sy = 2.0;\n"
+    "    float liq = smoothstep(sy - 0.02, sy + 0.02, p.y);\n"
+    "    float z = sqrt(saturate(1.0 - d * d));\n"
+    "    float sw = 0.5 + 0.5 * sin(p.x * 3.0 + p.y * 4.0 + t * 0.9 + sin(p.y * 5.0 - t * 0.7));\n"
+    "    float3 base = c.rgb * (0.16 + 0.98 * z * z) * (0.80 + 0.20 * sw) * (1.08 - 0.30 * p.y);\n"
+    "    base += c.rgb * 0.55 * pow(saturate(1.0 - abs(p.y - sy) * 7.0), 2.0);\n"      /* the bright line of the surface */
+    "    base += (c.rgb + 0.25) * i.params.w * 0.45;\n"
+    "    float3 empty = float3(0.030, 0.030, 0.045) * (0.6 + 0.8 * z) + c.rgb * 0.05;\n"
+    "    c = float4(lerp(empty, base, liq), c.a * m * lerp(0.80, 1.0, liq));\n"
+    "  } else if (mode == 8) {\n"                      /* a soft round glow of colour c.rgb */
+    "    float d = length(i.uv * 2.0 - 1.0);\n"
+    "    c.a *= pow(saturate(1.0 - d), 1.6);\n"
     "  }\n"
     "  return float4(c.rgb * c.a, c.a);\n"
     "}\n";
@@ -1410,7 +1431,7 @@ static void draw_mini_wheel(int port, int n_joined) {
     float ring_r  = (single ? INVUI_WHEEL_RADIUS_1P : INVUI_WHEEL_RADIUS_MP) * (0.82f + 0.18f * anim);
     float inner_r = (single ? INVUI_WHEEL_INNER_1P  : INVUI_WHEEL_INNER_MP)  * (0.82f + 0.18f * anim);
     float icon_sz = (single ? INVUI_WHEEL_ICON_1P   : INVUI_WHEEL_ICON_MP)   * (0.85f + 0.15f * anim);
-    float cy      = (single ? INVUI_WHEEL_CY_1P     : INVUI_WHEEL_CY_MP)     + INVUI_WHEEL_SLIDE_Y * (1.0f - anim);
+    float cy      = hud_wheel_cy(port, single ? INVUI_WHEEL_CY_1P : INVUI_WHEEL_CY_MP, ring_r + icon_sz * 0.5f) + INVUI_WHEEL_SLIDE_Y * (1.0f - anim);
     float cx      = hud_panel_cx(port);
 
     /* Pages of INVUI_WHEEL_PAGE: the page holding the selection fills the ring; the game's own
@@ -1573,6 +1594,10 @@ static void draw_mini_wheel(int port, int n_joined) {
     float fs_hint = single ? INVUI_FONT_SMALL : INVUI_FONT_TINY * 0.85f;
     float row_a = cy - outer_rad * (wparch ? 1.18f : 1.0f) - (wparch ? 12.0f : 7.5f);
     float row_b = row_a - (single ? 13.0f : 10.0f);
+    if (hud_wheel_below(port)) {   /* over the wheel is the player's panel: both rows under the wheel */
+        row_a = cy + outer_rad * (wparch ? 1.18f : 1.0f) + (wparch ? 12.0f : 7.5f);
+        row_b = row_a + (single ? 13.0f : 10.0f);
+    }
     float pg_a = anim * (pages > 1 ? 1.0f : 0.40f);
     float bw = single ? 15.5f : 11.5f, bh = single ? 9.5f : 7.2f;
     float mid_w = pages > 1 ? (float)(pages - 1) * 7.0f + 6.0f : measure_text_w("00/00", fs_hint);
@@ -1641,7 +1666,7 @@ static void draw_active_tray(int port, int n_joined) {
     int shown = n > per_row ? per_row : n;
     float cx = hud_panel_cx(port);
     float x0 = cx - (float)shown * step * 0.5f + 1.5f;
-    float iy = INVUI_TRAY_BOTTOM_Y - isz;
+    float iy = hud_tray_y(port, INVUI_TRAY_BOTTOM_Y - isz, isz);
     float fs = INVUI_FONT_TINY * (single ? 0.92f : 0.82f);
     int blink = (g_frame_id / 15) & 1;
 
@@ -2762,6 +2787,7 @@ static struct {
     char lvname[40]; int lv_epoch; uint32_t lv_frame;          /* level title (centre section), level load it belongs to */
     int menu, on_menus;      /* this frame is a 2D screen (select, name entry, stats); GT_HUDMENUS=0 hides the bar there */
     ID3D11ShaderResourceView *bar, *arc, *iron, *font;
+    ID3D11ShaderResourceView *g_panel, *g_potion, *g_key, *g_coin;   /* Gothic HUD art (<hud dir>/gothic); all four or the Classic panels stay */
     float adv[96];
     uint32_t seen[4];        /* frame id of the last game HUD blit per port */
 } g_hud;
@@ -2769,11 +2795,34 @@ static struct {
 static const struct { uint32_t base, stride, n; } kHudBlits[] = {
     { 0xBCD860u, 24, 6 }, { 0xBCD780u, 48, 12 }, { 0xBCDB40u, 32, 8 }, { 0xBCDBC0u, 16, 4 },
     { 0x136A2Cu, 4, 1 },  { 0x136A3Cu, 4, 1 },   { 0xBCD700u, 4, 1 },
+    { 0xBCD8E0u, 16, 4 },   /* the game's own turbo meter (draw_power_meter): it lay under the HD panel until the panels moved to the screen edges */
 };
 
+/* The HUD art folder: GT_HDHUD, else "hud" next to the game, else the hud folder of the texture pack (GT_HDTEX's
+ * first folder: <pack>/hud, or beside it as in the pack's zip: textures/ and hud/). The art comes with the texture
+ * pack, not with the game: an install without it showed the game's own HUD and plain inventory text. */
 static const char *hud_dir(void) {
+    static char buf[MAX_PATH];
     const char *d = getenv("GT_HDHUD");
-    return (d && d[0]) ? d : "hud";
+    if (d && d[0]) return d;
+    FILE *f = fopen("hud/bar.png", "rb");
+    if (f) { fclose(f); return "hud"; }
+    const char *t = getenv("GT_HDTEX");
+    if (!t || !t[0]) t = "textures";
+    if (!strcmp(t, "0")) return "hud";
+    char pack[MAX_PATH - 32];
+    size_t n = strcspn(t, ";");
+    if (n >= sizeof pack) return "hud";
+    memcpy(pack, t, n); pack[n] = 0;
+    while (n && (pack[n - 1] == '/' || pack[n - 1] == '\\')) pack[--n] = 0;
+    static const char *const sub[2] = { "/hud", "/../hud" };
+    for (int i = 0; i < 2; i++) {
+        char probe[MAX_PATH];
+        snprintf(buf, sizeof buf, "%s%s", pack, sub[i]);
+        snprintf(probe, sizeof probe, "%s/bar.png", buf);
+        if ((f = fopen(probe, "rb"))) { fclose(f); return buf; }
+    }
+    return "hud";
 }
 
 static void hud_init(ID3D11Device *dev) {
@@ -2787,6 +2836,11 @@ static void hud_init(ID3D11Device *dev) {
     snprintf(path, sizeof path, "%s/bar_arc.png", d);  g_hud.arc  = load_png_srv(dev, path);
     snprintf(path, sizeof path, "%s/bar_iron.png", d); g_hud.iron = load_png_srv(dev, path);
     snprintf(path, sizeof path, "%s/font.png", d);  g_hud.font  = load_png_srv(dev, path);
+    snprintf(path, sizeof path, "%s/gothic/panel.png", d);  g_hud.g_panel  = load_png_srv(dev, path);
+    snprintf(path, sizeof path, "%s/gothic/potion.png", d); g_hud.g_potion = load_png_srv(dev, path);
+    snprintf(path, sizeof path, "%s/gothic/key.png", d);    g_hud.g_key    = load_png_srv(dev, path);
+    snprintf(path, sizeof path, "%s/gothic/coin.png", d);   g_hud.g_coin   = load_png_srv(dev, path);
+    LOG("[hud] Gothic HUD art %s\n", g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin ? "loaded" : "not found: Classic panels");
     for (int i = 0; i < 96; i++) g_hud.adv[i] = 0.6f;
     snprintf(path, sizeof path, "%s/font.txt", d);
     long n = 0;
@@ -2896,6 +2950,13 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
             else if (slot < 7 && !s[1]) { for (int i = 0; i < slot; i++) if (!e[i]) e[i] = ' '; e[slot] = s[0]; }   /* '@' kept: draw_hud shows it as the END box */
             g_hud.entry_slot = slot < 0 ? 99 : slot;
         }
+        /* The game's own copy of these lines, and its gold / health digits under them (y 359), lie where the HD bar
+         * is on these screens: not drawn while the bar is up (the last "_" showed beside the one panel that is left
+         * now that empty panels are gone). */
+        if (ty >= 336 && ty <= 362 && g_hud.on_menus) {
+            for (int port = 0; port < 4; port++)
+                if (g_hud.seen[port] + 2 >= g_frame_id) return 1;
+        }
         return 0;
     }
     {   /* Captions ("Yellow Sorceress is now a level 99 Legend!", Sumner's lines): the game types them in its bottom
@@ -2911,6 +2972,10 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
             if (!dup && g_hud.cap_n < 3) { snprintf(g_hud.cap[g_hud.cap_n], 64, "%s", full); g_hud.cap_y[g_hud.cap_n++] = ty; }
             return 1;
         }
+        /* Any other text the game writes into its HUD band while a panel is up ("LV 99" over a panel, the prompts of
+         * empty slots): the HD bar shows that itself. It used to be covered by the bar; with the empty panels no
+         * longer drawn, a digit of it showed beside the new panel. */
+        if (ty >= 296 && hud_band_active()) return 1;
     }
     for (int port = 0; port < 4; port++) {
         uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
@@ -2963,17 +3028,28 @@ static float hud_max_health(uint32_t pl) {   /* player_max_health (66EC0) */
     return m > cap ? cap : m;
 }
 
+/* Where a player's panel sits (draw_hud sets these each frame): during play one player's panel goes to the far left of
+ * the screen and a second player's to the far right; on menu screens, in the shop and with 3 or 4 players every panel
+ * keeps its place in the bar (0). The item wheel and the tray follow through hud_panel_cx. g_hud_dx: the shift of
+ * the slice being drawn. Logical units. */
+static float g_hud_off[4], g_hud_dx;
+/* Gothic HUD (draw_hud_gothic): where each player's corner panel is in this frame, logical units. frame = the frame
+ * it was last drawn in; the item wheel and the tray ask through hud_panel_cx / hud_wheel_cy / hud_tray_y. */
+static struct { uint32_t frame; float cx[4], top[4], bot[4]; int upper[4]; } g_goth;
+static int goth_now(void) { return g_goth.frame && g_goth.frame + 1 >= g_frame_id; }
+/* The experience a level needs (ModifyExp 67A30): up to level 60 (30 n + 1000)(n - 1), above it 0x11F8 n - 0x1B0D0. */
+static uint32_t hud_exp_need(int n) { return n <= 1 ? 0 : n <= 60 ? (uint32_t)((n * 30 + 1000) * (n - 1)) : (uint32_t)(n * 0x11F8 - 0x1B0D0); }
 /* A slice of a bar texture, u0..u1 in art pixels (full height), tinted. */
 static void hud_slice(ID3D11ShaderResourceView *srv, float u0, float u1, float r, float g, float b, float a) {
     if (!srv || u1 <= u0) return;
-    push_quad_px(srv, to_px_x(HUD_X0 + u0 * HUD_U2X), to_px_y(HUD_Y0), to_px_x(HUD_X0 + u1 * HUD_U2X), to_px_y(HUD_Y0 + HUD_H),
+    push_quad_px(srv, to_px_x(g_hud_dx + HUD_X0 + u0 * HUD_U2X), to_px_y(HUD_Y0), to_px_x(g_hud_dx + HUD_X0 + u1 * HUD_U2X), to_px_y(HUD_Y0 + HUD_H),
                  u0 / HUD_REF_W, 0.f, u1 / HUD_REF_W, 1.f, r, g, b, a, 0.f, 0.f, 0.f, 0.f);
 }
 
 /* The same slice recoloured (shader mode 6): its light and shade in the colour tint, times gain. */
 static void hud_slice_tint(ID3D11ShaderResourceView *srv, float u0, float u1, const float tint[3], float gain, float grey) {
     if (!srv || u1 <= u0) return;
-    push_quad_px(srv, to_px_x(HUD_X0 + u0 * HUD_U2X), to_px_y(HUD_Y0), to_px_x(HUD_X0 + u1 * HUD_U2X), to_px_y(HUD_Y0 + HUD_H),
+    push_quad_px(srv, to_px_x(g_hud_dx + HUD_X0 + u0 * HUD_U2X), to_px_y(HUD_Y0), to_px_x(g_hud_dx + HUD_X0 + u1 * HUD_U2X), to_px_y(HUD_Y0 + HUD_H),
                  u0 / HUD_REF_W, 0.f, u1 / HUD_REF_W, 1.f, tint[0], tint[1], tint[2], 1.f, 6.f, gain, grey, 0.f);
 }
 
@@ -3006,7 +3082,20 @@ static float hud_arc_half(float frac) {
 static float hud_panel_cx(int port) {
     static const float kU[4] = { 2.0f, 352.0f, 902.0f, 1252.0f };
     if (!g_hud.ready) return INVUI_COL_X0 + (float)port * INVUI_COL_STRIDE + INVUI_COL_STRIDE * 0.5f;   /* the game's own panels */
-    return HUD_X0 + (kU[port & 3] + HUD_PANEL_U * 0.5f) * HUD_U2X;
+    if (goth_now()) return g_goth.cx[port & 3];
+    return g_hud_off[port & 3] + HUD_X0 + (kU[port & 3] + HUD_PANEL_U * 0.5f) * HUD_U2X;
+}
+/* The wheel's centre line: over the panel as ever; with the Gothic HUD under a top corner's panel (ports 0, 1) and
+ * over a bottom corner's (ports 2, 3). r = the ring's radius with its icons. */
+static float hud_wheel_cy(int port, float cy, float r) {
+    if (!goth_now()) return cy;
+    return g_goth.upper[port & 3] ? g_goth.bot[port & 3] + r * 1.22f + 16.0f : g_goth.top[port & 3] - r * 1.22f - 16.0f;   /* the parchment is wider than the ring */
+}
+static int hud_wheel_below(int port) { return goth_now() && g_goth.upper[port & 3]; }
+/* The same for the tray of running power-ups: iy = the icons' top. */
+static float hud_tray_y(int port, float iy, float isz) {
+    if (!goth_now()) return iy;
+    return g_goth.upper[port & 3] ? g_goth.bot[port & 3] + 3.0f : g_goth.top[port & 3] - isz - 3.0f;
 }
 
 static void hud_dump(void) {
@@ -3192,6 +3281,191 @@ static void hud_level(const int active[4]) {
     }
 }
 
+/* =========================================================================
+ * Gothic HUD: one compact panel per joined player in a fixed corner of the visible picture (port 0 top left, 1 top
+ * right, 2 bottom left, 3 bottom right; a corner without a player stays empty). A red health orb at the outer edge,
+ * a smaller violet turbo orb, a plate with player number, class, level, gold and experience, a plate with potions
+ * and keys. Art: <hud dir>/gothic (tools/make_gothic_hud.py), drawn for a left corner and mirrored for the right;
+ * texts and numbers are never mirrored. The liquid is the pixel shader's mode 7, under the panel picture.
+ * Only the player panels: the centre piece (level name, runes, shards, radar, boss bar, captions) is draw_hud's and
+ * stays as it is. Used only while a 3D scene runs and nobody shops; every other screen keeps the Classic panels.
+ * Layout numbers are panel units (430 x 170, at 1080 lines one unit = one pixel), the same as in the art script. */
+#define GOTH_W 430.0f
+#define GOTH_H 170.0f
+static struct {
+    int style, liquid, low, gen; float scale, alpha;
+} g_goth_cfg = { -1, 1, 1, 0, 1.0f, 1.0f };
+static struct { float hp, turbo, f_pot, f_key, f_lv, f_turbo, f_hurt; int pot, key, lv; float last_turbo, last_hp; int init; } g_goth_pl[4];
+
+static void goth_cfg(void) {
+    if (g_goth_cfg.style >= 0 && g_goth_cfg.gen == g_rs_gen) return;
+    g_goth_cfg.gen = g_rs_gen;
+    const char *e = getenv("GT_HUDSTYLE"); g_goth_cfg.style = !(e && (*e == 'c' || *e == '0'));        /* default Gothic; "classic" */
+    e = getenv("GT_HUDSCALE"); g_goth_cfg.scale = e && atoi(e) >= 50 && atoi(e) <= 200 ? (float)atoi(e) / 100.0f : 1.0f;
+    e = getenv("GT_HUDALPHA"); g_goth_cfg.alpha = e && atoi(e) >= 20 && atoi(e) <= 100 ? (float)atoi(e) / 100.0f : 1.0f;
+    e = getenv("GT_HUDLIQUID"); g_goth_cfg.liquid = !(e && *e == '0');
+    e = getenv("GT_HUDLOW"); g_goth_cfg.low = !(e && *e == '0');
+}
+static int goth_ready(void) { return g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin; }
+
+static void goth_tex(ID3D11ShaderResourceView *srv, float vx, float vy, float vw, float vh, int flip, float r, float g, float b, float a) {
+    push_quad_px(srv, to_px_x(vx), to_px_y(vy), to_px_x(vx + vw), to_px_y(vy + vh), flip ? 1.f : 0.f, 0.f, flip ? 0.f : 1.f, 1.f, r, g, b, a, 0.f, 0.f, 0.f, 0.f);
+}
+static void goth_orb(float cx, float cy, float rad, float fill, float t, float glow, float r, float g, float b, float a) {
+    push_quad_px(NULL, to_px_x(cx - rad), to_px_y(cy - rad), to_px_x(cx + rad), to_px_y(cy + rad), 0.f, 0.f, 1.f, 1.f, r, g, b, a, 7.f, fill, t, glow);
+}
+static void goth_glow(float cx, float cy, float rad, float r, float g, float b, float a) {
+    push_quad_px(NULL, to_px_x(cx - rad), to_px_y(cy - rad), to_px_x(cx + rad), to_px_y(cy + rad), 0.f, 0.f, 1.f, 1.f, r, g, b, a, 8.f, 0.f, 0.f, 0.f);
+}
+
+static void draw_hud_gothic(const int active[4]) {
+    static const float kBadge[4][3] = { { 0.62f, 0.09f, 0.09f }, { 0.74f, 0.56f, 0.06f }, { 0.11f, 0.27f, 0.68f }, { 0.12f, 0.50f, 0.15f } };
+    static double t_last; static float t_anim;
+    struct timespec ts; timespec_get(&ts, TIME_UTC);
+    double now = (double)ts.tv_sec + ts.tv_nsec * 1e-9;
+    float dt = t_last > 0 && now > t_last && now - t_last < 0.25 ? (float)(now - t_last) : 0.016f;
+    t_last = now;
+    if (g_goth_cfg.liquid) t_anim = fmodf(t_anim + dt, 600.0f);
+    if (g_ui.scale <= 0) return;
+    const float k0 = 480.0f / 1080.0f, k = k0 * 0.84f * g_goth_cfg.scale, A = g_goth_cfg.alpha;   /* 100% = 361 x 143 pixels at 1080 lines (user: a little smaller) */
+    const float L = (0.0f - g_ui.ox) / g_ui.scale, R = ((float)g_ui.bb_w - g_ui.ox) / g_ui.scale;
+    const float T = (0.0f - g_ui.oy) / g_ui.scale, B = ((float)g_ui.bb_h - g_ui.oy) / g_ui.scale;
+    const float mx = 14.0f * k0, my = 8.0f * k0;   /* close to the corner, clear of the boss bar in the middle */
+    g_goth.frame = g_frame_id;
+    /* Tests only: GT_HUDFAKE=1 fills the empty corners with the first player's data (layout of four panels with one
+     * pad), GT_HUDCORNER=n moves every player n corners on (player 1 in a bottom corner), GT_HUDHPTEST=percent shows
+     * that much health. */
+    static int fake = -1, shift, hptest;
+    if (fake < 0) { const char *e = getenv("GT_HUDFAKE"); fake = e && *e == '1'; e = getenv("GT_HUDCORNER"); shift = e ? atoi(e) & 3 : 0; e = getenv("GT_HUDHPTEST"); hptest = e ? atoi(e) : -1; }
+    int first = -1;
+    for (int port = 3; port >= 0; port--) if (active[port]) first = port;
+    for (int port = 0; port < 4; port++) {
+        int corner = (port + shift) & 3;
+        if (!active[port] && !(fake && first >= 0)) { g_goth_pl[port].init = 0; continue; }
+        uint32_t pl = VA_PLAYERS + (uint32_t)(active[port] ? port : first) * PLAYER_STRIDE;
+        int mir = corner & 1;
+        float x0 = L + mx, x1 = R - mx, y0 = corner < 2 ? T + my : B - my - GOTH_H * k;
+        #define GX(u)       (mir ? x1 - (u) * k : x0 + (u) * k)                       /* a point: mirrored on the right side */
+        #define GT(u, a, b) (mir ? x1 - ((a) + (b) - (u)) * k : x0 + (u) * k)          /* a left edge inside the text area a..b: kept left to right */
+        #define GY(v)       (y0 + (v) * k)
+        g_goth.cx[port] = mir ? x1 - GOTH_W * 0.5f * k : x0 + GOTH_W * 0.5f * k;
+        g_goth.top[port] = y0; g_goth.bot[port] = y0 + GOTH_H * k; g_goth.upper[port] = corner < 2;
+
+        /* live values */
+        uint32_t hb = RD32(pl + OFF_PL_HEALTH), tb = RD32(pl + OFF_PL_TURBO_SHOWN);
+        float hp, turbo; memcpy(&hp, &hb, 4); memcpy(&turbo, &tb, 4);
+        float hmax = hud_max_health(pl);
+        if (hptest >= 0) hp = hmax * (float)hptest / 100.0f;
+        int gold = (int)RD32(pl + OFF_PL_GOLD), lv = (int)RD32(pl + OFF_PL_LV);
+        int pot = (int)RD32(pl + OFF_PL_NUMPOTIONS), key = (int)RD32(pl + OFF_PL_KEYS);
+        uint32_t xp = RD32(pl + 0x3664u), xa = hud_exp_need(lv), xb = hud_exp_need(lv + 1);
+        float xfr = lv >= 99 ? 1.0f : xp <= xa || xb <= xa ? 0.0f : (float)(xp - xa) / (float)(xb - xa);
+        { static int xt = -2; if (xt == -2) { const char *e = getenv("GT_HUDXPTEST"); xt = e ? atoi(e) : -1; } if (xt >= 0) xfr = (float)xt / 100.0f; }
+        if (xfr > 1) xfr = 1;
+        float hfr = hmax > 1 ? hp / hmax : 0; if (hfr < 0) hfr = 0; if (hfr > 1) hfr = 1;      /* health above the level's maximum: a full orb, the number exact */
+        float tfr = turbo * 0.01f; if (tfr < 0) tfr = 0; if (tfr > 1) tfr = 1;
+        typeof(g_goth_pl[0]) *st = &g_goth_pl[port];
+        if (!st->init) { st->init = 1; st->hp = hfr; st->turbo = tfr; st->pot = pot; st->key = key; st->lv = lv; st->last_turbo = turbo; st->last_hp = hp; st->f_pot = st->f_key = st->f_lv = st->f_turbo = st->f_hurt = 0; }
+        if (pot != st->pot) { st->f_pot = 1; st->pot = pot; }
+        if (key != st->key) { st->f_key = 1; st->key = key; }
+        if (lv > st->lv) st->f_lv = 1;
+        st->lv = lv;
+        if (turbo < st->last_turbo - 8.0f) st->f_turbo = 1;                                  /* a turbo attack spent it */
+        if (hp < st->last_hp - 0.5f) st->f_hurt = 1;
+        st->last_turbo = turbo; st->last_hp = hp;
+        float ease = dt * 7.0f; if (ease > 1) ease = 1;
+        st->hp += (hfr - st->hp) * ease; st->turbo += (tfr - st->turbo) * ease;
+        st->f_pot -= dt * 1.6f; st->f_key -= dt * 1.6f; st->f_lv -= dt * 0.8f; st->f_turbo -= dt * 2.5f; st->f_hurt -= dt * 3.0f;
+        if (st->f_pot < 0) st->f_pot = 0; if (st->f_key < 0) st->f_key = 0; if (st->f_lv < 0) st->f_lv = 0; if (st->f_turbo < 0) st->f_turbo = 0; if (st->f_hurt < 0) st->f_hurt = 0;
+        int low = g_goth_cfg.low && hmax > 1 && hp < hmax * 0.25f;                           /* a quarter of the level's maximum */
+        float pulse = low ? 0.5f + 0.5f * sinf(t_anim * 6.0f) : 0.0f;
+
+        /* 1: glow behind the health orb when low, 2-4: the liquids, 5-7: the panel picture (glass, iron, skull) */
+        float hx = GX(66.0f), hy = GY(70.0f), tx = GX(140.0f), ty = GY(112.0f);
+        if (low) goth_glow(hx, hy, 86.0f * k, 0.95f, 0.08f, 0.05f, A * (0.30f + 0.35f * pulse));
+        if (st->turbo > 0.995f) goth_glow(tx, ty, 46.0f * k, 1.00f, 0.25f, 0.12f, A * (0.22f + 0.14f * sinf(t_anim * 2.4f)));
+        goth_orb(hx, hy, 52.6f * k, st->hp, t_anim, 0.55f * pulse + 0.6f * st->f_hurt, 0.80f, 0.06f, 0.07f, A);
+        /* the turbo's colour as the Classic arc: green, yellow from 40%, red when full (the game's meter levels 0.4 / 0.99) */
+        float tc[3] = { 0.22f, 0.82f, 0.18f };
+        {
+            static const float kY[3] = { 0.96f, 0.80f, 0.10f }, kR[3] = { 0.92f, 0.10f, 0.07f };
+            float a = (st->turbo - 0.36f) / 0.08f, b = (st->turbo - 0.95f) / 0.04f;
+            a = a < 0 ? 0 : a > 1 ? 1 : a; b = b < 0 ? 0 : b > 1 ? 1 : b;
+            for (int i = 0; i < 3; i++) { tc[i] += (kY[i] - tc[i]) * a; tc[i] += (kR[i] - tc[i]) * b; }
+        }
+        goth_orb(tx, ty, 27.5f * k, st->turbo, t_anim * 1.3f + 2.0f, 0.9f * st->f_turbo + (st->turbo > 0.995f ? 0.18f : 0.0f), tc[0], tc[1], tc[2], A);
+        goth_tex(g_hud.g_panel, mir ? x1 - GOTH_W * k : x0, y0, GOTH_W * k, GOTH_H * k, mir, 1.f, 1.f, 1.f, A);
+        if (low) for (int e = -1; e <= 1; e += 2)                                            /* the skull's eyes light up */
+            goth_glow(GX(74.0f + e * 5.2f), GY(147.4f), 5.5f * k, 1.0f, 0.15f, 0.08f, A * (0.55f + 0.45f * pulse));
+
+        /* 8: the health number */
+        char buf[24];
+        snprintf(buf, sizeof buf, "%d", hp > 0 ? (int)(hp + 0.5f) : 0);
+        float hs = 46.0f * k, hw = hud_text_w(buf, hs), hwmax = 86.0f * k;
+        if (hw > hwmax) hs *= hwmax / hw;
+        hud_text(buf, hx, hy - hs * 0.52f, hs, 1, 1.00f, 0.97f, 0.90f, A);
+        g_hud_xs = 0.80f;
+        hud_text("MP", tx, ty - 23.0f * k * 0.52f, 23.0f * k, 1, 1.00f, 0.97f, 0.90f, A * 0.95f);
+        g_hud_xs = 1.0f;
+
+        /* 9: the information plate: badge, class, level / gold, experience */
+        const float a0 = 182.0f, a1 = 414.0f;
+        float bx = GT(184.0f, a0, a1);
+        draw_round_rect(bx, GY(29.5f), 27.0f * k, 17.0f * k, 3.5f * k, kBadge[port][0], kBadge[port][1], kBadge[port][2], A);   /* the player's colour, whatever the corner */
+        draw_round_border(bx, GY(29.5f), 27.0f * k, 17.0f * k, 3.5f * k, 0.9f * k, 0.86f, 0.80f, 0.62f, A * 0.9f);
+        snprintf(buf, sizeof buf, "P%d", port + 1);
+        g_hud_xs = 0.80f;
+        hud_text(buf, bx + 13.5f * k, GY(38.0f) - 22.0f * k * 0.52f, 22.0f * k, 1, 1.00f, 0.97f, 0.90f, A);
+        snprintf(buf, sizeof buf, "LV %02d", lv < 0 ? 0 : lv);
+        float ls = 24.0f * k, lw = hud_text_w(buf, ls) * 0.80f;
+        hud_text(buf, GT(411.0f, a0, a1) - lw, GY(38.0f) - ls * 0.52f, ls, 0, 0.84f, 0.80f, 0.72f, A);
+        uint32_t ct = RD32(pl + OFF_PL_ALTTYPE); if (ct > 15) ct = RD32(pl + OFF_PL_TYPE); if (ct > 15) ct = 0;
+        char pname[24];                                    /* the name the player chose; the class only while there is none */
+        read_guest_cstr(pl + OFF_PL_NAME, pname, sizeof pname);
+        if (!pname[0]) snprintf(pname, sizeof pname, "%s", kClassNames[ct]);
+        for (char *q = pname + 1; *q; q++) *q = (char)tolower((unsigned char)*q);
+        float cs = 26.0f * k, cw = hud_text_w(pname, cs) * 0.80f, cmax = (411.0f - 216.0f) * k - lw - 6.0f * k;
+        if (cw > cmax) { g_hud_xs = 0.80f * cmax / cw; }
+        hud_text(pname, GT(216.0f, a0, a1), GY(38.0f) - cs * 0.52f, cs, 0, 0.95f, 0.91f, 0.80f, A);
+        g_hud_xs = 0.80f;
+        /* the game's own item pictures (SHP_GOLD / SHP_POTION / SHP_KEY of its inventory and select files); ours when one is missing */
+        ID3D11ShaderResourceView *i_gold = get_icon_srv("GOLD"), *i_pot = get_icon_srv("POTION"), *i_key = get_icon_srv("KEY");
+        if (!i_gold) i_gold = g_hud.g_coin;
+        if (!i_pot) i_pot = g_hud.g_potion;
+        if (!i_key) i_key = g_hud.g_key;
+        goth_tex(i_gold, GT(183.0f, a0, a1), GY(56.0f), 20.0f * k, 20.0f * k, 0, 1.f, 1.f, 1.f, A);
+        snprintf(buf, sizeof buf, "%d", gold < 0 ? 0 : gold);
+        hud_text(buf, GT(206.0f, a0, a1), GY(66.0f) - 27.0f * k * 0.52f, 27.0f * k, 0, 1.00f, 0.97f, 0.90f, A);
+        snprintf(buf, sizeof buf, "%d%%", (int)(xfr * 100.0f + 0.001f));
+        float ps = 24.0f * k, pw = hud_text_w(buf, ps) * 0.80f, xr = GT(411.0f, a0, a1);
+        hud_text(buf, xr - pw, GY(66.0f) - ps * 0.52f, ps, 0, 1.00f, 0.97f, 0.90f, A);
+        hud_text("XP", xr - pw - 5.0f * k - hud_text_w("XP", ps) * 0.80f, GY(66.0f) - ps * 0.52f, ps, 0, 0.98f, 0.76f, 0.26f, A);
+        g_hud_xs = 1.0f;
+        /* 10: the experience bar: dark ground, silver edge, golden fill; lit for a moment at a new level */
+        float ex = GT(186.0f, a0, a1), ey = GY(81.0f), ew = 224.0f * k, eh = 6.4f * k;
+        if (st->f_lv > 0) goth_glow(ex + ew * 0.5f, ey + eh * 0.5f, ew * 0.62f, 1.0f, 0.80f, 0.25f, A * 0.55f * st->f_lv);
+        draw_round_rect(ex, ey, ew, eh, eh * 0.5f, 0.03f, 0.03f, 0.04f, A * 0.95f);
+        if (xfr > 0.012f) draw_round_rect(ex + 0.8f * k, ey + 0.8f * k, (ew - 1.6f * k) * xfr, eh - 1.6f * k, (eh - 1.6f * k) * 0.5f,
+                                          0.98f + 0.02f * st->f_lv, 0.74f + 0.22f * st->f_lv, 0.20f + 0.5f * st->f_lv, A);
+        draw_round_border(ex, ey, ew, eh, eh * 0.5f, 0.8f * k, 0.70f, 0.72f, 0.76f, A * 0.9f);
+        /* 11: potions and keys: always shown, dimmed at zero, lit when the count changes */
+        const float i0 = 186.0f, i1 = 340.0f;
+        for (int it = 0; it < 2; it++) {
+            int n = it ? key : pot; float fl = it ? st->f_key : st->f_pot;
+            float c = (n > 0 ? 1.0f : 0.42f) + 0.9f * fl, ix = GT(it ? 264.0f : 190.0f, i0, i1), isz = 27.0f * k * (1.0f + 0.18f * fl);
+            if (fl > 0) goth_glow(ix + 13.5f * k, GY(122.0f), 26.0f * k, it ? 1.0f : 0.35f, it ? 0.80f : 0.70f, it ? 0.25f : 1.0f, A * 0.6f * fl);
+            goth_tex(it ? i_key : i_pot, ix + (27.0f * k - isz) * 0.5f, GY(122.0f) - isz * 0.5f, isz, isz, 0, c, c, c, A * (n > 0 ? 1.0f : 0.75f));
+            snprintf(buf, sizeof buf, "%d", n < 0 ? 0 : n);
+            g_hud_xs = 0.82f;
+            hud_text(buf, ix + 31.0f * k, GY(122.0f) - 34.0f * k * 0.52f, 34.0f * k, 0, 1.00f, 0.97f, 0.90f, A * (n > 0 ? 1.0f : 0.70f));
+            g_hud_xs = 1.0f;
+        }
+        #undef GX
+        #undef GT
+        #undef GY
+    }
+}
+
 static void draw_hud(void) {
     static const float kPanelU[4] = { 2.0f, 352.0f, 902.0f, 1252.0f };          /* ports 0..3, left to right */
     static const float kEdgeU[6] = { 0.0f, 352.0f, 702.0f, 902.0f, 1252.0f, HUD_REF_W };   /* slices: P1 P2 centre P3 P4 */
@@ -3223,13 +3497,46 @@ static void draw_hud(void) {
     }
     float ptint[4][3]; int tinted[4] = {0}, any_tint = 0;
     for (int port = 0; port < 4; port++) any_tint |= tinted[port] = tint_on && active[port] && hud_player_tint(port, ptint[port]);
+    /* Only the panels of the players who play are drawn (one player: one panel and the centre). GT_HUDEMPTY=1 brings
+     * the dimmed empty panels back. */
+    static int show_empty = -1;
+    if (show_empty < 0) { const char *e = getenv("GT_HUDEMPTY"); show_empty = e && *e == '1'; }
+    (void)any_dim; (void)any_tint;
+    int gothic = 0;
+    {   /* the panels' places (see g_hud_off) */
+        int n = 0, who[4], shop = 0;
+        for (int port = 0; port < 4; port++) {
+            g_hud_off[port] = 0;
+            if (!active[port]) continue;
+            who[n++] = port;
+            shop |= RD32(VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE + OFF_PL_SHOP_STATE) == 7;
+        }
+        static int edge = -1, egen;
+        if (edge < 0 || egen != g_rs_gen) { egen = g_rs_gen; const char *e = getenv("GT_HUDEDGE"); edge = !(e && *e == '0'); }   /* GT_HUDEDGE=0: always in the bar */
+        goth_cfg();
+        /* Gothic player panels: only where the state is certain (a 3D scene, players joined, nobody in the shop) and
+         * the art is there; every other screen, and any doubt, keeps the Classic panels. */
+        gothic = g_goth_cfg.style && goth_ready() && !g_hud.menu && !shop && !show_empty && n >= 1 && g_ui.scale > 0;
+        if (!gothic && edge && !g_hud.menu && !shop && !show_empty && n >= 1 && n <= 2 && g_ui.scale > 0) {
+            static const int kSl[4] = { 0, 1, 3, 4 };
+            const float m = 6.0f, left = (0.0f - g_ui.ox) / g_ui.scale + m, right = ((float)g_ui.bb_w - g_ui.ox) / g_ui.scale - m;
+            g_hud_off[who[0]] = left - (HUD_X0 + kEdgeU[kSl[who[0]]] * HUD_U2X);
+            if (n == 2) g_hud_off[who[1]] = right - (HUD_X0 + kEdgeU[kSl[who[1]] + 1] * HUD_U2X);
+        }
+    }
     for (int i = 0; i < 5; i++) {
         int port = kSlicePort[i];
-        if (port >= 0 && tinted[port]) { hud_slice_tint(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], ptint[port], tint_gain, 0.12f); continue; }
-        float dim = (port < 0 || active[port]) ? 1.0f : 0.50f;   /* empty slots are dimmed */
-        hud_slice(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], dim, dim, dim, 1.0f);
+        if (port >= 0 && (gothic || (!active[port] && !show_empty))) continue;   /* the centre piece (port -1) is drawn in every style */
+        g_hud_dx = port >= 0 ? g_hud_off[port] : 0;
+        if (port >= 0 && tinted[port]) hud_slice_tint(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], ptint[port], tint_gain, 0.12f);
+        else {
+            float dim = (port < 0 || active[port]) ? 1.0f : 0.50f;   /* empty slots are dimmed */
+            hud_slice(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], dim, dim, dim, 1.0f);
+        }
+        if (port >= 0 && (tinted[port] || !active[port]))
+            hud_slice(g_hud.iron, kEdgeU[i], kEdgeU[i + 1], 1.f, 1.f, 1.f, 1.f);   /* the frame stays bright over a tinted or dimmed panel */
     }
-    if (any_dim || any_tint) hud_slice(g_hud.iron, 0.0f, HUD_REF_W, 1.f, 1.f, 1.f, 1.f);   /* the frame stays bright over them */
+    g_hud_dx = 0;
     if (!g_hud.menu && !hud_boss()) { static int radar = -1, gen; if (radar < 0 || gen != g_rs_gen) { gen = g_rs_gen; const char *e = getenv("GT_RADAR"); radar = e && *e == '1'; }
         if (radar) hud_radar(active); else hud_level(active); }
     if (g_hud.cap_frame + 1 >= g_frame_id && g_hud.cap_n) {   /* captions, above the bar, in the game's line order */
@@ -3242,11 +3549,12 @@ static void draw_hud(void) {
         for (int i = 0; i < g_hud.cap_n; i++, y += lh)
             hud_text(g_hud.cap[ord[i]], cx, y, sz, 1, 1.0f, 0.97f, 0.90f, 1.0f);
     }
+    if (gothic) { draw_hud_gothic(active); return; }   /* the player panels of the Gothic style; below: the Classic ones */
     int entry_i = 0, entry_ok = g_hud.entry_frame + 1 >= g_frame_id;
     for (int port = 0; port < 4; port++) {
         if (!active[port]) continue;
         uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
-        float cx = HUD_X0 + (kPanelU[port] + HUD_PANEL_U * 0.5f) * HUD_U2X, y0 = HUD_Y0;
+        float cx = g_hud_off[port] + HUD_X0 + (kPanelU[port] + HUD_PANEL_U * 0.5f) * HUD_U2X, y0 = HUD_Y0;
         char name[24], buf[16];
         read_guest_cstr(pl + OFF_PL_NAME, name, sizeof name);
         if (!name[0] && entry_ok && entry_i < g_hud.entry_n) snprintf(name, sizeof name, "%s", g_hud.entry[entry_i++]);
@@ -3257,8 +3565,24 @@ static void draw_hud(void) {
         (void)mx;                                                 /* the arc is the turbo meter, as in the arcade game */
         uint32_t tb = RD32(pl + OFF_PL_TURBO_SHOWN); float turbo; memcpy(&turbo, &tb, 4);
         float am = a0 + HUD_ARC_UW * 0.5f, ah = hud_arc_half(turbo * 0.01f);
-        if (tinted[port]) hud_slice_tint(g_hud.arc, am - ah, am + ah, ptint[port], tint_gain * 0.8f, 0.0f);
-        else hud_slice(g_hud.arc, am - ah, am + ah, 1.f, 1.f, 1.f, 1.f);
+        g_hud_dx = g_hud_off[port];
+        hud_slice(g_hud.arc, am - ah, am + ah, 1.f, 1.f, 1.f, 1.f);   /* the meter keeps its own green, yellow and red in a tinted panel */
+        g_hud_dx = 0;
+        {   /* experience bar along the panel's foot: how far this level is toward the next (full at level 99).
+             * GT_HUDXP=0 hides it; GT_HUDXPTEST=percent shows a fixed fill (tests). */
+            static int xp_on = -1, xgen, xtest;
+            if (xp_on < 0 || xgen != g_rs_gen) { xgen = g_rs_gen; const char *e = getenv("GT_HUDXP"); xp_on = !(e && *e == '0'); e = getenv("GT_HUDXPTEST"); xtest = e ? atoi(e) : -1; }
+            if (xp_on) {
+                int lv = (int)RD32(pl + OFF_PL_LV); uint32_t xp = RD32(pl + 0x3664u);
+                uint32_t a = hud_exp_need(lv), b = hud_exp_need(lv + 1);
+                float fr = lv >= 99 ? 1.0f : xp <= a || b <= a ? 0.0f : (float)(xp - a) / (float)(b - a);
+                if (xtest >= 0) fr = (float)xtest / 100.0f;
+                if (fr > 1) fr = 1;
+                float bw = 236.0f * HUD_U2X, bh = 3.6f * HUD_K, bx = cx - bw * 0.5f, by = y0 + 93.6f * HUD_K;
+                draw_round_rect(bx - 0.6f, by - 0.6f, bw + 1.2f, bh + 1.2f, bh * 0.5f, 0.02f, 0.02f, 0.03f, 0.85f);
+                if (fr > 0.01f) draw_round_rect(bx, by, bw * fr, bh, bh * 0.5f, 0.42f, 0.72f, 1.00f, 1.0f);
+            }
+        }
         float ns = 34.0f * HUD_K, nmax = 86.0f * HUD_K, nw = hud_text_w(name, ns);    /* the name fits between the arc's ends */
         if (nw > nmax) ns *= nmax / nw;
         char *at = strchr(name, '@');
@@ -3304,7 +3628,7 @@ static void draw_hud(void) {
  * (window, renderer, players): the page says so. While the page is open no player's input reaches the game.
  * Keyboard keys and the HD pack folder are only in the launcher (they need a key capture / a folder picker).
  * ========================================================================= */
-enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET };
+enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET, RS_HDMOV, RS_GPU };
 #define RS_RESTART 1
 typedef struct { const char *label, *key, *help; int n; const char *names[8], *vals[8]; int def, flags, type, idx; } RsRow;
 typedef struct { const char *title; const RsRow *rows; int n; } RsMenu;
@@ -3334,6 +3658,10 @@ static const RsRow kRsDisplay[] = {
     { "Resolution", "GT_SCALE", "Rendering resolution (Auto fits your screen)", 6, { "Auto", "2x", "3x", "4x", "5x", "6x" },
       { "", "2", "3", "4", "5", "6" }, 0, RS_RESTART },
 #ifdef _WIN32
+    { "Graphics card", "GT_GPU", "The graphics card the game runs on (Auto: the one Windows picks)", 5, { "Auto", "Card 1", "Card 2", "Card 3", "Card 4" },
+      { "", "1", "2", "3", "4" }, 0, RS_RESTART, RS_GPU },
+    { "Graphics API", "GT_PRESENT", "How the picture reaches the screen. Auto: DirectX 11, and Vulkan when frame generation or FSR 3 need it", 2,
+      { "Auto", "Vulkan" }, { "", "vulkan" }, 0 },
     { "FSR upscaling", "GT_FSR", "FSR 1: faster, for slow cards. FSR 3: smoothest picture, instead of MSAA", 8,
       { "Off", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 3 Native", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance" },
       { "", "1", "2", "3", "4", "5", "6", "7" }, 0, RS_RESTART },
@@ -3382,13 +3710,26 @@ static const RsRow kRsGraphics[] = {
 };
 static const RsRow kRsGameplay[] = {
     { "Radar", "GT_RADAR", "A small radar in the middle of the HUD bar", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "HUD style", "GT_HUDSTYLE", "The player panels during play: Gothic corner panels with orbs, or the Classic bar", 2, { "Gothic", "Classic" }, { "", "classic" }, 0 },
+    { "HUD size", "GT_HUDSCALE", "Size of the Gothic player panels", 7, { "70%", "80%", "90%", "100%", "110%", "120%", "130%" },
+      { "70", "80", "90", "", "110", "120", "130" }, 3 },
+    { "HUD opacity", "GT_HUDALPHA", "How solid the Gothic player panels are", 6, { "50%", "60%", "70%", "80%", "90%", "100%" },
+      { "50", "60", "70", "80", "90", "" }, 5 },
+    { "Animated liquid", "GT_HUDLIQUID", "The liquid in the health and turbo orbs moves", 2, { "On", "Off" }, { "", "0" }, 0 },
+    { "Low health effects", "GT_HUDLOW", "Red pulse, glow and lit skull eyes when health is low", 2, { "On", "Off" }, { "", "0" }, 0 },
     { "Gore", "GT_GORE", "More blood, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },
-    { "HUD in your colour", "GT_HUDTINT", "Your HUD panel takes your character's colour", 2, { "Off", "On" }, { "0", "" }, 1 },
     { "Classic inventory", "GT_INVUI", "The original inventory and shop instead of the HD ones", 2, { "Off", "On" }, { "", "0" }, 0, RS_RESTART },
 };
 static const RsRow kRsHd[] = {
     { "HD textures", "GT_HDTEX", "The HD texture pack (its folder is set in the launcher)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART, RS_HDTEX },
-    { "HD movies", "GT_HDMOVIES", "The HD movies, when the movies folder next to the game holds them", 2, { "Off", "On" }, { "0", "" }, 1 },
+    { "HD movies", "GT_HDMOVIES", "The HD movies (their folder is set in the launcher; default: movies next to the game)", 2, { "Off", "On" }, { "0", "" }, 1, 0, RS_HDMOV },
+};
+/* Volume mixer: dsound.c dsound_volumes reads these (rs_set tells it). */
+static const RsRow kRsAudio[] = {
+    { "Master volume", "GT_VOL", "Everything", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
+    { "Music", "GT_VOLMUSIC", "The music of the levels and menus", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
+    { "Sound effects", "GT_VOLSFX", "Fights, voices, footsteps and ambience", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
+    { "Movies", "GT_VOLMOVIE", "The sound of the movies", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
 };
 #define PADROW(lbl, i) { lbl, "GT_PADMAP", "The button on your controller for this game button", 0, {0}, {0}, 0, 0, RS_PADMAP, i }
 static const RsRow kRsControls[] = {
@@ -3404,11 +3745,12 @@ static const RsRow kRsCheats[] = {
     { "Max gold", "GT_GOLD", "99,999 gold", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "Open all Tower gates", "GT_CRYSTALS", "All crystals", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "All shards and runes", "GT_SHARDS", "Unlocks the final worlds", 2, { "Off", "On" }, { "", "7FE" }, 0 },
+    { "Unlock all characters", "GT_ALLCHARS", "Secret characters on the select screen", 2, { "Off", "On" }, { "", "1" }, 0 },
 };
 #define RS_N(a) ((int)(sizeof a / sizeof a[0]))
 static const RsMenu kRsMenus[] = {
     { "DISPLAY", kRsDisplay, RS_N(kRsDisplay) }, { "GRAPHICS", kRsGraphics, RS_N(kRsGraphics) },
-    { "EFFECTS", kRsEffects, RS_N(kRsEffects) },
+    { "EFFECTS", kRsEffects, RS_N(kRsEffects) }, { "AUDIO", kRsAudio, RS_N(kRsAudio) },
     { "GAMEPLAY", kRsGameplay, RS_N(kRsGameplay) }, { "HD TEXTURES", kRsHd, RS_N(kRsHd) },
     { "CONTROLS", kRsControls, RS_N(kRsControls) }, { "CHEATS", kRsCheats, RS_N(kRsCheats) },
 };
@@ -3471,7 +3813,7 @@ static int rs_index(const RsRow *r) {   /* the choice the current value matches 
         return 4;
     }
     const char *v = rs_get(r->key);
-    if (r->type == RS_HDTEX) return strcmp(v, "0") ? 1 : 0;
+    if (r->type == RS_HDTEX || r->type == RS_HDMOV) return strcmp(v, "0") ? 1 : 0;
     for (int i = 0; i < r->n; i++) if (!strcmp(v, r->vals[i])) return i;
     if (!v[0]) return r->def;
     for (int i = 0; i < r->n; i++) if (r->vals[i][0] && atoi(v) == atoi(r->vals[i])) return i;   /* "3" vs "03" */
@@ -3495,9 +3837,21 @@ static void rs_change(const RsRow *r, int step) {
         return;
     }
     int i = (rs_index(r) + step + r->n) % r->n;
+#ifdef _WIN32
+    if (r->type == RS_GPU) {   /* only Auto and the cards the PC has */
+        extern char g_gpu_names[4][96];
+        while (i > 0 && !g_gpu_names[i - 1][0]) i = (i + step + r->n) % r->n;
+    }
+#endif
     if (r->type == RS_HDTEX) {
         char folder[512];
         rs_ini_get("launcher", "HdFolder", folder, sizeof folder);   /* "" = the default "textures" folder */
+        rs_set(r->key, i ? folder : "0");
+        return;
+    }
+    if (r->type == RS_HDMOV) {
+        char folder[512];
+        rs_ini_get("launcher", "HdMovFolder", folder, sizeof folder);   /* "" = the default "movies" folder */
         rs_set(r->key, i ? folder : "0");
         return;
     }
@@ -3541,6 +3895,63 @@ int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx
     return 1;
 }
 
+/* The mouse in RECOMP SETTINGS (Windows): its place in the page's 640 x 480 units and its buttons. 0 = no mouse
+ * (another window has the focus, or not Windows). */
+static int rs_mouse(float *vx, float *vy, int *lb, int *rb) {
+#ifdef _WIN32
+    extern void *gpu_window(void);
+    HWND w = (HWND)gpu_window();
+    POINT p; RECT r;
+    if (!w || GetForegroundWindow() != w || !GetCursorPos(&p) || !ScreenToClient(w, &p) || !GetClientRect(w, &r)) return 0;
+    if (r.right <= 0 || r.bottom <= 0 || g_ui.scale <= 0) return 0;
+    float px = (float)p.x * g_ui.bb_w / (float)r.right, py = (float)p.y * g_ui.bb_h / (float)r.bottom;   /* back buffer pixels */
+    *vx = (px - g_ui.ox) / g_ui.scale; *vy = (py - g_ui.oy) / g_ui.scale;
+    *lb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0; *rb = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    return 1;
+#else
+    (void)vx; (void)vy; (void)lb; (void)rb;
+    return 0;
+#endif
+}
+
+/* Mouse: moving it over a row selects the row; the left button opens a section or takes the next value, the right
+ * button the value before. A click on "Back" under the list (or a right click beside the rows) goes back / closes.
+ * Holding the pointer on the ^ / v zone above / below the list scrolls it. x, y, w, rh: the list's layout. */
+static void rs_mouse_input(float x, float y, float w, float rh, int n, int vis, float dt) {
+    static float pmx = -1, pmy = -1, hold; static int plb = 1, prb = 1;
+    float mx, my; int lb, rb;
+    if (!g_rs.open || !rs_mouse(&mx, &my, &lb, &rb)) { plb = prb = 1; return; }
+    int moved = fabsf(mx - pmx) > 0.5f || fabsf(my - pmy) > 0.5f, l_edge = lb && !plb, r_edge = rb && !prb;
+    pmx = mx; pmy = my; plb = lb; prb = rb;
+    float ry0 = y + 54.0f - 4.0f, list_h = (float)vis * rh;
+    int in_x = mx >= x + 12.0f && mx <= x + w - 12.0f;
+    int row = in_x && my >= ry0 && my < ry0 + list_h ? (int)((my - ry0) / rh) : -1;
+    if (row >= 0 && g_rs.top + row < n) {
+        if (moved) g_rs.sel = g_rs.top + row;
+        if (g_rs.sel != g_rs.top + row) return;
+        if (g_rs.menu < 0) {
+            if (l_edge) { g_rs.menu_sel = g_rs.sel; g_rs.menu = g_rs.sel; g_rs.sel = g_rs.top = 0; }
+        } else if (l_edge || r_edge) rs_change(&kRsMenus[g_rs.menu].rows[g_rs.sel], l_edge ? 1 : -1);
+        return;
+    }
+    if (in_x && n > vis && (my < ry0 ? my > ry0 - 18.0f : my < ry0 + list_h + 14.0f)) {   /* scroll zones */
+        hold += dt;
+        if (hold > 0.18f) {
+            hold = 0;
+            if (my < ry0 && g_rs.top > 0) g_rs.sel = --g_rs.top;
+            else if (my >= ry0 && g_rs.top + vis < n) { g_rs.top++; g_rs.sel = g_rs.top + vis - 1; }
+        }
+        return;
+    }
+    hold = 0;
+    float by = y + 54.0f + RS_VISIBLE * rh + 22.0f;                 /* the prompt line: "Back" / "Close" */
+    int on_back = mx >= x && mx <= x + w && my >= by && my <= by + 26.0f;
+    if ((l_edge && on_back) || r_edge) {
+        if (g_rs.menu < 0) { g_rs.open = 0; LOG("[rs] page closed\n"); }
+        else { g_rs.menu = -1; g_rs.sel = g_rs.menu_sel; g_rs.top = 0; }
+    }
+}
+
 static void draw_rs_page(float dt) {
     g_rs.anim += (g_rs.open ? 1.0f : -1.0f) * dt * 6.0f;
     if (g_rs.anim < 0) g_rs.anim = 0; if (g_rs.anim > 1) g_rs.anim = 1;
@@ -3555,6 +3966,12 @@ static void draw_rs_page(float dt) {
     draw_round_rect(lx, -g_ui.oy / g_ui.scale, lw, g_ui.bb_h / g_ui.scale, 0.0f, 0.0f, 0.0f, 0.0f, 0.62f * a);
     const float rh = 28.0f, w = 470.0f;
     float h = 64.0f + RS_VISIBLE * rh + 62.0f, x = 320.0f - w * 0.5f, y = 240.0f - h * 0.5f;
+    rs_mouse_input(x, y, w, rh, n, vis, dt);
+    menu = g_rs.menu; sel = g_rs.sel; top = g_rs.top;
+    m = menu >= 0 && menu < RS_MENUS ? &kRsMenus[menu] : NULL;
+    n = m ? m->n : RS_MENUS;
+    if (sel >= n) sel = 0;
+    vis = n < RS_VISIBLE ? n : RS_VISIBLE;
     draw_round_rect(x, y, w, h, 10.0f, 0.07f, 0.05f, 0.09f, 0.94f * a);
     draw_round_border(x, y, w, h, 10.0f, 2.0f, 0.78f, 0.78f, 0.84f, a);
     char title[64];
@@ -3581,6 +3998,12 @@ static void draw_rs_page(float dt) {
             val = on ? "Press A" : "";
         } else {
             int ci = rs_index(r); val = r->names[ci]; is_def = ci == r->def;
+#ifdef _WIN32
+            if (r->type == RS_GPU && ci > 0) {   /* the card's name, as found at start ("Card 2" when there is none) */
+                extern char g_gpu_names[4][96];
+                if (g_gpu_names[ci - 1][0]) val = g_gpu_names[ci - 1];
+            }
+#endif
         }
         if (r->type == RS_PADRESET) snprintf(v, sizeof v, "%s", val);
         else snprintf(v, sizeof v, on ? "<  %s  >" : "%s", val);
@@ -3597,7 +4020,7 @@ static void draw_rs_page(float dt) {
         snprintf(help, sizeof help, "%s%s", r->help, r->flags & RS_RESTART ? "  (next start)" : "");
         draw_text_fit(help, 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
     } else {
-        draw_text_fit("Saved for next time too, and shown in the launcher", 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
+        draw_text_fit("Saved for next time too. Mouse: click a row, right click goes back. Pad: L3 + R3 opens this page", 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
     }
     /* button prompts in the style of the pad in use (Xbox / PlayStation / Nintendo / keyboard) */
     static const int gb[2] = { 0, 1 };

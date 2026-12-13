@@ -2470,6 +2470,23 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     and plays; off = "?" without Select. New log line "[select] ... p1 class N type T unlock word XXXX". Not
     checked: whether the word is written into a save (then the unlock would stay after the cheat is off), the
     other seven secret characters, the select screen in this harness opens at t=31.8 (class pick 35..38), not 38.
+  - 2026-12-13 2:05 AM, commit 9cb5f9f pushed (GitLab, forge, GitHub) = everything up to the cheat. AFTER it,
+    UNCOMMITTED (backup out/invui_prenobar.c), install updated: GOTHIC HUD SHIPS WITH THE GAME (user: yes).
+    assets/hud/ (tracked, in package.py SHIP): font.png + font.txt (New Rocker, OFL), gothic/*.png (ours), ABOUT.txt.
+    gt_build.py copy_hud(): assets/hud -> <game>/hud on Windows and Linux builds. invui.c: hud_png() loads each
+    picture from the art folder, else from "hud" next to the game. NO bar.png (no HD pack): g_hud.ready = font +
+    Gothic art; g_hud.own says whether our HUD replaces the game's in a frame: with bar.png always, without it only
+    while the Gothic panels can be drawn (style, 3D scene, joined player, nobody shopping, mode 4010); the hide hooks
+    (blit, temp, text) and hud_panel_cx follow it, ours starts one frame after the switch. Then the centre box is a
+    plain dark plate with a silver border, and select / shop / menus show the game's ORIGINAL HUD. Level name in the
+    centre box: only lines of at most 20 letters without ! , . ? (story text of a new character landed there).
+    SEEN (runs r1 with out/hud, r2 + r3 with assets/hud, 0 FATAL): both give the Gothic panel in hub and level, r2
+    shows the game's panel on the select screen and the plate with "Tower" / "Courtyard". NOT TESTED: shop without
+    bar.png, Classic style without bar.png (should be the game's HUD), a real installer run, Linux.
+    README: new "HUD" section ("Diablo-style"), What's new line, picture docs/images/hud_gothic_panel.jpg.
+    DISK: G: ran FULL (0 bytes) during the tests: test shots. Deleted only today's shot folders (ac1-4, nb1, n1, n2,
+    t1, t2, w1, w2; 12 GB free after). out/shots_* of older work still hold about 60 GB (shots_ownhd 16 GB):
+    ask before deleting. Use GT_SHOT >= 240 in long runs.
   - STILL OPEN from the list: character select figures (owner verdict on
     out/hdreview/select_figures_sdxl_test.png).
   - 3D PICKUPS DROPPED (2026-12-12, the user saw out/hdreview/2026-12-12/13_pickup_textures_now.png and

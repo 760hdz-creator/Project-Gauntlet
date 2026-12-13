@@ -2790,6 +2790,9 @@ static struct {
     ID3D11ShaderResourceView *g_panel, *g_potion, *g_key, *g_coin;   /* Gothic HUD art (<hud dir>/gothic); all four or the Classic panels stay */
     float adv[96];
     uint32_t seen[4];        /* frame id of the last game HUD blit per port */
+    int own;                 /* our HUD replaces the game's in this frame. Always with bar.png; without it (the game
+                              * ships only the font and the Gothic art) only while the Gothic panels can be drawn:
+                              * every other screen keeps the game's own HUD (see draw_hud) */
 } g_hud;
 
 static const struct { uint32_t base, stride, n; } kHudBlits[] = {
@@ -2825,6 +2828,16 @@ static const char *hud_dir(void) {
     return "hud";
 }
 
+/* One picture of the HUD art: from the art folder, else from "hud" next to the game (the font and the Gothic art
+ * come with the game; the Classic bar comes with the texture pack, whose folder may be elsewhere). */
+static ID3D11ShaderResourceView *hud_png(ID3D11Device *dev, const char *d, const char *name) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%s/%s", d, name);
+    ID3D11ShaderResourceView *srv = load_png_srv(dev, path);
+    if (!srv && strcmp(d, "hud")) { snprintf(path, sizeof path, "hud/%s", name); srv = load_png_srv(dev, path); }
+    return srv;
+}
+
 static void hud_init(ID3D11Device *dev) {
     char path[MAX_PATH];
     g_hud.tried = 1;
@@ -2835,16 +2848,17 @@ static void hud_init(ID3D11Device *dev) {
     snprintf(path, sizeof path, "%s/bar.png", d);      g_hud.bar  = load_png_srv(dev, path);
     snprintf(path, sizeof path, "%s/bar_arc.png", d);  g_hud.arc  = load_png_srv(dev, path);
     snprintf(path, sizeof path, "%s/bar_iron.png", d); g_hud.iron = load_png_srv(dev, path);
-    snprintf(path, sizeof path, "%s/font.png", d);  g_hud.font  = load_png_srv(dev, path);
-    snprintf(path, sizeof path, "%s/gothic/panel.png", d);  g_hud.g_panel  = load_png_srv(dev, path);
-    snprintf(path, sizeof path, "%s/gothic/potion.png", d); g_hud.g_potion = load_png_srv(dev, path);
-    snprintf(path, sizeof path, "%s/gothic/key.png", d);    g_hud.g_key    = load_png_srv(dev, path);
-    snprintf(path, sizeof path, "%s/gothic/coin.png", d);   g_hud.g_coin   = load_png_srv(dev, path);
+    g_hud.font     = hud_png(dev, d, "font.png");
+    g_hud.g_panel  = hud_png(dev, d, "gothic/panel.png");
+    g_hud.g_potion = hud_png(dev, d, "gothic/potion.png");
+    g_hud.g_key    = hud_png(dev, d, "gothic/key.png");
+    g_hud.g_coin   = hud_png(dev, d, "gothic/coin.png");
     LOG("[hud] Gothic HUD art %s\n", g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin ? "loaded" : "not found: Classic panels");
     for (int i = 0; i < 96; i++) g_hud.adv[i] = 0.6f;
     snprintf(path, sizeof path, "%s/font.txt", d);
     long n = 0;
     uint8_t *txt = invui_read_file(path, &n);
+    if (!txt) txt = invui_read_file("hud/font.txt", &n);
     if (txt) {
         char *z = (char *)malloc((size_t)n + 1);
         if (z) {
@@ -2856,12 +2870,13 @@ static void hud_init(ID3D11Device *dev) {
         }
         free(txt);
     }
-    g_hud.ready = g_hud.bar && g_hud.font;
+    g_hud.ready = g_hud.font && (g_hud.bar || (g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin));
+    g_hud.own = g_hud.bar != NULL;
     if (g_hud.font && !(getenv("GT_UITHEME") && *getenv("GT_UITHEME") == '0')) {
         g_tfont = g_hud.font;
         memcpy(g_tfont_adv, g_hud.adv, sizeof g_tfont_adv);
     }
-    LOG("[hud] %s: %s\n", d, g_hud.ready ? "HD HUD on" : "art not found, game HUD stays");
+    LOG("[hud] %s: %s\n", d, !g_hud.ready ? "art not found, game HUD stays" : g_hud.bar ? "HD HUD on" : "HD HUD on, Gothic panels only (no bar.png: the game's HUD on other screens)");
 }
 
 /* MBDrawBlits (94490), before each visible blit: 1 = do not draw it (it belongs to a player's HUD). */
@@ -2872,7 +2887,7 @@ int invui_hud_hide_blit(uint32_t blit) {
             for (uint32_t i = 0; i < kHudBlits[g].n; i++)
                 if (RD32(kHudBlits[g].base + (uint32_t)port * kHudBlits[g].stride + i * 4u) == blit) {
                     g_hud.seen[port] = g_frame_id;
-                    return 1;
+                    return g_hud.own;
                 }
     return 0;
 }
@@ -2881,7 +2896,7 @@ int invui_hud_hide_blit(uint32_t blit) {
  * 1 = do not draw. The game draws the HUD numbers, the level text and the turbo meter through these; they are
  * found by their place on screen (the panel band, blit units: y 5590..7200) while a HUD panel is up. */
 static int hud_band_active(void) {
-    if (!g_hud.ready || RD32(VA_GAME_MODE) != 0x4010u) return 0;
+    if (!g_hud.ready || !g_hud.own || RD32(VA_GAME_MODE) != 0x4010u) return 0;
     for (int port = 0; port < 4; port++)
         if (g_hud.seen[port] + 2 >= g_frame_id) return 1;
     return 0;
@@ -2912,7 +2927,7 @@ int invui_hud_hide_quad(uint32_t q) {
 
 /* MBDrawText (95B00): 1 = drop this text (a player's name on the game's HUD panel). */
 int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
-    if (!g_hud.ready || !str) return 0;
+    if (!g_hud.ready || !g_hud.own || !str) return 0;
     char s[24], nm[24];
     read_guest_cstr(str, s, sizeof s);
     if (!s[0]) return 0;
@@ -2931,7 +2946,7 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
         if (g_hud.lv_epoch != g_level_epoch) { g_hud.lv_epoch = g_level_epoch; g_hud.lvname[0] = 0; g_hud.lv_frame = g_frame_id; }
         if (g_frame_id - g_hud.lv_frame < 60 * 30) {               /* only in the first half minute of a level */
             char full[40]; read_guest_cstr(str, full, sizeof full);
-            if (strlen(full) >= strlen(g_hud.lvname)) snprintf(g_hud.lvname, sizeof g_hud.lvname, "%s", full);   /* typed in */
+            if (strlen(full) <= 20 && !strpbrk(full, "!,.?") && strlen(full) >= strlen(g_hud.lvname)) snprintf(g_hud.lvname, sizeof g_hud.lvname, "%s", full);   /* typed in; longer lines there are story text, not a level's name */
         }
     }
     if (RD32(VA_GAME_MODE) != 0x4010u) {
@@ -3081,7 +3096,7 @@ static float hud_arc_half(float frac) {
 
 static float hud_panel_cx(int port) {
     static const float kU[4] = { 2.0f, 352.0f, 902.0f, 1252.0f };
-    if (!g_hud.ready) return INVUI_COL_X0 + (float)port * INVUI_COL_STRIDE + INVUI_COL_STRIDE * 0.5f;   /* the game's own panels */
+    if (!g_hud.ready || !g_hud.own) return INVUI_COL_X0 + (float)port * INVUI_COL_STRIDE + INVUI_COL_STRIDE * 0.5f;   /* the game's own panels */
     if (goth_now()) return g_goth.cx[port & 3];
     return g_hud_off[port & 3] + HUD_X0 + (kU[port & 3] + HUD_PANEL_U * 0.5f) * HUD_U2X;
 }
@@ -3471,6 +3486,27 @@ static void draw_hud(void) {
     static const float kEdgeU[6] = { 0.0f, 352.0f, 702.0f, 902.0f, 1252.0f, HUD_REF_W };   /* slices: P1 P2 centre P3 P4 */
     static const int kSlicePort[5] = { 0, 1, -1, 2, 3 };
     if (!g_hud.ready) return;
+    if (!g_hud.bar) {
+        /* No Classic bar art: our HUD stands in only where the Gothic panels can be drawn (their style chosen, a 3D
+         * scene, a joined player, nobody in the shop). The game's own HUD is hidden from the next frame on, so ours
+         * starts one frame after the change: never both in one frame. */
+        extern int gpu_scene_draws;
+        static int empty = -1;
+        if (empty < 0) { const char *e = getenv("GT_HUDEMPTY"); empty = e && *e == '1'; }
+        int joined = 0, shop = 0;
+        for (int port = 0; port < 4; port++) {
+            uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
+            if (!RD32(pl + OFF_PL_JOINED)) continue;
+            joined++;
+            shop |= RD32(pl + OFF_PL_SHOP_STATE) == 7;
+        }
+        goth_cfg();
+        int want = g_goth_cfg.style && goth_ready() && gpu_scene_draws >= 300 && joined && !shop && !empty && g_ui.scale > 0 &&
+                   RD32(VA_GAME_MODE) == 0x4010u;
+        int was = g_hud.own;
+        g_hud.own = want;
+        if (!want || !was) return;
+    }
     if (g_hud.log && g_frame_id % 900 == 600) hud_dump();
     int shown = 0, active[4], any_dim = 0;
     for (int port = 0; port < 4; port++) {
@@ -3524,9 +3560,16 @@ static void draw_hud(void) {
             if (n == 2) g_hud_off[who[1]] = right - (HUD_X0 + kEdgeU[kSl[who[1]] + 1] * HUD_U2X);
         }
     }
+    if (!g_hud.bar && !gothic) return;   /* without the bar art there are no Classic panels to fall back on */
     for (int i = 0; i < 5; i++) {
         int port = kSlicePort[i];
         if (port >= 0 && (gothic || (!active[port] && !show_empty))) continue;   /* the centre piece (port -1) is drawn in every style */
+        if (port < 0 && !g_hud.bar) {   /* no bar art: a plain plate behind the level name, runes, shards, radar, boss bar */
+            float x = HUD_X0 + 706.0f * HUD_U2X, w = 192.0f * HUD_U2X, y = HUD_Y0 + 20.0f * HUD_K, h = HUD_H - 22.0f * HUD_K;
+            draw_round_rect(x, y, w, h, 5.0f, 0.05f, 0.05f, 0.08f, 0.84f * g_goth_cfg.alpha);
+            draw_round_border(x, y, w, h, 5.0f, 1.0f, 0.56f, 0.57f, 0.64f, 0.90f * g_goth_cfg.alpha);
+            continue;
+        }
         g_hud_dx = port >= 0 ? g_hud_off[port] : 0;
         if (port >= 0 && tinted[port]) hud_slice_tint(g_hud.bar, kEdgeU[i], kEdgeU[i + 1], ptint[port], tint_gain, 0.12f);
         else {

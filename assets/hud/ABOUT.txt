@@ -1,0 +1,11 @@
+HUD art that comes with Project Gauntlet (no game files, no art of the texture pack).
+
+gothic/panel.png, potion.png, key.png, coin.png
+    Drawn by tools/make_gothic_hud.py (our own code). panel.png is 1720 x 680 for a left corner, orb insides
+    see-through; the icons are 128 x 128.
+font.png, font.txt
+    The HUD lettering: glyphs of the font "New Rocker" (Pablo Impallari, Brenda Gallo; SIL Open Font License 1.1,
+    https://openfontlicense.org) drawn into 16 x 6 cells, ASCII 32..127, with 96 advance widths.
+
+The game copies these to <game>/hud. The Classic bar (bar.png, bar_arc.png, bar_iron.png) comes with the HD texture
+pack and can sit in the same folder.

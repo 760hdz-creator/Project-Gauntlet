@@ -142,6 +142,20 @@ def compile_all(jobs, cc, items):
             print(f"compiled {os.path.basename(src)} ({done}/{len(items)})", flush=True)
 
 
+def copy_hud(root):
+    """Our own HUD art (assets/hud: the HUD font and the Gothic panels) -> <game>/hud. Files of the texture pack that
+    are already there (bar*.png) stay."""
+    src = os.path.join(KIT, "assets", "hud")
+    if not os.path.isdir(src):
+        return
+    for d, _, files in os.walk(src):
+        out = os.path.normpath(os.path.join(root, "hud", os.path.relpath(d, src)))
+        os.makedirs(out, exist_ok=True)
+        for f in files:
+            if f.lower().endswith((".png", ".txt")):
+                shutil.copy2(os.path.join(d, f), os.path.join(out, f))
+
+
 def build_linux(root, build, lifted, jobs):
     rt = os.path.join(KIT, "linux")
     if not os.path.exists(os.path.join(rt, "libgtrt.a")):
@@ -159,6 +173,7 @@ def build_linux(root, build, lifted, jobs):
     rmtree(lib)
     shutil.copytree(os.path.join(rt, "lib"), lib)
     shutil.copy2(os.path.join(rt, "gamecontrollerdb.txt"), root)   # controller mappings (pad_sdl.c)
+    copy_hud(root)
     libs = [os.path.join(lib, f) for f in sorted(os.listdir(lib)) if ".so" in f]
     exe = os.path.join(root, "gauntlet")
     code, out = run([cc, "-o", exe + ".new"] + [it[1] for it in items] + [os.path.join(rt, "libgtrt.a")] + libs +
@@ -290,6 +305,7 @@ def main():
     src = os.path.join(KIT, "fsr3", "amd_fidelityfx_vk.dll")
     if os.path.exists(src):
         retry("Could not replace amd_fidelityfx_vk.dll", lambda: shutil.copy2(src, os.path.join(root, "amd_fidelityfx_vk.dll")))
+    copy_hud(root)
     with open(os.path.join(root, "build", "version.txt"), "w") as f:
         f.write(a.version + "\n")
     step("Done")

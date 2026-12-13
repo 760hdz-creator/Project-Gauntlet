@@ -60,6 +60,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Settings](#settings)
 - [Lighting](#lighting)
 - [Fog, motion blur and colour](#fog-motion-blur-and-colour)
+- [HUD](#hud)
 - [Frame generation](#frame-generation)
 - [HDR](#hdr)
 - [What works](#what-works)
@@ -88,7 +89,7 @@ Everything here is optional or can be switched off in the launcher.
 - **Gore (optional).** More blood, and it stays on the floor.
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
 - **HD texture packs.** Optional; see [HD textures](#hd-textures-optional).
-- **New HUD (coming).** Not in a release yet; the art comes with our HD pack. Two styles: **Gothic** puts a small panel in each player's corner, with a health orb, a turbo orb (green, yellow, red when full), your name, level, gold, an XP bar, potions and keys. **Classic** is a bar in your character's colour. In both, the middle box shows the level name, the runestones and shards your group has found, and a boss's health in boss fights. Without the art the game shows its original HUD.
+- **New Diablo-style HUD.** Each player gets a small panel in their own corner of the screen: a red health orb with your health as a number, a turbo orb that goes from green to yellow to red as it fills, your name, level, gold, an XP bar, and your potions and keys. The liquid in the orbs moves, the orb pulses and the skull's eyes light up when your health is low. It comes with the game, no texture pack needed, and can be switched off. [More](#hud)
 - **HD movies (coming).** 36 of the game's movies, 4 times sharper. Not in a release yet; they come with our HD pack, see [HD textures](#hd-textures-optional).
 - **Updates itself.** The launcher downloads new versions for you.
 
@@ -328,17 +329,13 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | Gore | More blood, stains on the floor |
 | Radar | A small radar in the middle of the HUD bar (off by default) |
 | HUD in your colour | Your HUD panel takes your hero's colour |
-| HUD style, size, opacity | Gothic corner panels or the Classic bar (also a checkbox on the launcher's Graphics page); size 70 to 130%, opacity 50 to 100%. Animated liquid and low health effects can be switched off. In the game's Recomp Settings > Gameplay |
+| HUD style, size, opacity | Gothic corner panels or the Classic bar, and more. See [HUD](#hud) |
 | Graphics card, Graphics API | In the game's Recomp Settings > Display: which graphics card draws the game, and Direct3D 11 or Vulkan. Next start |
 | Cheats | God mode, max level, max gold, open all Tower gates, all shards and runes, unlock all characters (the eight secret characters on the select screen) |
 | Classic inventory | The game's original inventory and shop |
 | HD textures | Pick a texture pack folder, or download our HD pack |
 | HD movies | Use the HD movies of our pack, when they are in the `movies` folder |
 | Controls | Remap controller buttons (keyboard keys in the launcher). Every connected controller is found automatically |
-
-The Gothic HUD panel (top left corner, player 1), with the item wheel open under it:
-
-![Gothic HUD panel](docs/images/hud_gothic_panel.jpg)
 
 Camera zoom out. Left: Off. Right: 150%.
 
@@ -438,6 +435,31 @@ Left: fog off. Right: fog Strong, with Ray traced lighting in both.
 
 - Fog works with any lighting, also Original. It works on Linux too.
 - Fog and motion blur cost some graphics card time: on an RTX 4080 SUPER each added about 15 W, and light fog with ray tracing about 35 W. On a slow card, leave them off or use the Low preset.
+
+## HUD
+
+<a id="hud"></a>
+
+The new HUD is on by default. Each player who has joined gets a panel in a fixed corner: player 1 top left, player 2
+top right, player 3 bottom left, player 4 bottom right. The middle of the screen stays free.
+
+![Gothic HUD panel](docs/images/hud_gothic_panel.jpg)
+
+| Part | What it shows |
+|---|---|
+| Red orb | Your health, as liquid and as a number. Under a quarter it pulses and the skull's eyes glow |
+| Small orb (MP) | Turbo: green, yellow from 40%, red when full |
+| Top plate | Player number in your colour, your name, level, gold, XP in percent and a gold XP bar |
+| Lower plate | Potions and keys. An icon is dim at zero and flashes when the number changes |
+| Box at the bottom | Level name, runestones and shards of your group; a boss's health in boss fights |
+
+- **Item wheel:** opens under your panel in the top corners and over it in the bottom corners.
+- **Settings** (in the game: pause, Recomp Settings > Gameplay): HUD style (Gothic or Classic), HUD size 70 to 130%,
+  HUD opacity 50 to 100%, Animated liquid, Low health effects. The launcher's Graphics page has the Gothic HUD checkbox.
+- **Shop, character select and menus** do not use the corner panels.
+- **Classic style** is a bar along the bottom in your hero's colour. Its art comes with our HD pack (see
+  [HD textures](#hd-textures-optional)); without the pack, Classic and the screens above show the game's original HUD.
+- New in this version and tested with one player so far.
 
 ## Frame generation
 

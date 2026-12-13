@@ -38,6 +38,8 @@ cd "$root"
 for pat in "${ship[@]}"; do
     git ls-files -- "$pat" | while read -r f; do mkdir -p "$kit/$(dirname "$f")"; tr -d '\r' < "$f" > "$kit/$f"; done
 done
+# our own HUD art (Gothic panels, HUD font): binary files, copied as they are; gt_build.py puts them in <game>/hud
+git ls-files -- 'assets/hud/*' | while read -r f; do mkdir -p "$kit/$(dirname "$f")"; cp "$f" "$kit/$f"; done
 cp "$root/installer/linux/setup.sh" "$stage/setup.sh"
 cp "$root/installer/linux/README-Linux.txt" "$stage/README-Linux.txt"
 tr -d '\r' < "$root/installer/linux/ProjectGauntlet" > "$stage/ProjectGauntlet"   # RecompLauncher starts this

@@ -9,7 +9,7 @@
 [![Download the latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
 <a href="https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest"><img src="https://git.8gramlabs.com/badge/8gramlabs/Project-Gauntlet/downloads.svg" alt="Downloads"></a>
 
-[![HD textures (optional)](https://img.shields.io/badge/HD%20textures-optional%20pack-1e88e5?style=for-the-badge&logo=googledrive&logoColor=white)](https://drive.google.com/file/d/1QN0gNCpc3p0pgFx2zmSlYOAePSD4DEMY/view?usp=drive_link)
+[![HD textures (optional)](https://img.shields.io/badge/HD%20textures-optional%20pack-1e88e5?style=for-the-badge&logo=googledrive&logoColor=white)](#hd-textures-optional)
 
 [![Windows](https://img.shields.io/badge/Windows-supported-0078D6?logo=windows&logoColor=white)](#install)
 [![Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=black)](#linux)
@@ -88,7 +88,7 @@ Everything here is optional or can be switched off in the launcher.
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
 - **Gore (optional).** More blood, and it stays on the floor.
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
-- **HD texture packs.** Optional; see [HD textures](#hd-textures-optional).
+- **HD texture pack (coming).** Our own, optional; see [HD textures](#hd-textures-optional).
 - **New Diablo-style HUD.** Each player gets a small panel in their own corner of the screen: a red health orb with your health as a number, a turbo orb that goes from green to yellow to red as it fills, your name, level, gold, an XP bar, and your potions and keys. The liquid in the orbs moves, the orb pulses and the skull's eyes light up when your health is low. It comes with the game, no texture pack needed, and can be switched off. [More](#hud)
 - **HD movies (coming).** 36 of the game's movies, 4 times sharper. Not in a release yet; they come with our HD pack, see [HD textures](#hd-textures-optional).
 - **Updates itself.** The launcher downloads new versions for you.
@@ -221,11 +221,9 @@ Nothing leaves your PC except the APK you copy to your own phone. Busy scenes ca
 
 ### HD textures (optional)
 
-The game looks fine without them. For HD textures, download the community *Gauntlet Dark Legacy HD 2.0* pack
-([Google Drive](https://drive.google.com/file/d/1QN0gNCpc3p0pgFx2zmSlYOAePSD4DEMY/view?usp=drive_link)), unpack it,
-and pick its folder (for example `...\SLUS-20047\replacements`) in the setup or the launcher.
+The game looks fine without them.
 
-Our own HD pack (21,959 textures, 2.7 GB, and 36 HD movies, 1.8 GB) is coming with the next release: **Recomp
+Our own HD pack (21,959 textures, 2.7 GB, and 36 HD movies, 1.8 GB) is coming soon: **Recomp
 Settings > HD Textures > Download the HD pack** in the launcher fetches it from the project's
 [Google Drive folder](https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6), checks it and unpacks it into the `textures` and `movies` folders next to the game. A
 download that breaks off goes on when you press the button again. Google Drive limits how often a file can be
@@ -521,7 +519,6 @@ final boss and the ending.
 | Install, update, uninstall | Working |
 
 Known issues:
-- Some textures stay original because the community pack has no file for them (for example the button icons).
 - Loading screens are a bit faster at 60 fps. If something runs at the wrong speed, tell us; untick 60 fps to go back.
 - The game runs at 60 fps at most, also on 120/144 Hz screens. Frame generation makes it look smoother there.
 - With ray tracing and frame generation both on, the Tower can dip to 55 fps for the first seconds.
@@ -594,8 +591,6 @@ of Microsoft.
 - **No piracy.** This project doesn't help anyone get the game. To read the game's code, the tools unpack the program
   from your own disc on your own PC, the same way other Xbox recompilation projects do.
 - **Android:** the APK is built on your own PC and holds your own game files. Please don't share it.
-- **HD texture packs**: the community pack is third-party work and not part of this project; the link above points
-  to a community upload.
 - **Our HD pack** (textures and movies) is a free community pack, made by enlarging the game's own art with the tools
   in `tools/hdtex/`. It holds no original game files and does nothing without your own copy of the game.
 - **Screenshots** in `docs/images/` were taken with this project running the author's own copy of the game. They're

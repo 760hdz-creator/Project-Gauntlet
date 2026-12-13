@@ -2487,6 +2487,27 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     DISK: G: ran FULL (0 bytes) during the tests: test shots. Deleted only today's shot folders (ac1-4, nb1, n1, n2,
     t1, t2, w1, w2; 12 GB free after). out/shots_* of older work still hold about 60 GB (shots_ownhd 16 GB):
     ask before deleting. Use GT_SHOT >= 240 in long runs.
+  - RELEASED v0.2.13 (2026-12-13 about 3:30 AM, GitLab + forge + GitHub, tag = f78c548; 0.2.12 was never
+    released, its work is in this one). Notes out/notes0213.md, hashes out/sha0213.txt, all 9 downloads match.
+    Commits: 22c5bbd (Gothic HUD ships with the game), f91b9d2 (VERSION), f78c548 (tools/package_linux.sh did NOT
+    ship assets/hud: found by the WSL test, fixed).
+    TESTED: Windows zip --prepare into out/inst_test/d0213 (83 s; hud\ holds font + gothic), then the route with
+    the wheel: Gothic panel, plate, wheel under the panel, 0 FATAL (first start only sets up out\hdd and ends, start
+    it twice; runner out/pkg_run0213.py). Linux package in WSL (G:\gt-old\wsl_rel0213.sh, wsl_test0213.sh,
+    wsl_run0213.sh): build, hud/ copied, Android APK linked, game run without a window with GT_SHOTBB=1 (without
+    it Linux shots have no host HUD): Gothic panel with orb liquid, wheel, plate, game HUD on menus, 0 FATAL
+    (pictures G:\gt-old\lin0213). The first Linux run died with signal 11 = the known lavapipe mapping limit
+    (sysctl vm.max_map_count=16777216 as root, lost at every WSL restart). Android kit rebuilt
+    (dist/_cache/android-kit, old one = android-kit-0.2.11). Setup exe itself not run. Android has no HUD art
+    (gt_android.py does not pack assets/hud): original HUD there.
+    GITHUB: replies on #8 (Warlocks fixed, left open for the reporter to confirm), #9 (Vulkan output fallback,
+    flicker and 240 Hz judder fixed, ghosting still open), #7 (path tracing done). #10 (item timers 2-3x faster in
+    boss fights, also at 30 fps) is NEW and not looked at.
+    HOMEPAGE: Gauntlet card text for 0.2.13 deployed (forge-infra f2fd9d6).
+    README after the release (user): the community PS2 pack (Gauntlet Dark Legacy HD 2.0, its Drive link, the
+    SLUS-20047 folder hint, its Legal line) is REMOVED; the HD badge now jumps to the HD textures section; our own
+    pack is "coming soon" (the user still has to upload the zips: textures zip with hud/ is 2,782,323,273 bytes).
+    The installer / launcher code can still read such a pack folder.
   - STILL OPEN from the list: character select figures (owner verdict on
     out/hdreview/select_figures_sdxl_test.png).
   - 3D PICKUPS DROPPED (2026-12-12, the user saw out/hdreview/2026-12-12/13_pickup_textures_now.png and

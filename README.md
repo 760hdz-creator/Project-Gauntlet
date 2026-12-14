@@ -303,7 +303,8 @@ Each player gets their own shop, so up to 4 players can shop at once.
 Open the launcher and choose **Recomp Settings** (Display, Graphics, Effects, Gameplay, HD Textures, Controls, Cheats, Tools).
 The same settings are in the game too: pause, then **Recomp Settings** (or press F1, or click both sticks: L3 + R3),
 and use your controller, keyboard or mouse. Most change at once; window and renderer settings (resolution, widescreen, 60 fps, anti-aliasing and
-similar) say "next start". Everything is saved in `settings.ini` in the game folder. The launcher window can be resized.
+similar) say "next start": after changing one, press Y (**Restart now**) to restart the game with it (save your
+character in the Tower first). Everything is saved in `settings.ini` in the game folder. The launcher window can be resized.
 
 | Setting | What it does |
 |---|---|
@@ -454,12 +455,16 @@ top right, player 3 bottom left, player 4 bottom right. The middle of the screen
 | Lower plate | Potions and keys. An icon is dim at zero and flashes when the number changes |
 | Box at the bottom | Level name, runestones and shards of your group; a boss's health in boss fights |
 
-- **Item wheel:** opens under your panel in the top corners and over it in the bottom corners.
+- **Item wheel:** opens under your panel in the top corners and over it in the bottom corners. Size 80 to 130%
+  (Gameplay > Item wheel size). Click the right stick (R3) on an item to make it a favourite: favourites (up to 8,
+  gold pin) always come first on the wheel. Amulets show their own names and icons.
 - **Settings** (in the game: pause, Recomp Settings > Gameplay): HUD style (Gothic or Classic), HUD size 70 to 130%,
   HUD opacity 50 to 100%, HUD on or off (off: no panels and no centre box; story lines still show), Item wheel
   background (off: only the items, less of the level is covered), Centre box (off: no box at the bottom; it still
   comes back for a boss's health), and what the box shows: the level name on top, and two numbers picked from Runes,
   Shards, Kills (this level), Time (this level, pauses not counted) and Gold. Also Animated liquid, Low health effects.
+- **Music:** near a tune that plays in a level (the Tower's realm entrances, the Temple organ) the level music fades
+  down, and comes back when you walk away (Audio > Fade music for tunes).
   The launcher's Graphics page has the Gothic HUD checkbox.
 - **Shop, character select and menus** do not use the corner panels.
 - **Classic style** is a bar along the bottom in your hero's colour. Its art comes with our HD pack (see

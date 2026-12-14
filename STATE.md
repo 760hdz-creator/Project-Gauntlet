@@ -2826,3 +2826,5 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   names are [a-z] only: "r3" parsed as "r"). Run wfav (out/input_wheelfav.txt, GT_POWERUPS=2): Invisible marked ->
   12 o'clock with the pin, stays selected, saved "GT_WHEELFAV=9:4" (test ini restored), 0 FATAL. Keyboard has no key
   for it yet.
+- #12 level name: centre box name 30 -> 22 (HUD_K units); run lvn (Tower): "Tower" smaller above RUNES / SHARDS.
+  README: restart now, wheel size + favourites + amulets, music fade.

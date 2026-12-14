@@ -3404,7 +3404,7 @@ static void hud_level(const int active[4]) {
         side[0] = box_pick("GT_HUDLEFT", BOX_RUNES); side[1] = box_pick("GT_HUDRIGHT", BOX_SHARDS); }
     char buf[16];
     if (top && g_hud.lvname[0] && g_hud.lv_epoch == g_level_epoch) {
-        float sz = 30.0f * HUD_K, w = hud_text_w(g_hud.lvname, sz);
+        float sz = 22.0f * HUD_K, w = hud_text_w(g_hud.lvname, sz);   /* GitHub #12: 30 was large and distracting */
         if (w > maxw) sz *= maxw / w;
         hud_text(g_hud.lvname, cx, y0 + 43.0f * HUD_K - sz * 0.52f, sz, 1, 1.00f, 0.88f, 0.66f, 1.0f);
     }

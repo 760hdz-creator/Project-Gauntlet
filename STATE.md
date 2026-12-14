@@ -2779,3 +2779,18 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     #7 item 13 (stereo/mono not saved): gt_prefs_restore deliberately keeps +8 from the console flags; not changed.
   - #9 ghosting with many enemies: not looked at. #8 / #10 wait for the reporter.
   - No GitHub replies posted (ask the user first).
+
+## 2026-12-14 HUD CENTRE BOX CHOICES + BLOOD POOLS (user request after the issues pass)
+- Tower stray text in the box: the level-name capture (invui_hud_hide_text, x -256 y 20..60, mode 4010) now only takes
+  lines that extend the current name, and locks once it has not grown for 45 frames (g_hud.lv_last). Run htow: name
+  "Tower", the later "JUSTIN" line at y 164 not taken.
+- Centre box choices (Gameplay rows): GT_HUDSHOW (HUD on/off: off hides panels + box, keeps story captions), GT_HUDCENTRE
+  (box on/off), GT_HUDTOP (level name / off), GT_HUDLEFT / GT_HUDRIGHT (runes, shards, kills, time, gold, off; defaults
+  runes / shards). One number centres in the box; numbers shrink to fit the column. Kills = enemy slots 1..7 -> 8
+  (hud_box_track, per level); time skips VA_PAUSED and non-4010 modes. Run g2S: "KILLS 16 TIME 0:30". Run hoff: no HUD.
+- Blood: pools faded after 20 s (since the gore feature), so it looked like less blood. Now they stay until the level
+  changes (reset on g_level_epoch in gore_draw_stains), STAIN_MAX 128. Run goS (user's graphics settings): 34 stains, pools
+  stay on the floor, 0 FATAL. Not a regression in creation: goU2 / goP2 made 13 / 12 stains for the same route.
+- #14 steady rule: shorts >= 2 clears steady, and steady is not set while VA_PAUSED (0x1343A8). Ice route with a pause
+  (icS, input_rt_Ip.txt with B to close the menu): no empty water frames after the pause (icR before: 2-frame gaps for ~3 s).
+- Stereo restore line seen in icQ..icS: "[prefs] restored sfx 128 music 128 stereo 0".

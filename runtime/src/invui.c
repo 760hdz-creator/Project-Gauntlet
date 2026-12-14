@@ -2798,7 +2798,7 @@ static struct {
     int entry_n; uint32_t entry_frame; int entry_slot;
     char entry_typed[4];     /* that line is a name being typed (slot by slot), not a finished name */
     char cap[3][64]; int cap_y[3], cap_n; uint32_t cap_frame;   /* caption lines the game drew this frame (see below) */
-    char lvname[40]; int lv_epoch; uint32_t lv_frame;          /* level title (centre section), level load it belongs to */
+    char lvname[40]; int lv_epoch; uint32_t lv_frame, lv_last;          /* level title (centre section), level load it belongs to */
     int menu, on_menus;      /* this frame is a 2D screen (select, name entry, stats); GT_HUDMENUS=0 hides the bar there */
     ID3D11ShaderResourceView *bar, *arc, *iron, *font;
     ID3D11ShaderResourceView *g_panel, *g_potion, *g_key, *g_coin;   /* Gothic HUD art (<hud dir>/gothic); all four or the Classic panels stay */
@@ -2939,6 +2939,7 @@ int invui_hud_hide_quad(uint32_t q) {
     return 0;
 }
 
+static int goth_now(void);
 /* MBDrawText (95B00): 1 = drop this text (a player's name on the game's HUD panel). */
 int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
     if (!g_hud.ready || !g_hud.own || !str) return 0;
@@ -2957,10 +2958,17 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
         /* the level title the game slides in at the top after a load ("Tower", "Courtyard"): kept for the centre
          * section until the next level load (fs.c: g_level_epoch) */
         extern int g_level_epoch;
-        if (g_hud.lv_epoch != g_level_epoch) { g_hud.lv_epoch = g_level_epoch; g_hud.lvname[0] = 0; g_hud.lv_frame = g_frame_id; }
-        if (g_frame_id - g_hud.lv_frame < 60 * 30) {               /* only in the first half minute of a level */
+        if (g_hud.lv_epoch != g_level_epoch) { g_hud.lv_epoch = g_level_epoch; g_hud.lvname[0] = 0; g_hud.lv_frame = g_hud.lv_last = g_frame_id; }
+        /* only while the title is being typed in: the first text there after a load, until it has not grown for
+         * 3/4 s (user: the Tower's other short lines there ended up in the box) */
+        int locked = g_hud.lvname[0] && g_frame_id - g_hud.lv_last > 45;
+        if (!locked && g_frame_id - g_hud.lv_frame < 60 * 30) {
             char full[40]; read_guest_cstr(str, full, sizeof full);
-            if (strlen(full) <= 20 && !strpbrk(full, "!,.?") && strlen(full) >= strlen(g_hud.lvname)) snprintf(g_hud.lvname, sizeof g_hud.lvname, "%s", full);   /* typed in; longer lines there are story text, not a level's name */
+            if (strlen(full) <= 20 && !strpbrk(full, "!,.?") && strlen(full) >= strlen(g_hud.lvname) &&
+                !strncmp(full, g_hud.lvname, strlen(g_hud.lvname))) {   /* typed in: each line starts with the last */
+                if (strcmp(full, g_hud.lvname)) g_hud.lv_last = g_frame_id;
+                snprintf(g_hud.lvname, sizeof g_hud.lvname, "%s", full);
+            }
         }
     }
     if (RD32(VA_GAME_MODE) != 0x4010u) {
@@ -2989,10 +2997,11 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
         return 0;
     }
     {   /* GITHUB #12: the game's own key and potion counts of its old panel (texts of digits only at y 327, x 26 /
-         * 92 for player 1) were drawn over the level while our panels show the same numbers: dropped. */
+         * 92 for player 1) were drawn over the level while the Gothic panels show the same numbers: dropped. The
+         * Classic bar has no counts of its own, there they stay. */
         int ty = (int)y, digits = 1;
         for (const char *q = s; *q; q++) if (*q < '0' || *q > '9') digits = 0;
-        if (digits && ty >= 315 && ty <= 340 && hud_band_active()) return 1;
+        if (digits && ty >= 315 && ty <= 340 && goth_now() && hud_band_active()) return 1;
     }
     {   /* Captions ("Yellow Sorceress is now a level 99 Legend!", Sumner's lines): the game types them in its bottom
          * letterbox bar, one call per line (x centred by the game, y 300..345) plus a shadow copy 2 units lower right.
@@ -3294,31 +3303,70 @@ static int hud_boss(void) {
  * PlayerHasShard 85E20 with player -1: every active player's bits OR'd, so co-op shows what the group has). Each player
  * keeps them per character slot (+0xC) at +0xF3A (runes) / +0xF38 (shards) + slot * 0x254, plus +0x366E / +0x366C for
  * the current game. Shown in the levels and in the Tower. */
+/* Centre box contents (GT_HUDTOP / GT_HUDLEFT / GT_HUDRIGHT, user choice in RECOMP SETTINGS > GAMEPLAY): a top line
+ * and two numbers, as many as fit. Kills = enemies of this level that went into their dying state (slot +0xB4 from
+ * 1..7 to 8); time = this level's time without pauses. */
+enum { BOX_OFF, BOX_RUNES, BOX_SHARDS, BOX_KILLS, BOX_TIME, BOX_GOLD };
+static int g_box_kills; static double g_box_time;
+static void hud_box_track(void) {
+    static uint8_t prev[64]; static int epoch = -1; static double last;
+    double now = sched_now_100ns() / 1e7;
+    if (epoch != g_level_epoch) { epoch = g_level_epoch; g_box_kills = 0; g_box_time = 0; memset(prev, 0, sizeof prev); last = now; }
+    if (RD32(VA_GAME_MODE) == 0x4010u && !RD32(VA_PAUSED) && now - last < 0.5) g_box_time += now - last;
+    last = now;
+    for (int i = 0; i < 64; i++) {
+        uint32_t en = 0xBD4D80u + (uint32_t)i * 0x394u;
+        uint32_t t = RD32(en), st = t && t != 0xFFFFFFFFu ? RD32(en + 0xB4u) : 0;
+        if (st == 8 && prev[i] >= 1 && prev[i] <= 7) g_box_kills++;
+        prev[i] = (uint8_t)(st < 255 ? st : 0);
+    }
+}
+static int box_pick(const char *key, int def) {
+    const char *e = getenv(key);
+    if (!e || !*e) return def;
+    static const char *k[] = { "off", "runes", "shards", "kills", "time", "gold" };
+    for (int i = 0; i < 6; i++) if (!strcmp(e, k[i])) return i;
+    return def;
+}
 static void hud_level(const int active[4]) {
     const float cx = HUD_X0 + 802.0f * HUD_U2X, maxw = 160.0f * HUD_U2X, y0 = HUD_Y0;
-    if (g_hud.lvname[0] && g_hud.lv_epoch == g_level_epoch) {
+    static int gen = -1, top, side[2];
+    if (gen != g_rs_gen) { gen = g_rs_gen; const char *e = getenv("GT_HUDTOP"); top = !(e && *e == '0');
+        side[0] = box_pick("GT_HUDLEFT", BOX_RUNES); side[1] = box_pick("GT_HUDRIGHT", BOX_SHARDS); }
+    char buf[16];
+    if (top && g_hud.lvname[0] && g_hud.lv_epoch == g_level_epoch) {
         float sz = 30.0f * HUD_K, w = hud_text_w(g_hud.lvname, sz);
         if (w > maxw) sz *= maxw / w;
         hud_text(g_hud.lvname, cx, y0 + 43.0f * HUD_K - sz * 0.52f, sz, 1, 1.00f, 0.88f, 0.66f, 1.0f);
     }
-    uint32_t runes = 0, shards = 0;
+    uint32_t runes = 0, shards = 0; int gold = 0;
     for (int port = 0; port < 4; port++) {
         if (!active[port]) continue;
         uint32_t pl = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE, slot = RD32(pl + 0xC) * 0x254u;
+        gold += (int)RD32(pl + OFF_PL_GOLD);
         if (RD32(pl + 0xC) > 15) continue;
         runes |= RD16(pl + 0xF3A + slot) | RD16(pl + 0x366E);
         shards |= RD16(pl + 0xF38 + slot) | RD16(pl + 0x366C);
     }
-    static const char *kLab[2] = { "RUNES", "SHARDS" };
-    int val[2] = { __builtin_popcount(runes), __builtin_popcount(shards) };
-    char buf[8];
+    static const char *kLab[6] = { "", "RUNES", "SHARDS", "KILLS", "TIME", "GOLD" };
+    int n = (side[0] != BOX_OFF) + (side[1] != BOX_OFF), k = 0;
     for (int i = 0; i < 2; i++) {
-        float x = cx + (i ? 46.0f : -46.0f) * HUD_U2X;
+        int what = side[i];
+        if (what == BOX_OFF) continue;
+        float x = n == 1 ? cx : cx + (k++ ? 46.0f : -46.0f) * HUD_U2X;
+        switch (what) {
+        case BOX_RUNES: snprintf(buf, sizeof buf, "%d", __builtin_popcount(runes)); break;
+        case BOX_SHARDS: snprintf(buf, sizeof buf, "%d", __builtin_popcount(shards)); break;
+        case BOX_KILLS: snprintf(buf, sizeof buf, "%d", g_box_kills); break;
+        case BOX_TIME: { int t = (int)g_box_time; snprintf(buf, sizeof buf, "%d:%02d", t / 60, t % 60); break; }
+        default: snprintf(buf, sizeof buf, "%d", gold); break;
+        }
         g_hud_xs = 0.60f;                                     /* the GOLD / LEVEL columns' lettering */
-        hud_text(kLab[i], x, y0 + 58.4f * HUD_K, 17.0f * HUD_K, 1, 0.86f, 0.66f, 0.36f, 1.0f);
-        snprintf(buf, sizeof buf, "%d", val[i]);
-        g_hud_xs = 0.78f;
-        hud_text(buf, x, y0 + 72.8f * HUD_K, 21.0f * HUD_K, 1, 1.00f, 0.96f, 0.88f, 1.0f);
+        hud_text(kLab[what], x, y0 + 58.4f * HUD_K, 17.0f * HUD_K, 1, 0.86f, 0.66f, 0.36f, 1.0f);
+        float ts = 21.0f * HUD_K; g_hud_xs = 0.78f;
+        float w = hud_text_w(buf, ts), mw = (n == 1 ? 150.0f : 84.0f) * HUD_U2X;   /* only what fits in its column */
+        if (w > mw) ts *= mw / w;
+        hud_text(buf, x, y0 + 72.8f * HUD_K, ts, 1, 1.00f, 0.96f, 0.88f, 1.0f);
         g_hud_xs = 1.0f;
     }
 }
@@ -3539,6 +3587,7 @@ static void draw_hud(void) {
         if (!want || !was) return;
     }
     if (g_hud.log && g_frame_id % 900 == 600) hud_dump();
+    hud_box_track();
     int shown = 0, active[4], any_dim = 0;
     for (int port = 0; port < 4; port++) {
         int seen = g_hud.seen[port] + 1 >= g_frame_id;            /* the game drew this player's panel now */
@@ -3599,6 +3648,14 @@ static void draw_hud(void) {
         e = getenv("GT_RADAR"); radar = e && *e == '1'; }
     int boss_on = !g_hud.menu && hud_boss_live();
     int no_centre = gothic && !centre && !radar && !boss_on;
+    static int hud_on = -1, hgen; if (hud_on < 0 || hgen != g_rs_gen) { hgen = g_rs_gen; const char *e = getenv("GT_HUDSHOW"); hud_on = !(e && *e == '0'); }
+    if (!hud_on && !g_hud.menu) {   /* GT_HUDSHOW=0: no panels and no box during play; story captions stay */
+        if (g_hud.cap_frame + 1 >= g_frame_id && g_hud.cap_n) {
+            float sz = 30.0f * HUD_K, lh = sz * 1.05f, cx = HUD_X0 + HUD_REF_W * HUD_U2X * 0.5f, y = HUD_Y0 + HUD_H - lh * (float)g_hud.cap_n;
+            for (int i = 0; i < g_hud.cap_n; i++, y += lh) hud_text(g_hud.cap[i], cx, y, sz, 1, 1.0f, 0.97f, 0.90f, 1.0f);
+        }
+        return;
+    }
     for (int i = 0; i < 5; i++) {
         int port = kSlicePort[i];
         if (port >= 0 && (gothic || (!active[port] && !show_empty))) continue;   /* the centre piece (port -1) is drawn in every style */
@@ -3832,8 +3889,14 @@ static const RsRow kRsGameplay[] = {
       { "50", "60", "70", "80", "90", "" }, 5 },
     { "Item wheel background", "GT_WHEELBG", "The parchment behind the item wheel (Off: only the items, less of the level is covered)", 2,
       { "On", "Off" }, { "", "0" }, 0 },
-    { "Level name and runes", "GT_HUDCENTRE", "The plate at the bottom centre with the level name and the party's runes and shards (Gothic HUD)", 2,
+    { "HUD", "GT_HUDSHOW", "All player panels and the centre box during play (story lines still show)", 2, { "On", "Off" }, { "", "0" }, 0 },
+    { "Centre box", "GT_HUDCENTRE", "The box at the bottom centre (Gothic HUD; it still shows a boss's health)", 2,
       { "On", "Off" }, { "", "0" }, 0 },
+    { "Centre box: top", "GT_HUDTOP", "The level's name at the top of the centre box", 2, { "Level name", "Off" }, { "", "0" }, 0 },
+    { "Centre box: left", "GT_HUDLEFT", "First number in the centre box (runes, shards: your group's)", 6,
+      { "Runes", "Shards", "Kills", "Time", "Gold", "Off" }, { "", "shards", "kills", "time", "gold", "off" }, 0 },
+    { "Centre box: right", "GT_HUDRIGHT", "Second number in the centre box (kills and time: this level)", 6,
+      { "Shards", "Runes", "Kills", "Time", "Gold", "Off" }, { "", "runes", "kills", "time", "gold", "off" }, 0 },
     { "Animated liquid", "GT_HUDLIQUID", "The liquid in the health and turbo orbs moves", 2, { "On", "Off" }, { "", "0" }, 0 },
     { "Low health effects", "GT_HUDLOW", "Red pulse, glow and lit skull eyes when health is low", 2, { "On", "Off" }, { "", "0" }, 0 },
     { "Gore", "GT_GORE", "More blood, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },

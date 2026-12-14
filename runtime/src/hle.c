@@ -851,11 +851,13 @@ void gt_prefs_restore(void) {
     uint32_t sfx, mus;
     memcpy(&sfx, b, 4); memcpy(&mus, b + 4, 4);
     if (n == sizeof b && sfx <= 255 && mus <= 255) {
-        memcpy(b + 8, g_mem + PREFS_VA + 8, 4);   /* stereo comes from the console's audio flags, not the file */
+        uint32_t st; memcpy(&st, b + 8, 4);
+        if (st > 2) memcpy(b + 8, g_mem + PREFS_VA + 8, 4);   /* stereo: the file's (GITHUB #7: mono did not last); the
+                                                                * console's audio flags when the file's value is odd */
         memcpy(g_mem + PREFS_VA, b, sizeof b);
         WR32(0x1186A8u, sfx);                       /* AudioSetVolSfx / AudioSetVolMusic globals */
         WR32(0x1186ACu, mus);
-        LOG("[prefs] restored sfx %u music %u\n", sfx, mus);
+        LOG("[prefs] restored sfx %u music %u stereo %u\n", sfx, mus, RD32(PREFS_VA + 8));
     }
     memcpy(g_prefs, g_mem + PREFS_VA, sizeof g_prefs);
     g_prefs_on = 1;

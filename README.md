@@ -87,7 +87,7 @@ Everything here is optional or can be switched off in the launcher.
 - **HDR (optional).** On a screen with Windows HDR on, fire, magic and lights shine brighter than white. [More](#hdr)
 - **Item wheel.** Pick your items with the right stick. [More](#item-wheel)
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
-- **Gore (optional).** More blood, and it stays on the floor.
+- **Gore (optional).** More blood, and the pools stay on the floor until the level ends.
 - **Cheats (optional).** God mode, max level, all characters, and normal item timers in boss fights (the game runs them 2 to 3 times faster there). See [Settings](#settings).
 - **HD texture pack (optional).** Our own free pack: 21,959 textures, 4 times sharper. The launcher downloads it for you. [More](#hd-textures-optional)
 - **HD movies (optional).** 36 of the game's movies, 4 times sharper. They come with our HD pack. [More](#hd-textures-optional)
@@ -456,8 +456,10 @@ top right, player 3 bottom left, player 4 bottom right. The middle of the screen
 
 - **Item wheel:** opens under your panel in the top corners and over it in the bottom corners.
 - **Settings** (in the game: pause, Recomp Settings > Gameplay): HUD style (Gothic or Classic), HUD size 70 to 130%,
-  HUD opacity 50 to 100%, Item wheel background (off: only the items, less of the level is covered), Level name and
-  runes (off: no box at the bottom; it still comes back for a boss's health), Animated liquid, Low health effects.
+  HUD opacity 50 to 100%, HUD on or off (off: no panels and no centre box; story lines still show), Item wheel
+  background (off: only the items, less of the level is covered), Centre box (off: no box at the bottom; it still
+  comes back for a boss's health), and what the box shows: the level name on top, and two numbers picked from Runes,
+  Shards, Kills (this level), Time (this level, pauses not counted) and Gold. Also Animated liquid, Low health effects.
   The launcher's Graphics page has the Gothic HUD checkbox.
 - **Shop, character select and menus** do not use the corner panels.
 - **Classic style** is a bar along the bottom in your hero's colour. Its art comes with our HD pack (see

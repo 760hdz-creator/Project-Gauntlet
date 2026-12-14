@@ -1900,8 +1900,9 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
  * drawn through the game's own vertex shader with the projection of the frame's biggest 3D draw, before the first 2D draw (and so
  * before the effects pass: the stains are lit and shaded like the floor). The splat itself is drawn in code (our
  * art): a ragged blob with a darker core and a few drops, seeded per stain. Depth-tested, no depth write,
- * alpha-blended; full for 20 s, then it fades over 6 s. */
-#define STAIN_MAX 64
+ * alpha-blended. A pool stays until the level changes (Gore promises pools that stay; user 2026-12-14: "blood isn't
+ * showing up on the floor as much anymore": they faded after 20 s); past STAIN_MAX the oldest is replaced. */
+#define STAIN_MAX 128
 static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, float gain, UINT *first, INT *base);
 static float stain_f32(uint32_t a) { uint32_t w = RD32(a); float f; memcpy(&f, &w, 4); return f; }
 static struct { float p[3], size, seed; double t0; } g_stain[STAIN_MAX];
@@ -1935,6 +1936,8 @@ static const char *stain_ps_src =
     "}\n";
 
 static void gore_draw_stains(void) {
+    {   extern int g_level_epoch; static int epoch = -1;   /* a new level: the old level's pools are gone */
+        if (epoch != g_level_epoch) { if (epoch >= 0) g_stain_n = g_stain_next = 0; epoch = g_level_epoch; } }
     if (!g_stain_n || !g_st.rt || !g_st.zs_s || stain_failed) return;
     if (!stain_ps) {
         ID3DBlob *b = compile(stain_ps_src, "ps_5_0");
@@ -1972,8 +1975,8 @@ static void gore_draw_stains(void) {
     memset(v, 0, sizeof v);
     for (int i = 0; i < g_stain_n; i++) {
         double age = now - g_stain[i].t0;
-        if (age < 0 || age > 26) continue;
-        float fade = age < 0.4 ? (float)(age / 0.4) : age > 20 ? (float)(1 - (age - 20) / 6) : 1.0f;
+        if (age < 0) continue;
+        float fade = age < 0.4 ? (float)(age / 0.4) : 1.0f;
         float sz = g_stain[i].size * (age < 0.4 ? 0.5f + 0.5f * (float)(age / 0.4) : 1.0f);   /* spreads as it lands */
         float rot = g_stain[i].seed, cs = cosf(rot) * sz, sn = sinf(rot) * sz;
         static const float cu[4] = {0, 1, 1, 0}, cv[4] = {0, 0, 1, 1};
@@ -2044,6 +2047,9 @@ static int gore_on_draw(uint32_t nv) {
         }
         return 0;
     }
+    { static int lg = -1; if (lg < 0) lg = getenv("GT_GORELOG") != NULL;
+      if (lg && frame_no % 300 == 7 && !g_st.done) LOG("[gore] f%u 2D draw: persp %d best %d rt %p/%p %dx%d lit %d applied %d\n", frame_no, g_st.persp, g_st.best_nv,
+                                                     (void *)cur_rt, (void *)g_st.rt, cur_rt ? cur_rt->w : 0, cur_rt ? cur_rt->h : 0, g_fx.lit, g_fx.applied); }
     if (g_st.done || g_st.persp < 8 || !g_st.best_nv || cur_rt != g_st.rt) return 0;
     g_st.done = 1;
     gore_draw_stains();
@@ -3268,9 +3274,11 @@ typedef struct {
     uint64_t kh[4];        /* hashes of its pack keys (hdtex_keys), 0 = none: the built-in materials table is keyed by them */
     int mat_i;             /* line of the materials file for it (pbr_mat_find), -1 none, -2 not looked up yet */
     int anim; void *an_prev;   /* 3 = one frame of a texture animation (water, lava): see tex_anim_note */
-    uint32_t run0; int runs, steady;   /* tex_use: first frame of the current run of frames in a row it was used,
-                                        * how many runs, 1 = once used more than 8 frames in a row (never a frame of an
-                                        * animation: those show for 2 frames, then come back when the loop wraps) */
+    uint32_t run0; int runs, steady, shorts;   /* tex_use: first frame of the current run of frames in a row it was
+                                        * used, how many runs, 1 = used more than 8 frames in a row (not a frame of an
+                                        * animation: those show for 2 frames, then come back when the loop wraps), runs
+                                        * of 3 frames or fewer in a row since (2 clear steady: an animation that stood
+                                        * still, as under a hint scroll) */
     ID3D11Texture2D *tex; ID3D11ShaderResourceView *srv;
 } TexEntry;
 
@@ -3643,8 +3651,12 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         if (e->srv && e->hash == hsh && e->addr == addr && e->fmt == fmtw && e->pitch == pitch && e->w == w && e->h == h &&
             e->pal_addr == pal_addr && e->pal_len == pal_len) {
             if (e->last_frame != frame_no) {   /* tex_use */
-                if (e->last_frame + 1 != frame_no) { e->run0 = frame_no; e->runs++; }
-                if (frame_no - e->run0 > 8) e->steady = 1;
+                if (e->last_frame + 1 != frame_no) {
+                    e->shorts = e->last_frame - e->run0 < 3 ? e->shorts + 1 : 0;
+                    if (e->shorts >= 2) e->steady = 0;
+                    e->run0 = frame_no; e->runs++;
+                }
+                if (frame_no - e->run0 > 8 && !RD32(0x1343A8u)) e->steady = 1;   /* not while paused (VA_PAUSED) */
             }
             e->last_frame = frame_no;
             mm->frame = frame_no; mm->addr = addr; mm->fmt = fmtw; mm->pal_addr = pal_addr; mm->pitch = pitch; mm->e = e;
@@ -3669,7 +3681,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         }
     }
     v->addr = addr; v->fmt = fmtw; v->pitch = pitch; v->w = w; v->h = h; v->pal_addr = pal_addr; v->pal_len = pal_len;
-    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no; v->mat_i = -2; v->run0 = frame_no; v->runs = 1; v->steady = 0;
+    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no; v->mat_i = -2; v->run0 = frame_no; v->runs = 1; v->steady = 0; v->shorts = 0;
     memset(v->kh, 0, sizeof v->kh);
     v->has_mean = 0; v->cut = 0; v->base = 0; memset(v->mask, 0, sizeof v->mask);
     if (f.kind == TF_I8 && pal_len && addr + (uint32_t)w * h <= RAM_SIZE) {   /* texel order does not matter for a mean */

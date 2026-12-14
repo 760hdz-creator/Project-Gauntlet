@@ -677,11 +677,13 @@ static void fill_state(uint32_t dst, int port) {
     /* GT_INVUI: while this player's item wheel is open, the right stick picks an item and LB/RB (L1/R1) turn the
      * page; the game does not see them meanwhile. */
     int wheel_open = 0;
+    int r3_free = 1;   /* as GITHUB #11's L3: a game button mapped to R3 (pad_map source 7) keeps R3; no favourites then */
+    for (int i = 0; i < 14; i++) if (pad_map[i] == 7) r3_free = 0;
     if (invui_enabled() && invui_wheel_input(port, h.Gamepad.sThumbRX, h.Gamepad.sThumbRY,
                                              (h.Gamepad.wButtons & 0x0100) != 0, (h.Gamepad.wButtons & 0x0200) != 0,
-                                             (h.Gamepad.wButtons & 0x00C0) == 0x0080)) {   /* R3 alone (L3 + R3 = settings) */
+                                             r3_free && (h.Gamepad.wButtons & 0x00C0) == 0x0080)) {   /* R3 alone (L3 + R3 = settings) */
         wheel_open = 1;
-        h.Gamepad.wButtons &= (uint16_t)~((h.Gamepad.wButtons & 0x0040) ? 0x0300u : 0x0380u);
+        h.Gamepad.wButtons &= (uint16_t)~((r3_free && !(h.Gamepad.wButtons & 0x0040)) ? 0x0380u : 0x0300u);
         h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0;
     }
     uint16_t b = h.Gamepad.wButtons;

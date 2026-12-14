@@ -4102,9 +4102,14 @@ static int rs_index(const RsRow *r) {   /* the choice the current value matches 
 
 static void rs_change_impl(const RsRow *r, int step);
 static void rs_change(const RsRow *r, int step) {
-    char before[512]; snprintf(before, sizeof before, "%s", r->key && *r->key ? rs_get(r->key) : "");
+    /* the row's own key, or for the Quality preset the keys it sets */
+    const char *const *keys = r->type == RS_PRESET ? kRsPresetKeys : &r->key;
+    int nk = r->type == RS_PRESET ? RS_PRESET_KEYS : (r->key && *r->key ? 1 : 0);
+    char before[RS_PRESET_KEYS][256];
+    for (int k = 0; k < nk; k++) snprintf(before[k], sizeof before[k], "%s", rs_get(keys[k]));
     rs_change_impl(r, step);
-    if ((r->flags & RS_RESTART) && r->key && *r->key && strcmp(before, rs_get(r->key))) g_rs.restart_need = 1;
+    if (r->flags & RS_RESTART)
+        for (int k = 0; k < nk; k++) if (strcmp(before[k], rs_get(keys[k]))) g_rs.restart_need = 1;
 }
 static void rs_change_impl(const RsRow *r, int step) {
     if (r->type == RS_PADRESET) { rs_set("GT_PADMAP", ""); return; }
@@ -4174,7 +4179,11 @@ int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx
         else if (b_edge || (edge & 0x10)) g_rs.confirm = 0;
         return 1;
     }
+#ifdef _WIN32   /* rs_restart is Windows only: elsewhere no Y prompt and no question */
     if (y_edge && g_rs.restart_need) { g_rs.confirm = 1; g_rs.port = port; return 1; }
+#else
+    (void)y_edge;
+#endif
     if (edge || a_edge || b_edge) g_rs.port = port;   /* prompts follow the pad in use */
     int n = g_rs.menu < 0 ? RS_MENUS : kRsMenus[g_rs.menu].n;
     if (edge & 1) g_rs.sel = (g_rs.sel + n - 1) % n;
@@ -4323,7 +4332,11 @@ static void draw_rs_page(float dt) {
     /* button prompts in the style of the pad in use (Xbox / PlayStation / Nintendo / keyboard) */
     static const int gb[3] = { 0, 1, 3 };
     const char *lb[3] = { m ? "Change" : "Open", m ? "Back" : "Close", "Restart now" };
+#ifdef _WIN32
     int np = g_rs.restart_need ? 3 : 2;
+#else
+    int np = 2;
+#endif
     float ps = 12.0f, pw = prompts_width(port, gb, lb, np, ps), px = 320.0f - pw * 0.5f, py = hy + 24.0f;
     for (int i = 0; i < np; i++) px = draw_prompt(port, gb[i], lb[i], px, py, ps, 1, a);
     if (g_rs.confirm) {   /* the question, over the page */

@@ -2828,3 +2828,9 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   for it yet.
 - #12 level name: centre box name 30 -> 22 (HUD_K units); run lvn (Tower): "Tower" smaller above RUNES / SHARDS.
   README: restart now, wheel size + favourites + amulets, music fade.
+- Review fixes (no game run): Quality preset (RS_PRESET, key "") now also raises "Restart now" (compares the 6 preset
+  keys); Restart prompt / question / Y only on _WIN32 (rs_restart is Windows only); R3 favourites off when Controls maps
+  a game button to R3 (pad_map source 7), R3 then reaches the game while the wheel is open. Launcher (installer/
+  setup.cpp) writes keys one by one (WritePrivateProfileStringW), so GT_WHEELFAV / GT_WHEELSIZE / GT_HUD* / GT_MUSICFADE
+  survive a launcher save; launcher has no rows for them. Classic HUD wheel at 130% spans y ~142..424 of 480 (fits).
+  Not confirmed: the restarted game's new setting (rsr: the new process was killed at the menus, no fps line).

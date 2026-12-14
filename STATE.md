@@ -2799,3 +2799,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   f04500): no panels, no native HUD, item wheel still drawn (it is outside draw_hud). Tower stray text: every log in out/
   has only "Tower" in the title zone, so the user's case is fixed by rule (prefix + 45-frame lock), not reproduced.
   Stains under frame generation were already checked in 0.2.13 (ip_rec_stain, GT_IPSAME 0.0000).
+- #7 item 14 FIXED (amulets showed "Weapon"): value -> element read from the game's files: shop.wad SHP_FIRE/ELECT/
+  LIGHT/ACID_AMULET rows have shop types 0x14..0x17; the XBE shop map 0x127988 gives those (type 5, 1..4). invui
+  amulet_name() names them (lookup_powerup_name, and the wheel centre, which used the game's own "Weapon" label);
+  powerup_shp gives the four amulet icons (the bit table read the values as bits). Test aid GT_POWERUPS=4 = the four
+  amulets. Run amw (input_wheel.txt): wheel shows Fire / Electric / Acid Amulet with their icons, 0 FATAL.

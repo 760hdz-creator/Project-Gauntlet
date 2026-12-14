@@ -272,7 +272,16 @@ static void read_guest_cstr(uint32_t va, char *dst, size_t cap) {
     dst[i] = '\0';
 }
 
+/* Amulets (GitHub #7): powerup type 5 with a VALUE 1..4 in the flags word, not a bit; the game's names table has
+ * none, so its catch-all "Weapon" matched. Order from the game's files: shop.wad Fire/Electric/Light/Acid Amulet are
+ * shop types 0x14..0x17, and the XBE's shop map (0x127988) gives those type 5 with 1, 2, 3, 4. */
+static const char *amulet_name(int type, uint32_t flags) {
+    static const char *const k[4] = { "Fire Amulet", "Electric Amulet", "Light Amulet", "Acid Amulet" };
+    return type == 5 && flags >= 1 && flags <= 4 ? k[flags - 1] : NULL;
+}
 static void lookup_powerup_name(int type, int flags, char *out, size_t cap) {
+    const char *am = amulet_name(type, (uint32_t)flags);
+    if (am) { snprintf(out, cap, "%s", am); return; }
     uint32_t count = RD32(VA_MINI_INV_COUNT);
     if (count > 128) count = 75;
     for (uint32_t i = 0; i < count; i++) {
@@ -829,6 +838,10 @@ static const struct { int type; uint32_t bit; const char *shp; } kIconBit[] = {
 
 /* Game icon name for a powerup: the lowest flag bit with an icon, else one per type. NULL = none (badge). */
 static const char *powerup_shp(int type, uint32_t flags) {
+    if (type == 5 && flags >= 1 && flags <= 4) {   /* amulets: a value, not bits (amulet_name) */
+        static const char *const k[4] = { "FIRE_AMULET", "ELECT_AMULET", "LIGHT_AMULET", "ACID_AMULET" };
+        return k[flags - 1];
+    }
     for (int b = 0; b < 32; b++) {
         if (!(flags & (1u << b))) continue;
         for (size_t i = 0; i < sizeof(kIconBit) / sizeof(kIconBit[0]); i++)
@@ -1552,7 +1565,7 @@ static void draw_mini_wheel(int port, int n_joined) {
     char sel_name[48];
     uint32_t lbl_va = RD32(mi_va + 0x24u);
     read_guest_cstr(lbl_va, sel_name, sizeof(sel_name));
-    if (!sel_name[0]) {
+    if (!sel_name[0] || amulet_name(sel_type, (uint32_t)sel_flags)) {   /* the game's own label calls amulets "Weapon" */
         lookup_powerup_name(sel_type, sel_flags, sel_name, sizeof(sel_name));
     }
 

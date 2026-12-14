@@ -1410,7 +1410,9 @@ void x86_hle(X86Context *c, uint32_t va) {
                                                         {5, 0x100000}, {5, 0x80000}, {9, 0x80000}};
                     int nset = pups >= 2 ? 12 : 5;
                     uint32_t all[31][2];
-                    if (pups >= 3) {   /* GT_POWERUPS=3: the first 31 items of the mini_inv_items table (0x123788) */
+                    if (pups == 4) {   /* GT_POWERUPS=4 (test): the four amulets (type 5, value 1..4) */
+                        for (nset = 0; nset < 4; nset++) { all[nset][0] = 5; all[nset][1] = (uint32_t)nset + 1; }
+                    } else if (pups >= 3) {   /* GT_POWERUPS=3: the first 31 items of the mini_inv_items table (0x123788) */
                         uint32_t cnt = RD32(0x123B0Cu);
                         nset = 0;
                         for (uint32_t e = 0; e < cnt && e < 128 && nset < 31; e++) {

@@ -2834,3 +2834,9 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   setup.cpp) writes keys one by one (WritePrivateProfileStringW), so GT_WHEELFAV / GT_WHEELSIZE / GT_HUD* / GT_MUSICFADE
   survive a launcher save; launcher has no rows for them. Classic HUD wheel at 130% spans y ~142..424 of 480 (fits).
   Not confirmed: the restarted game's new setting (rsr: the new process was killed at the menus, no fps line).
+- RELEASED v0.2.15 (2026-12-14 about 5:25 PM, GitLab + forge + GitHub, tag = 281fee8 = VERSION commit on top of
+  85ec8da..d7b5ed5: GitHub #11/#12/#14 fixes, HUD centre-box choices + HUD switch, Tower title fix, blood pools stay,
+  amulet names/icons, music fade, wheel size, Restart now, favourites, smaller level name). Notes out/notes0215.md,
+  hashes out/sha0215.txt, all 9 downloads match. Android kit + Linux package from G:\gt-old\wsl_rel0215.sh (WSL);
+  old kit kept as dist/_cache/android-kit-0214. NOT TESTED as a package: no setup --iso / zip --prepare run and no
+  Linux game run for 0.2.15 (each feature was run in the dev build before).

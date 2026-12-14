@@ -89,16 +89,16 @@ Everything here is optional or can be switched off in the launcher.
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
 - **Gore (optional).** More blood, and it stays on the floor.
 - **Cheats (optional).** God mode, max level, all characters, and normal item timers in boss fights (the game runs them 2 to 3 times faster there). See [Settings](#settings).
+- **HD texture pack (optional).** Our own free pack: 21,959 textures, 4 times sharper. The launcher downloads it for you. [More](#hd-textures-optional)
+- **HD movies (optional).** 36 of the game's movies, 4 times sharper. They come with our HD pack. [More](#hd-textures-optional)
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
-- **HD texture pack (coming).** Our own, optional; see [HD textures](#hd-textures-optional).
 - **New Diablo-style HUD.** Each player gets a small panel in their own corner of the screen: a red health orb with your health as a number, a turbo orb that goes from green to yellow to red as it fills, your name, level, gold, an XP bar, and your potions and keys. The liquid in the orbs moves, the orb pulses and the skull's eyes light up when your health is low. It comes with the game, no texture pack needed, and can be switched off. [More](#hud)
-- **HD movies (coming).** 36 of the game's movies, 4 times sharper. Not in a release yet; they come with our HD pack, see [HD textures](#hd-textures-optional).
 - **Updates itself.** The launcher downloads new versions for you.
 
 ## Before and after
 
 Left: the original. Right: our HD pack. Yellow boxes show the spot that is zoomed in, and what changed. The HD textures and
-HD movies in these pictures are our own and are not in a release yet.
+HD movies in these pictures are our own pack: see [HD textures](#hd-textures-optional) for how to get it.
 
 **In the game**
 
@@ -225,7 +225,7 @@ Nothing leaves your PC except the APK you copy to your own phone. Busy scenes ca
 
 The game looks fine without them.
 
-Our own HD pack (21,959 textures, 2.7 GB, and 36 HD movies, 1.8 GB) is coming soon: **Recomp
+Our own HD pack (21,959 textures, 2.7 GB, and 36 HD movies, 1.8 GB) is free and ready to download: **Recomp
 Settings > HD Textures > Download the HD pack** in the launcher fetches it from the project's
 [Google Drive folder](https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6), checks it and unpacks it into the `textures` and `movies` folders next to the game. A
 download that breaks off goes on when you press the button again. Google Drive limits how often a file can be
@@ -359,7 +359,7 @@ Four looks, under **Recomp Settings > Effects > Lighting**. In game it changes a
 | Ray traced | The same, with real shadows from lights and from the sun |
 | Path traced | Ray traced, and the light bounces: lava lights the rock around it, a wall under a lamp lights what stands near it, a coloured floor tints the wall beside it |
 
-Left: Original. Right: Ray traced. (The HD textures in these pictures are not in a release yet.)
+Left: Original. Right: Ray traced, both with our HD pack.
 
 ![Original lighting vs ray traced lighting in the Tower](docs/images/lighting_tower.jpg)
 
@@ -460,7 +460,7 @@ top right, player 3 bottom left, player 4 bottom right. The middle of the screen
 - **Shop, character select and menus** do not use the corner panels.
 - **Classic style** is a bar along the bottom in your hero's colour. Its art comes with our HD pack (see
   [HD textures](#hd-textures-optional)); without the pack, Classic and the screens above show the game's original HUD.
-- New in this version and tested with one player so far.
+- New in 0.2.13 and tested with one player so far.
 
 ## Frame generation
 

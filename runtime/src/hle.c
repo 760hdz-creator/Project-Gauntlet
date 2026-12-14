@@ -641,13 +641,18 @@ static void fill_state(uint32_t dst, int port) {
      * GT_CAMPAD=0 switches the pad part off. */
     if (port >= 0 && port < 4) {
         extern float g_cam_live[3];
-        static int on = -1; if (on < 0) { const char *e = getenv("GT_CAMPAD"); on = !(e && *e == '0'); }
+        static int on = -1, on_gen = -1; extern int g_rs_gen;
+        if (on_gen != g_rs_gen) { on_gen = g_rs_gen; const char *e = getenv("GT_CAMPAD"); on = !(e && *e == '0'); }
         static double last[4];
         double now = sched_now_100ns() / 1e7;
         float dt = (float)(now - last[port]); last[port] = now;
         if (dt < 0) dt = 0; if (dt > 0.05f) dt = 0.05f;
         float zi = 0, px = 0, py = 0; int reset = 0;
-        if (on && (h.Gamepad.wButtons & 0x0040)) {
+        /* GITHUB #11: when Controls maps a game button to L3 (pad_map source 6), L3 belongs to the game: the pad part
+         * stays off, so a mapped trigger (attack on RT) plus L3 neither zooms nor loses the trigger press. */
+        int l3_mapped = 0;
+        for (int i = 0; i < 14; i++) if (pad_map[i] == 6) l3_mapped = 1;
+        if (on && !l3_mapped && (h.Gamepad.wButtons & 0x0040)) {
             if (h.Gamepad.bLeftTrigger > 200 && h.Gamepad.bRightTrigger > 200) reset = 1;
             if (abs(h.Gamepad.sThumbRX) > 8000) px = h.Gamepad.sThumbRX / 32767.0f;
             if (abs(h.Gamepad.sThumbRY) > 8000) py = h.Gamepad.sThumbRY / 32767.0f;

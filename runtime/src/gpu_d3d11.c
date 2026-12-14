@@ -1554,17 +1554,30 @@ static void fx_fog(Surface *s, ZSurface *z, ID3D11ShaderResourceView *color, con
  * at GT_REFLECTDARK percent (80) of the mirror's share. fx_water_surface runs before the rays (wt.s
  * and the mirrored rays, pass 9), fx_water after them (pass 8). */
 static struct {
-    int on, log, failed, rt, rays, surf; float amt, ripple, reach, t, tri2, dark;
+    int on, log, failed, rt, rays, surf, need_anim; const char **tk; float amt, ripple, reach, t, tri2, dark;
     float (*q)[4]; int nq, capq; uint32_t *tri; float *str; int nt, capt; int have; float M[16], vp[4], zs[4];
     ID3D11Buffer *vb; int vbcap; ID3D11PixelShader *ps; ID3D11Texture2D *ztex; ID3D11DepthStencilView *dsv; int zw, zh;
     FxTex s, r; int drawn;
 } g_wt;
 
-static void fx_wat_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const VSConst *vc, float refl, int anim) {
+static void fx_wat_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const VSConst *vc, float refl, int anim, const void *tid, const char *tkey, int looping) {
     if (!g_wt.on || !g_fx.lit || g_fx.applied || topo != KTOPO_TRIS || !idx || ni < 3) return;
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || !cur_zs || !(KREG(K_DEPTH_TEST_EN) & 1)) return;
     if (refl < 0 && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1) return;                   /* additive: light, not a surface */
-    if (refl < 0 && !anim && (!(KREG(K_BLEND_EN) & 1) || KREG(K_BLEND_SFACTOR) != 0x302 || KREG(K_BLEND_DFACTOR) != 0x303 || (KREG(K_DEPTH_MASK) & 1))) return;
+    if (refl < 0 && !(g_wt.need_anim ? looping : anim) && (!(KREG(K_BLEND_EN) & 1) || KREG(K_BLEND_SFACTOR) != 0x302 || KREG(K_BLEND_DFACTOR) != 0x303 || (KREG(K_DEPTH_MASK) & 1))) return;
+    /* GITHUB #14: Ghost Town's fur rug and a wooden gate lie flat and big like water and were taken for it. Water's
+     * texture is always a looping animation: each of its pictures is shown for a frame or two and comes back when
+     * the loop wraps. tex_anim_note cannot tell: textures made one by one as a level scrolls into view look like an
+     * animation to it, and an animation loaded with the level in one frame (the ice realm's water) does not; two
+     * frames of the ice loop were never marked, so the ice water lost its reflection 4 frames in every 28 (flicker).
+     * By use instead: looping = never shown more than 8 frames in a row, and shown in 3 or more separate runs.
+     * GT_REFLECTANIM=0: the shape alone, as before. */
+    if (refl < 0 && !looping && g_wt.need_anim) return;
+    if (g_wt.log && tid) {   /* GT_REFLECTLOG: each texture whose draws are taken as water candidates, once */
+        static const void *seen[256]; static int ns;
+        int k = 0; while (k < ns && seen[k] != tid) k++;
+        if (k == ns && ns < 256) { seen[ns++] = tid; LOG("[fx] water draw %s anim %d refl %.2f frame %u\n", tkey, anim, refl, frame_no); }
+    }
     const float *M = vc->M;
     if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] < 1e-12f) return;
     if (!g_wt.have) { memcpy(g_wt.M, M, sizeof g_wt.M); memcpy(g_wt.vp, vc->vp, 16); memcpy(g_wt.zs, vc->zs, 16); g_wt.have = 1; }
@@ -1573,11 +1586,12 @@ static void fx_wat_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t 
     if (g_wt.nt + (int)(ni / 3) > g_wt.capt) {
         g_wt.capt = (g_wt.nt + (int)(ni / 3)) * 2 + 1024;
         g_wt.tri = realloc(g_wt.tri, (size_t)g_wt.capt * 12); g_wt.str = realloc(g_wt.str, (size_t)g_wt.capt * 4);
+        g_wt.tk = realloc(g_wt.tk, (size_t)g_wt.capt * sizeof *g_wt.tk);
     }
     for (uint32_t i = 0; i < nv; i++) memcpy(g_wt.q[g_wt.nq + i], v[i].a[0], 16);
     for (uint32_t i = 0; i + 2 < ni; i += 3) {
         if (idx[i] >= nv || idx[i + 1] >= nv || idx[i + 2] >= nv) continue;
-        g_wt.str[g_wt.nt] = refl;
+        g_wt.str[g_wt.nt] = refl; g_wt.tk[g_wt.nt] = tkey ? tkey : "?";
         uint32_t *t = &g_wt.tri[g_wt.nt++ * 3];
         t[0] = g_wt.nq + idx[i]; t[1] = g_wt.nq + idx[i + 1]; t[2] = g_wt.nq + idx[i + 2];
     }
@@ -1648,11 +1662,19 @@ static void fx_water_surface(ZSurface *z, const float *c20) {
             st = 1;
         }
         kept++;
+        if (g_wt.log && (frame_no % 60 == 0 || g_wt.log == 2)) {   /* GT_REFLECTLOG: which textures give the kept water, every 60 frames */
+            static const char *lk[32]; static int lc[32], ln; static uint32_t lf;
+            if (lf != frame_no) { lf = frame_no; ln = 0; }
+            int k = 0; while (k < ln && lk[k] != g_wt.tk[t]) k++;
+            if (k == ln && ln < 32) { lk[ln] = g_wt.tk[t]; lc[ln++] = 0; }
+            if (k < 32) lc[k]++;
+            if (k < ln && lc[k] == 1) LOG("[fx] water kept f%u %s\n", frame_no, g_wt.tk[t]);
+        }
         for (int k = 0; k < 3; k++) mn[k] += n[k];
         for (int k = 0; k < 3; k++, o += 8) { memcpy(o, g_wt.q[g_wt.tri[t * 3 + k]], 16); o[4] = n[0]; o[5] = n[1]; o[6] = n[2]; o[7] = st; }
     }
     ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_wt.vb, 0);
-    if (g_wt.log && frame_no % 300 == 150) LOG("[fx] reflections: %d of %d blended triangles are water, mean normal (view) %.2f %.2f %.2f, up %.2f %.2f %.2f\n", kept, nt, kept ? mn[0] / kept : 0, kept ? mn[1] / kept : 0, kept ? mn[2] / kept : 0, up[0], up[1], up[2]);
+    if (g_wt.log && (frame_no % 300 == 150 || g_wt.log == 2)) LOG("[fx] reflections: %d of %d blended triangles are water, mean normal (view) %.2f %.2f %.2f, up %.2f %.2f %.2f\n", kept, nt, kept ? mn[0] / kept : 0, kept ? mn[1] / kept : 0, kept ? mn[2] / kept : 0, up[0], up[1], up[2]);
     if (!kept) return;
     nt = kept;
     if (g_wt.zw != g_fx.aw || g_wt.zh != g_fx.ah) {
@@ -2042,7 +2064,8 @@ static void fx_mode(void) {
     const char *pb = getenv("GT_PBR");      /* materials: 1 on (Enhanced or Ray traced lighting) */
     g_fx.pbr = pb && *pb == '1';
     const char *rf = getenv("GT_REFLECT");  /* reflections on water: 1 on (the same) */
-    g_wt.on = rf && *rf == '1'; g_wt.log = getenv("GT_REFLECTLOG") != NULL;
+    g_wt.on = rf && *rf == '1'; g_wt.log = getenv("GT_REFLECTLOG") ? (atoi(getenv("GT_REFLECTLOG")) > 1 ? 2 : 1) : 0;   /* 2: the counts every frame */
+    { const char *ra = getenv("GT_REFLECTANIM"); g_wt.need_anim = !(ra && *ra == '0'); }
     g_wt.amt = getenv("GT_REFLECTAMT") ? (float)atof(getenv("GT_REFLECTAMT")) / 100 : 1;
     g_wt.ripple = getenv("GT_REFLECTRIPPLE") ? (float)atof(getenv("GT_REFLECTRIPPLE")) / 100 : 1;
     g_wt.reach = getenv("GT_REFLECTREACH") ? (float)atof(getenv("GT_REFLECTREACH")) : 70;
@@ -3245,6 +3268,9 @@ typedef struct {
     uint64_t kh[4];        /* hashes of its pack keys (hdtex_keys), 0 = none: the built-in materials table is keyed by them */
     int mat_i;             /* line of the materials file for it (pbr_mat_find), -1 none, -2 not looked up yet */
     int anim; void *an_prev;   /* 3 = one frame of a texture animation (water, lava): see tex_anim_note */
+    uint32_t run0; int runs, steady;   /* tex_use: first frame of the current run of frames in a row it was used,
+                                        * how many runs, 1 = once used more than 8 frames in a row (never a frame of an
+                                        * animation: those show for 2 frames, then come back when the loop wraps) */
     ID3D11Texture2D *tex; ID3D11ShaderResourceView *srv;
 } TexEntry;
 
@@ -3616,6 +3642,10 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         TexEntry *e = &tcache[(slot + probe) % TEX_CACHE];
         if (e->srv && e->hash == hsh && e->addr == addr && e->fmt == fmtw && e->pitch == pitch && e->w == w && e->h == h &&
             e->pal_addr == pal_addr && e->pal_len == pal_len) {
+            if (e->last_frame != frame_no) {   /* tex_use */
+                if (e->last_frame + 1 != frame_no) { e->run0 = frame_no; e->runs++; }
+                if (frame_no - e->run0 > 8) e->steady = 1;
+            }
             e->last_frame = frame_no;
             mm->frame = frame_no; mm->addr = addr; mm->fmt = fmtw; mm->pal_addr = pal_addr; mm->pitch = pitch; mm->e = e;
             tex_last[i] = e;
@@ -3639,7 +3669,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         }
     }
     v->addr = addr; v->fmt = fmtw; v->pitch = pitch; v->w = w; v->h = h; v->pal_addr = pal_addr; v->pal_len = pal_len;
-    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no; v->mat_i = -2;
+    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no; v->mat_i = -2; v->run0 = frame_no; v->runs = 1; v->steady = 0;
     memset(v->kh, 0, sizeof v->kh);
     v->has_mean = 0; v->cut = 0; v->base = 0; memset(v->mask, 0, sizeof v->mask);
     if (f.kind == TF_I8 && pal_len && addr + (uint32_t)w * h <= RAM_SIZE) {   /* texel order does not matter for a mean */
@@ -4353,7 +4383,8 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     key.chr = g_fx.smooth && g_fx.lit;
     if (g_wt.on && g_fx.lit && tex_last[0] && key.stage[0]) {
         int mi = pbr_mat_find(tex_last[0]); float rf = mi >= 0 ? pbr_mat[mi].refl : -1;
-        if (rf != 0) fx_wat_draw(topo, v, nv, idx, ni, &vc, rf, tex_last[0]->anim >= 3);
+        if (rf != 0) fx_wat_draw(topo, v, nv, idx, ni, &vc, rf, tex_last[0]->anim >= 3, tex_last[0], tex_last[0]->key,
+                               !tex_last[0]->steady && tex_last[0]->runs >= 3);
     }
     if (key.pbr && tex_last[0]) {
         TexEntry *t = tex_last[0];

@@ -314,7 +314,7 @@ similar) say "next start". Everything is saved in `settings.ini` in the game fol
 | Upscaling | AMD FSR 1 and NVIDIA Image Scaling (NIS) draw fewer pixels for slower cards; both work on any card. FSR 3 (Windows, any card) and NVIDIA DLSS / DLAA (Windows, NVIDIA RTX cards) give the smoothest edges, in place of MSAA. DLSS uses NVIDIA's own files: the launcher downloads them from NVIDIA (about 36 MB) when you first pick it. Without them, or without an RTX card, FSR 3 is used; elsewhere FSR 3 falls back to FSR 1 |
 | Aspect ratio | Auto follows your monitor, also 21:9 and 32:9 ultra wide. Pick 16:9, 16:10, 21:9 or 32:9 for a window of that shape, or to play 16:9 on an ultra wide monitor |
 | Camera zoom out | Shows more of the level around you, up to 150%, like a wider field of view. Only in levels |
-| Live camera | In a level, hold the left stick down (L3): the right stick moves the picture, LT zooms out, RT zooms in. L3 + both triggers goes back. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home goes back |
+| Live camera | In a level, hold the left stick down (L3): the right stick moves the picture, LT zooms out, RT zooms in. L3 + both triggers goes back. Keyboard: PageUp / PageDown zoom, numpad 4 6 8 2 move, Home goes back. Off under Recomp Settings > Controls > Live camera on the pad, and off by itself while Controls puts a game button on L3 |
 | Quality | Low, Medium, High or Ultra set the settings above, lighting and fog at once. In the launcher, **Auto-detect now** picks one for your graphics card |
 | Sharpen, CRT look | Picture filters |
 | Lighting | Original, Enhanced, Ray traced or Path traced. See [Lighting](#lighting) |
@@ -456,7 +456,9 @@ top right, player 3 bottom left, player 4 bottom right. The middle of the screen
 
 - **Item wheel:** opens under your panel in the top corners and over it in the bottom corners.
 - **Settings** (in the game: pause, Recomp Settings > Gameplay): HUD style (Gothic or Classic), HUD size 70 to 130%,
-  HUD opacity 50 to 100%, Animated liquid, Low health effects. The launcher's Graphics page has the Gothic HUD checkbox.
+  HUD opacity 50 to 100%, Item wheel background (off: only the items, less of the level is covered), Level name and
+  runes (off: no box at the bottom; it still comes back for a boss's health), Animated liquid, Low health effects.
+  The launcher's Graphics page has the Gothic HUD checkbox.
 - **Shop, character select and menus** do not use the corner panels.
 - **Classic style** is a bar along the bottom in your hero's colour. Its art comes with our HD pack (see
   [HD textures](#hd-textures-optional)); without the pack, Classic and the screens above show the game's original HUD.

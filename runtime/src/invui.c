@@ -1433,6 +1433,19 @@ static void draw_mini_wheel(int port, int n_joined) {
     float icon_sz = (single ? INVUI_WHEEL_ICON_1P   : INVUI_WHEEL_ICON_MP)   * (0.85f + 0.15f * anim);
     float cy      = hud_wheel_cy(port, single ? INVUI_WHEEL_CY_1P : INVUI_WHEEL_CY_MP, ring_r + icon_sz * 0.5f) + INVUI_WHEEL_SLIDE_Y * (1.0f - anim);
     float cx      = hud_panel_cx(port);
+    /* GT_WHEELBG=0: no parchment and no ring behind the sockets (GITHUB #12: players who keep the wheel open). */
+    static int wbg = -1, wgen; if (wbg < 0 || wgen != g_rs_gen) { wgen = g_rs_gen; const char *e = getenv("GT_WHEELBG"); wbg = !(e && *e == '0'); }
+    {   /* GITHUB #12: a small Gothic panel (HUD size 70%) puts its centre near the screen's edge; keep the whole wheel
+         * (parchment included) inside the visible picture. */
+        float half = (ring_r + icon_sz * 0.65f) * (single ? 2.36f : 2.22f) * 0.5f + 4.0f;
+        if (g_ui.scale > 0) {
+            float left = (0.0f - g_ui.ox) / g_ui.scale, right = ((float)g_ui.bb_w - g_ui.ox) / g_ui.scale;
+            if (right - left > half * 2.0f) {
+                if (cx - half < left) cx = left + half;
+                if (cx + half > right) cx = right - half;
+            }
+        }
+    }
 
     /* Pages of INVUI_WHEEL_PAGE: the page holding the selection fills the ring; the game's own
      * next/prev walks every slot, so stepping past a page's last item flips to the next page. */
@@ -1452,7 +1465,7 @@ static void draw_mini_wheel(int port, int n_joined) {
     float rim_b = 0.84f * 0.86f + kPortColor[port][2] * 0.14f;
     /* The game's menu art (STATIC, read from the player's files): the menu parchment under the wheel and the
      * horned crest on top (no side markers: owner found it cleaner without). Without it: the silver ring. */
-    ID3D11ShaderResourceView *w_scr = g_tfont ? get_icon_srv("MENU:SCROLL_A") : NULL;
+    ID3D11ShaderResourceView *w_scr = g_tfont && wbg ? get_icon_srv("MENU:SCROLL_A") : NULL;
     ID3D11ShaderResourceView *w_cr = w_scr ? get_icon_srv("MENU:SLIDER") : NULL;
     int wparch = w_scr != NULL;
     if (wparch) {
@@ -1461,7 +1474,7 @@ static void draw_mini_wheel(int port, int n_joined) {
         draw_disc(cx, cy, ring_r, 0.9f, 0.27f, 0.13f, 0.05f, anim * 0.55f);          /* an inked circle through the sockets */
         float ch = outer_rad * 0.34f, cw = ch * 36.0f / 26.0f;                       /* crest: 36 x 26 texels of 64 x 64 */
         draw_tex_uv(w_cr, cx - cw * 0.5f, cy - side * 0.5f - ch * 0.30f, cw, ch, 0.f, 0.f, 36.f / 64.f, 26.f / 64.f, anim);
-    } else
+    } else if (wbg)
     push_quad_px(NULL,
                  cx_px - outer_px, cy_px - outer_px,
                  cx_px + outer_px, cy_px + outer_px,
@@ -2975,6 +2988,12 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
         }
         return 0;
     }
+    {   /* GITHUB #12: the game's own key and potion counts of its old panel (texts of digits only at y 327, x 26 /
+         * 92 for player 1) were drawn over the level while our panels show the same numbers: dropped. */
+        int ty = (int)y, digits = 1;
+        for (const char *q = s; *q; q++) if (*q < '0' || *q > '9') digits = 0;
+        if (digits && ty >= 315 && ty <= 340 && hud_band_active()) return 1;
+    }
     {   /* Captions ("Yellow Sorceress is now a level 99 Legend!", Sumner's lines): the game types them in its bottom
          * letterbox bar, one call per line (x centred by the game, y 300..345) plus a shadow copy 2 units lower right.
          * That is where the HD bar is, so the lines are taken here and draw_hud writes them above the bar. */
@@ -3239,6 +3258,13 @@ static void hud_centre_text(const char *s, float cx, float y, float size, float 
     hud_text(s, cx, y, size, 1, r, g, b, 1.0f);
 }
 
+static int hud_boss_live(void) {
+    double now = sched_now_100ns() / 1e7;
+    uint32_t cr = g_boss_critter;
+    if (!cr || cr >= 0x4000000u || now - g_boss_seen > 0.5 || RD32(cr + 8) == 0) return 0;
+    float hp = hud_f32(cr + 0x4B0);
+    return hp > 0.0f && hp <= 1e7f;
+}
 static int hud_boss(void) {
     static uint32_t who; static float full;
     double now = sched_now_100ns() / 1e7;
@@ -3373,6 +3399,10 @@ static void draw_hud_gothic(const int active[4]) {
         float hmax = hud_max_health(pl);
         if (hptest >= 0) hp = hmax * (float)hptest / 100.0f;
         int gold = (int)RD32(pl + OFF_PL_GOLD), lv = (int)RD32(pl + OFF_PL_LV);
+        {   /* GT_HUDTESTITEMS=keys,potions (test aid): sets the counts every frame */
+            static int ti = -1, tk, tp; if (ti < 0) { const char *e = getenv("GT_HUDTESTITEMS"); ti = e && sscanf(e, "%d,%d", &tk, &tp) == 2; }
+            if (ti) { WR32(pl + OFF_PL_KEYS, (uint32_t)tk); WR32(pl + OFF_PL_NUMPOTIONS, (uint32_t)tp); }
+        }
         int pot = (int)RD32(pl + OFF_PL_NUMPOTIONS), key = (int)RD32(pl + OFF_PL_KEYS);
         uint32_t xp = RD32(pl + 0x3664u), xa = hud_exp_need(lv), xb = hud_exp_need(lv + 1);
         float xfr = lv >= 99 ? 1.0f : xp <= xa || xb <= xa ? 0.0f : (float)(xp - xa) / (float)(xb - xa);
@@ -3562,9 +3592,17 @@ static void draw_hud(void) {
         }
     }
     if (!g_hud.bar && !gothic) return;   /* without the bar art there are no Classic panels to fall back on */
+    /* GITHUB #12: GT_HUDCENTRE=0 hides the centre piece (level name, runes, shards) under the Gothic panels; the boss
+     * ring and the radar still bring it back while they have something to show. */
+    static int centre = -1, cgen, radar = -1;
+    if (centre < 0 || cgen != g_rs_gen) { cgen = g_rs_gen; const char *e = getenv("GT_HUDCENTRE"); centre = !(e && *e == '0');
+        e = getenv("GT_RADAR"); radar = e && *e == '1'; }
+    int boss_on = !g_hud.menu && hud_boss_live();
+    int no_centre = gothic && !centre && !radar && !boss_on;
     for (int i = 0; i < 5; i++) {
         int port = kSlicePort[i];
         if (port >= 0 && (gothic || (!active[port] && !show_empty))) continue;   /* the centre piece (port -1) is drawn in every style */
+        if (port < 0 && no_centre) continue;
         if (port < 0 && !g_hud.bar) {   /* no bar art: a plain plate behind the level name, runes, shards, radar, boss bar */
             float x = HUD_X0 + 706.0f * HUD_U2X, w = 192.0f * HUD_U2X, y = HUD_Y0 + 20.0f * HUD_K, h = HUD_H - 22.0f * HUD_K;
             draw_round_rect(x, y, w, h, 5.0f, 0.05f, 0.05f, 0.08f, 0.84f * g_goth_cfg.alpha);
@@ -3581,8 +3619,7 @@ static void draw_hud(void) {
             hud_slice(g_hud.iron, kEdgeU[i], kEdgeU[i + 1], 1.f, 1.f, 1.f, 1.f);   /* the frame stays bright over a tinted or dimmed panel */
     }
     g_hud_dx = 0;
-    if (!g_hud.menu && !hud_boss()) { static int radar = -1, gen; if (radar < 0 || gen != g_rs_gen) { gen = g_rs_gen; const char *e = getenv("GT_RADAR"); radar = e && *e == '1'; }
-        if (radar) hud_radar(active); else hud_level(active); }
+    if (!g_hud.menu && !hud_boss()) { if (radar) hud_radar(active); else if (!no_centre) hud_level(active); }
     if (g_hud.cap_frame + 1 >= g_frame_id && g_hud.cap_n) {   /* captions, above the bar, in the game's line order */
         int ord[3] = {0, 1, 2};
         for (int i = 0; i < g_hud.cap_n; i++)
@@ -3793,6 +3830,10 @@ static const RsRow kRsGameplay[] = {
       { "70", "80", "90", "", "110", "120", "130" }, 3 },
     { "HUD opacity", "GT_HUDALPHA", "How solid the Gothic player panels are", 6, { "50%", "60%", "70%", "80%", "90%", "100%" },
       { "50", "60", "70", "80", "90", "" }, 5 },
+    { "Item wheel background", "GT_WHEELBG", "The parchment behind the item wheel (Off: only the items, less of the level is covered)", 2,
+      { "On", "Off" }, { "", "0" }, 0 },
+    { "Level name and runes", "GT_HUDCENTRE", "The plate at the bottom centre with the level name and the party's runes and shards (Gothic HUD)", 2,
+      { "On", "Off" }, { "", "0" }, 0 },
     { "Animated liquid", "GT_HUDLIQUID", "The liquid in the health and turbo orbs moves", 2, { "On", "Off" }, { "", "0" }, 0 },
     { "Low health effects", "GT_HUDLOW", "Red pulse, glow and lit skull eyes when health is low", 2, { "On", "Off" }, { "", "0" }, 0 },
     { "Gore", "GT_GORE", "More blood, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },
@@ -3815,6 +3856,8 @@ static const RsRow kRsControls[] = {
     PADROW("Game White", 11), PADROW("Game left trigger", 12), PADROW("Game right trigger", 13), PADROW("Game START", 4),
     PADROW("Game BACK", 5), PADROW("Game d-pad up", 0), PADROW("Game d-pad down", 1), PADROW("Game d-pad left", 2),
     PADROW("Game d-pad right", 3),
+    { "Live camera on the pad", "GT_CAMPAD", "Hold L3: triggers zoom, right stick moves the view. Always off while a game button is on L3", 2,
+      { "On", "Off" }, { "", "0" }, 0 },
     { "Reset controller buttons", "GT_PADMAP", "Back to the default buttons (keyboard keys: in the launcher)", 0, {0}, {0}, 0, 0, RS_PADRESET },
 };
 static const RsRow kRsCheats[] = {

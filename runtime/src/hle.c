@@ -110,6 +110,7 @@ static void script_init(void) {
         for (int i = 0; i < 8; i++) if (!strcmp(name, sn[i])) ev->stick = i;
         if (!strcmp(name, "lb")) ev->host = 0x0100;
         if (!strcmp(name, "rb")) ev->host = 0x0200;
+        if (!strcmp(name, "rclick")) ev->host = 0x0080;   /* the host pad's right stick click (item wheel: favourite) */
         if (ev->digital || ev->host || ev->analog >= 0 || ev->stick >= 0 || ev->cheat || ev->rs) n_script++;
         else LOG("[input] unknown button '%s'\n", name);
     }
@@ -677,9 +678,10 @@ static void fill_state(uint32_t dst, int port) {
      * page; the game does not see them meanwhile. */
     int wheel_open = 0;
     if (invui_enabled() && invui_wheel_input(port, h.Gamepad.sThumbRX, h.Gamepad.sThumbRY,
-                                             (h.Gamepad.wButtons & 0x0100) != 0, (h.Gamepad.wButtons & 0x0200) != 0)) {
+                                             (h.Gamepad.wButtons & 0x0100) != 0, (h.Gamepad.wButtons & 0x0200) != 0,
+                                             (h.Gamepad.wButtons & 0x00C0) == 0x0080)) {   /* R3 alone (L3 + R3 = settings) */
         wheel_open = 1;
-        h.Gamepad.wButtons &= (uint16_t)~0x0300u;
+        h.Gamepad.wButtons &= (uint16_t)~((h.Gamepad.wButtons & 0x0040) ? 0x0300u : 0x0380u);
         h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0;
     }
     uint16_t b = h.Gamepad.wButtons;

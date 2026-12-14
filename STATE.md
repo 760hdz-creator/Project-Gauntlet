@@ -2819,3 +2819,10 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   Tower first. A Restart B Cancel"; A = rs_restart: CreateProcessW(same exe, same command line, same folder, the
   environment with rs_set's values, minus GT_INPUT) then ExitProcess(0). Run rsr (out/input_rsrestart.txt: Display >
   60 fps): "[rs] restarting", new process reached the menus (test process killed, test settings.ini restored), 0 FATAL.
+- #7 item 3 DONE (favourites): R3 alone on the open wheel marks / unmarks the selected item (L3 + R3 is still the
+  settings page). Up to 8, GT_WHEELFAV="type:flags,..." (hex, settings.ini, order marked). wheel_order() lists held
+  slots favourites first (stable), used by draw_mini_wheel and invui_wheel_input (stick, pages); the game's slots are
+  not moved. Gold pin on favourite sockets; hint "R3 Favourite" (1 player). Script event "rclick" = host R3 (event
+  names are [a-z] only: "r3" parsed as "r"). Run wfav (out/input_wheelfav.txt, GT_POWERUPS=2): Invisible marked ->
+  12 o'clock with the pin, stays selected, saved "GT_WHEELFAV=9:4" (test ini restored), 0 FATAL. Keyboard has no key
+  for it yet.

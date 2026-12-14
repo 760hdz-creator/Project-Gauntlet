@@ -1398,6 +1398,53 @@ static void draw_icon_or_badge(const char *tex_name, const char *fallback_label,
 /* =========================================================================
  * 1. In-Level Mini Inventory: Radial Item Wheel
  * ========================================================================= */
+/* Favourite items (GitHub #7 item 3): R3 on the wheel marks / unmarks the selected item. Up to 8, kept in GT_WHEELFAV
+ * ("type:flags,..." hex, settings.ini) in the order marked; the wheel lists them first (so page 1), then the rest in
+ * the game's slot order. Only our wheel's order changes: the player's slots stay where the game keeps them. */
+#define WHEEL_FAV_MAX 8
+static uint32_t g_fav[WHEEL_FAV_MAX][2]; static int g_fav_n = -1, g_fav_gen;
+static void fav_load(void) {
+    if (g_fav_n >= 0 && g_fav_gen == g_rs_gen) return;
+    g_fav_gen = g_rs_gen; g_fav_n = 0;
+    const char *e = getenv("GT_WHEELFAV");
+    while (e && *e && g_fav_n < WHEEL_FAV_MAX) {
+        unsigned t, f; int used = 0;
+        if (sscanf(e, "%x:%x%n", &t, &f, &used) != 2) break;
+        g_fav[g_fav_n][0] = t; g_fav[g_fav_n][1] = f; g_fav_n++;
+        e += used; if (*e == ',') e++;
+    }
+}
+static int fav_rank(uint32_t type, uint32_t flags) {
+    fav_load();
+    for (int i = 0; i < g_fav_n; i++) if (g_fav[i][0] == type && g_fav[i][1] == flags) return i;
+    return WHEEL_FAV_MAX;
+}
+static void fav_toggle(uint32_t type, uint32_t flags) {
+    fav_load();
+    int r = fav_rank(type, flags);
+    if (r < WHEEL_FAV_MAX) { memmove(g_fav[r], g_fav[r + 1], sizeof g_fav[0] * (size_t)(g_fav_n - r - 1)); g_fav_n--; }
+    else if (g_fav_n < WHEEL_FAV_MAX) { g_fav[g_fav_n][0] = type; g_fav[g_fav_n][1] = flags; g_fav_n++; }
+    else return;   /* full: unmark one first */
+    char buf[WHEEL_FAV_MAX * 20] = "";
+    for (int i = 0; i < g_fav_n; i++) { size_t l = strlen(buf); snprintf(buf + l, sizeof buf - l, "%s%X:%X", i ? "," : "", g_fav[i][0], g_fav[i][1]); }
+    rs_set("GT_WHEELFAV", buf);
+    g_fav_gen = g_rs_gen;
+}
+/* The wheel's list: this player's held slots, favourites first. Returns the count; *sel_pos = the selection's place. */
+static int wheel_order(uint32_t pl_va, int sel, int slots[32], int *sel_pos) {
+    int n = 0, rank[32];
+    for (int i = 0; i < INVUI_SLOTS; i++) {
+        uint32_t p = pl_va + OFF_PL_POWERUPS + (uint32_t)i * 0x10u;
+        if (RDF32(p) == 0.0f) continue;
+        int r = fav_rank(RD32(p + 4u), RD32(p + 0xCu)), k = n++;
+        while (k > 0 && rank[k - 1] > r) { slots[k] = slots[k - 1]; rank[k] = rank[k - 1]; k--; }   /* stable: slot order within a rank */
+        slots[k] = i; rank[k] = r;
+    }
+    *sel_pos = -1;
+    for (int k = 0; k < n; k++) if (slots[k] == sel) *sel_pos = k;
+    return n;
+}
+
 static void draw_mini_wheel(int port, int n_joined) {
     uint32_t pl_va = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
     uint32_t mi_va = VA_MINI_INV_STATE + (uint32_t)port * MINI_INV_STRIDE;
@@ -1423,16 +1470,8 @@ static void draw_mini_wheel(int port, int n_joined) {
 
     /* Collect active powerup slots (timeleft > 0) */
     int active_slots[32];
-    int active_count = 0;
     int sel_pos = -1;
-    for (int i = 0; i < INVUI_SLOTS; i++) {
-        uint32_t p_va = pl_va + OFF_PL_POWERUPS + (uint32_t)i * 0x10u;
-        float tl = RDF32(p_va + 0x00u);
-        if (tl != 0.0f) {
-            if (i == sel) sel_pos = active_count;
-            active_slots[active_count++] = i;
-        }
-    }
+    int active_count = wheel_order(pl_va, sel, active_slots, &sel_pos);
     if (active_count == 0) return;
     if (sel_pos < 0) {
         sel_pos = 0;
@@ -1554,6 +1593,12 @@ static void draw_mini_wheel(int port, int n_joined) {
         draw_icon_or_badge(tex_name, item_name,
                            ix - draw_sz * 0.5f, iy - draw_sz * 0.5f, draw_sz,
                            cat_col, anim * (is_on ? 1.0f : 0.58f), 1);
+        if (fav_rank((uint32_t)ptype, (uint32_t)flags) < WHEEL_FAV_MAX) {   /* favourite: a gold pin at the socket's top right */
+            float fx = ix + sock_r * 0.72f, fy = iy - sock_r * 0.72f, fr = sock_r * 0.28f;
+            draw_disc(fx, fy, fr, 0.0f, 0.10f, 0.06f, 0.02f, anim);
+            draw_disc(fx, fy, fr * 0.78f, 0.0f, 1.00f, 0.84f, 0.30f, anim);
+            draw_disc(fx, fy, fr * 0.30f, 0.0f, 1.00f, 0.97f, 0.85f, anim);
+        }
 
         /* Small remaining-time arc around the socket (normalized against 60s reference) */
         if (tl > 0.0f && tl < 3600.0f) {
@@ -1661,7 +1706,7 @@ static void draw_mini_wheel(int port, int n_joined) {
     }
 
     /* row B: right stick + "Select", then d-pad (up lit) + "Toggle On/Off" */
-    const char *sel_txt = "Select", *tog = "Toggle On/Off";
+    const char *sel_txt = "Select", *tog = single ? "Toggle On/Off   R3 Favourite" : "Toggle On/Off";
     float arm = single ? 5.2f : 3.9f, aw = arm * 0.62f;
     float sw = measure_text_w(sel_txt, fs_hint), tw = measure_text_w(tog, fs_hint);
     float total = arm * 2.0f + 3.0f + sw + 7.0f + arm * 2.0f + 3.0f + tw;
@@ -4411,24 +4456,26 @@ static void set_selection(uint32_t pl_va, uint32_t mi_va, int slot) {
     WR32(mi_va + 0x24u, RD32(VA_MINI_INV_ITEMS + (count - 1u) * 12u + 8u));
 }
 
-int invui_wheel_input(int port, int16_t rx, int16_t ry, int lb, int rb) {
-    static int prev_lb[4], prev_rb[4];
+int invui_wheel_input(int port, int16_t rx, int16_t ry, int lb, int rb, int r3) {
+    static int prev_lb[4], prev_rb[4], prev_r3[4];
     if (port < 0 || port > 3) return 0;
     uint32_t pl_va = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
     uint32_t mi_va = VA_MINI_INV_STATE + (uint32_t)port * MINI_INV_STRIDE;
     int state = (int)RD32(mi_va + 0x04u);
-    int lb_edge = lb && !prev_lb[port], rb_edge = rb && !prev_rb[port];
-    prev_lb[port] = lb; prev_rb[port] = rb;
+    int lb_edge = lb && !prev_lb[port], rb_edge = rb && !prev_rb[port], r3_edge = r3 && !prev_r3[port];
+    prev_lb[port] = lb; prev_rb[port] = rb; prev_r3[port] = r3;
     if (RD32(VA_PAUSED) || (state != 1 && state != 2)) return state != 0;   /* closing: still swallow */
 
-    int slots[32], n = 0, sel = (int)RD32(mi_va), sel_pos = 0;
-    for (int i = 0; i < INVUI_SLOTS; i++) {
-        if (RDF32(pl_va + OFF_PL_POWERUPS + (uint32_t)i * 0x10u) != 0.0f) {
-            if (i == sel) sel_pos = n;
-            slots[n++] = i;
-        }
-    }
+    int slots[32], sel = (int)RD32(mi_va), sel_pos = 0;
+    int n = wheel_order(pl_va, sel, slots, &sel_pos);
+    if (sel_pos < 0) sel_pos = 0;
     if (n == 0) return 1;
+    if (r3_edge && sel >= 0 && sel < INVUI_SLOTS) {   /* mark / unmark the selected item; it stays selected */
+        uint32_t p = pl_va + OFF_PL_POWERUPS + (uint32_t)sel * 0x10u;
+        fav_toggle(RD32(p + 4u), RD32(p + 0xCu));
+        LOG("[wheel] P%d favourite %X:%X -> %s\n", port + 1, RD32(p + 4u), RD32(p + 0xCu), getenv("GT_WHEELFAV") ? getenv("GT_WHEELFAV") : "");
+        return 1;
+    }
     int pages = (n + INVUI_WHEEL_PAGE - 1) / INVUI_WHEEL_PAGE;
     int page = sel_pos / INVUI_WHEEL_PAGE;
 

@@ -2814,3 +2814,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - #7 item 12 DONE (wheel sizes): row Gameplay "Item wheel size" GT_WHEELSIZE 80/90/100/115/130. draw_mini_wheel scales
   g_ui's transform about the wheel centre (restored at the end); placement and the screen-edge clamp use the scaled
   size. Runs wz80 / wz130 (input_wheel.txt, GT_POWERUPS=2): whole wheel + hints scale, under the panel, 0 FATAL.
+- #7 item 9 DONE (apply + restart): RECOMP SETTINGS shows "Y Restart now" once a next-start (RS_RESTART) row really
+  changed (rs_change compares rs_get before/after); Y opens "Restart the game now? ... save your character in the
+  Tower first. A Restart B Cancel"; A = rs_restart: CreateProcessW(same exe, same command line, same folder, the
+  environment with rs_set's values, minus GT_INPUT) then ExitProcess(0). Run rsr (out/input_rsrestart.txt: Display >
+  60 fps): "[rs] restarting", new process reached the menus (test process killed, test settings.ini restored), 0 FATAL.

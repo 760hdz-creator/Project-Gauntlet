@@ -3971,8 +3971,30 @@ static const RsMenu kRsMenus[] = {
 #define RS_VISIBLE 9
 static struct {
     int open, menu, sel, top, menu_sel, port;   /* menu -1 = the section list */
-    float anim; uint16_t prev[4]; int prev_a[4], prev_b[4];
+    float anim; uint16_t prev[4]; int prev_a[4], prev_b[4], prev_y[4];
+    int restart_need, confirm;   /* a next-start row was changed (GitHub #7 item 9: Y = restart now); the question is up */
 } g_rs = { .menu = -1 };
+
+/* Restart now (GitHub #7 item 9): the same program with the same command line, folder and environment (rs_set has
+ * put every changed setting there and in settings.ini), then this one ends. */
+static void rs_restart(void) {
+#ifdef _WIN32
+    wchar_t exe[MAX_PATH], dir[MAX_PATH];
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    GetCurrentDirectoryW(MAX_PATH, dir);
+    wchar_t *cmd = _wcsdup(GetCommandLineW());
+    SetEnvironmentVariableW(L"GT_INPUT", NULL);   /* a test route plays once, not again in the new game */
+    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
+    if (cmd && CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) {
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        LOG("[rs] restarting\n");
+        ExitProcess(0);
+    }
+    LOG("[rs] restart failed (%lu)\n", GetLastError());
+    free(cmd);
+#endif
+    g_rs.confirm = 0;
+}
 
 /* Controller remap (GT_PADMAP: 14 sources for the game's d-pad, START, BACK, A B X Y Black White LT RT, as the
  * launcher). Sources: XInput button bits 0..9 and 12..15, 16 = LT, 17 = RT, 18 = none. */
@@ -4033,7 +4055,13 @@ static int rs_index(const RsRow *r) {   /* the choice the current value matches 
     return r->def;
 }
 
+static void rs_change_impl(const RsRow *r, int step);
 static void rs_change(const RsRow *r, int step) {
+    char before[512]; snprintf(before, sizeof before, "%s", r->key && *r->key ? rs_get(r->key) : "");
+    rs_change_impl(r, step);
+    if ((r->flags & RS_RESTART) && r->key && *r->key && strcmp(before, rs_get(r->key))) g_rs.restart_need = 1;
+}
+static void rs_change_impl(const RsRow *r, int step) {
     if (r->type == RS_PADRESET) { rs_set("GT_PADMAP", ""); return; }
     if (r->type == RS_PADMAP) {
         int m[14], k = 0;
@@ -4080,7 +4108,8 @@ void invui_rs_toggle(int port) {
     g_rs.open = !g_rs.open;
     g_rs.menu = -1; g_rs.sel = g_rs.top = 0;
     g_rs.port = port >= 0 && port < 4 ? port : 0;
-    for (int i = 0; i < 4; i++) { g_rs.prev[i] = 0xFFFF; g_rs.prev_a[i] = g_rs.prev_b[i] = 1; }   /* the press that opened it does not count */
+    for (int i = 0; i < 4; i++) { g_rs.prev[i] = 0xFFFF; g_rs.prev_a[i] = g_rs.prev_b[i] = g_rs.prev_y[i] = 1; }
+    g_rs.confirm = 0;   /* the press that opened it does not count */
     LOG("[rs] page %s\n", g_rs.open ? "open" : "closed");
 }
 int invui_rs_open(void) { return g_rs.open; }
@@ -4093,7 +4122,14 @@ int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx
     if (ly > 20000) b |= 1; if (ly < -20000) b |= 2; if (lx < -20000) b |= 4; if (lx > 20000) b |= 8;
     uint16_t edge = (uint16_t)(b & ~g_rs.prev[port]);
     int a = analog[0] > 30, bb = analog[1] > 30, a_edge = a && !g_rs.prev_a[port], b_edge = bb && !g_rs.prev_b[port];
-    g_rs.prev[port] = b; g_rs.prev_a[port] = a; g_rs.prev_b[port] = bb;
+    int yy = analog[3] > 30, y_edge = yy && !g_rs.prev_y[port];
+    g_rs.prev[port] = b; g_rs.prev_a[port] = a; g_rs.prev_b[port] = bb; g_rs.prev_y[port] = yy;
+    if (g_rs.confirm) {   /* "Restart the game now?" A yes, B no */
+        if (a_edge) rs_restart();
+        else if (b_edge || (edge & 0x10)) g_rs.confirm = 0;
+        return 1;
+    }
+    if (y_edge && g_rs.restart_need) { g_rs.confirm = 1; g_rs.port = port; return 1; }
     if (edge || a_edge || b_edge) g_rs.port = port;   /* prompts follow the pad in use */
     int n = g_rs.menu < 0 ? RS_MENUS : kRsMenus[g_rs.menu].n;
     if (edge & 1) g_rs.sel = (g_rs.sel + n - 1) % n;
@@ -4240,10 +4276,23 @@ static void draw_rs_page(float dt) {
         draw_text_fit("Saved for next time too. Mouse: click a row, right click goes back. Pad: L3 + R3 opens this page", 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
     }
     /* button prompts in the style of the pad in use (Xbox / PlayStation / Nintendo / keyboard) */
-    static const int gb[2] = { 0, 1 };
-    const char *lb[2] = { m ? "Change" : "Open", m ? "Back" : "Close" };
-    float ps = 12.0f, pw = prompts_width(port, gb, lb, 2, ps), px = 320.0f - pw * 0.5f, py = hy + 24.0f;
-    for (int i = 0; i < 2; i++) px = draw_prompt(port, gb[i], lb[i], px, py, ps, 1, a);
+    static const int gb[3] = { 0, 1, 3 };
+    const char *lb[3] = { m ? "Change" : "Open", m ? "Back" : "Close", "Restart now" };
+    int np = g_rs.restart_need ? 3 : 2;
+    float ps = 12.0f, pw = prompts_width(port, gb, lb, np, ps), px = 320.0f - pw * 0.5f, py = hy + 24.0f;
+    for (int i = 0; i < np; i++) px = draw_prompt(port, gb[i], lb[i], px, py, ps, 1, a);
+    if (g_rs.confirm) {   /* the question, over the page */
+        float cw = 380.0f, ch = 120.0f, cx0 = 320.0f - cw * 0.5f, cy0 = 240.0f - ch * 0.5f;
+        draw_round_rect(cx0, cy0, cw, ch, 10.0f, 0.05f, 0.03f, 0.07f, 0.97f * a);
+        draw_round_border(cx0, cy0, cw, ch, 10.0f, 2.0f, 1.00f, 0.88f, 0.66f, a);
+        draw_text_fit("Restart the game now?", 320.0f, cy0 + 14.0f, 19.0f, cw - 30.0f, 1, 1.00f, 0.88f, 0.66f, a);
+        draw_text_fit("Progress since your last save is lost:", 320.0f, cy0 + 44.0f, 12.0f, cw - 30.0f, 1, 0.86f, 0.84f, 0.80f, a);
+        draw_text_fit("save your character in the Tower first.", 320.0f, cy0 + 60.0f, 12.0f, cw - 30.0f, 1, 0.86f, 0.84f, 0.80f, a);
+        static const int cb[2] = { 0, 1 };
+        const char *cl[2] = { "Restart", "Cancel" };
+        float cpw = prompts_width(port, cb, cl, 2, ps), cpx = 320.0f - cpw * 0.5f;
+        for (int i = 0; i < 2; i++) cpx = draw_prompt(port, cb[i], cl[i], cpx, cy0 + 88.0f, ps, 1, a);
+    }
 }
 
 /* =========================================================================

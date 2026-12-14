@@ -2749,3 +2749,33 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S must stay; a new id needs gt_hdget.py changed and another release).
     GITHUB #10: replied (cause = the game's own x3 rule, cheat in 0.2.14), left open for the reporter.
     HOMEPAGE: Gauntlet card text + version for 0.2.14 deployed (forge-infra 89d87c5).
+- 2026-12-14 GITHUB ISSUES #7-#14 PASS (commit 85ec8da, LOCAL, NOT PUSHED; install updated with install_copy.py):
+  - #11 (LT/RT + L3 zoom fights remapped controls): hle.c fill_state: the live camera's pad part is off while
+    GT_PADMAP puts any game button on source 6 (L3). New row CONTROLS > "Live camera on the pad" (GT_CAMPAD, re-read
+    on g_rs_gen). NOT run in game (logic only; needs a pad with L3 mapped).
+  - #12 (Gothic HUD): the floating "2 / 4" over the level = the GAME's own old-panel key / potion counts (MBDrawText,
+    digits only, y 327, x 26 / 92 for player 1); invui_hud_hide_text drops digit-only texts at y 315..340 while
+    hud_band_active(). New GAMEPLAY rows "Item wheel background" (GT_WHEELBG=0: no parchment / ring) and "Level name
+    and runes" (GT_HUDCENTRE=0: no centre box under the Gothic panels; boss ring and radar still show). draw_mini_wheel
+    clamps cx so the whole wheel + parchment stays on screen (HUD size 70% cut it). Seen (runs h12a-d, route
+    out/input_wheel.txt, GT_HUDSCALE=70, test aid GT_HUDTESTITEMS=keys,potions): digits gone in Gothic + Classic, wheel
+    inside the picture with and without parchment, centre box hidden, 0 FATAL. Not done: launcher rows for the three
+    new settings (in-game menu + README only), level name inside the panel, "0/2 runes this realm".
+  - #14 (water reflections): fx_wat_draw now takes water by USE (TexEntry run0 / runs / steady, set in get_texture's
+    hash hit): looping = never shown > 8 frames in a row and >= 3 separate runs. tex_anim_note was wrong both ways:
+    lazily made level textures chained as "animated" (Ghost Town fur rug 9cd0d1ae..., wooden gate ab791d0a...), and
+    the ice water loop loaded in one frame had 2 pictures at anim 2 (dropped 4 frames in 28 = the reported flicker;
+    also with the OLD rule, run icO). GT_REFLECTANIM=0 = old rule. GT_REFLECTLOG=1 logs "[fx] water draw" / "water
+    kept <key>" (=2 every frame). Checked: Ghost Town ring sweep (out/input_g2r.txt with A taps for hint scrolls,
+    GT_UNLOCK=701 GT_TELEPORT=-15.2,0,95,6 GT_TPRING=20; G2 start is near -15 0 95) keeps only liquid animations
+    (green 64x64 water, red 32x32 + strips); Swamp 135, Valley 2, Tower 115 triangles as before; ice 288/240 with no
+    empty frames over 1276 frames; Enhanced + Ray traced; 0 FATAL. The rug's house itself was never on screen in a
+    test (the log + hdsrc pictures identified it). Scripts out/t14*.sh.
+  - #13 (select portraits: Medusas, red Ogre club face, green Wizard): NOT changed; the owner's own reply says the
+    Green Wizard and Ogre are being fixed by the owner. Waiting for the owner.
+  - #7 item 14 (amulets show "Weapon"): cause = amulets are powerup type 5 with flags 1..4 (values, not bits); the
+    game's name table (0x123788) has no such entries, entry 69 (type 5, flags 0) "Weapon" matches. Element order of
+    the values NOT found (SHOP.WAD order Fire, Electric, Light, Acid = shop ids 0x13..0x16). Not fixed.
+    #7 item 13 (stereo/mono not saved): gt_prefs_restore deliberately keeps +8 from the console flags; not changed.
+  - #9 ghosting with many enemies: not looked at. #8 / #10 wait for the reporter.
+  - No GitHub replies posted (ask the user first).

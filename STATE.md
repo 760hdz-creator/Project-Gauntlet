@@ -2811,3 +2811,6 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   Row Audio "Fade music for tunes" GT_MUSICFADE (on). Test aid GT_MUSLOG=1 (music buffer calls + fade lines). Run mfd
   (out/input_towidle.txt + GT_TELEPORT=-125.8,5,-92.6,10): tune 0.56 -> music 0.99 -> 0.10 in ~1.5 s, 0 FATAL. Walking
   away not run (tune stops -> gain back to 1 by the same easing).
+- #7 item 12 DONE (wheel sizes): row Gameplay "Item wheel size" GT_WHEELSIZE 80/90/100/115/130. draw_mini_wheel scales
+  g_ui's transform about the wheel centre (restored at the end); placement and the screen-edge clamp use the scaled
+  size. Runs wz80 / wz130 (input_wheel.txt, GT_POWERUPS=2): whole wheel + hints scale, under the panel, 0 FATAL.

@@ -1444,13 +1444,18 @@ static void draw_mini_wheel(int port, int n_joined) {
     float ring_r  = (single ? INVUI_WHEEL_RADIUS_1P : INVUI_WHEEL_RADIUS_MP) * (0.82f + 0.18f * anim);
     float inner_r = (single ? INVUI_WHEEL_INNER_1P  : INVUI_WHEEL_INNER_MP)  * (0.82f + 0.18f * anim);
     float icon_sz = (single ? INVUI_WHEEL_ICON_1P   : INVUI_WHEEL_ICON_MP)   * (0.85f + 0.15f * anim);
-    float cy      = hud_wheel_cy(port, single ? INVUI_WHEEL_CY_1P : INVUI_WHEEL_CY_MP, ring_r + icon_sz * 0.5f) + INVUI_WHEEL_SLIDE_Y * (1.0f - anim);
+    /* GT_WHEELSIZE percent (GitHub #7 item 12, "Item wheel size"): the whole wheel, hints included, is drawn scaled
+     * about its centre (g_ui's transform, put back at the end); its place keeps the scaled size clear of the panel. */
+    static int wsz = -1, wszgen; if (wsz < 0 || wszgen != g_rs_gen) { wszgen = g_rs_gen; const char *e = getenv("GT_WHEELSIZE");
+        wsz = e && atoi(e) >= 60 && atoi(e) <= 160 ? atoi(e) : 100; }
+    float wk = (float)wsz / 100.0f;
+    float cy      = hud_wheel_cy(port, single ? INVUI_WHEEL_CY_1P : INVUI_WHEEL_CY_MP, (ring_r + icon_sz * 0.5f) * wk) + INVUI_WHEEL_SLIDE_Y * (1.0f - anim);
     float cx      = hud_panel_cx(port);
     /* GT_WHEELBG=0: no parchment and no ring behind the sockets (GITHUB #12: players who keep the wheel open). */
     static int wbg = -1, wgen; if (wbg < 0 || wgen != g_rs_gen) { wgen = g_rs_gen; const char *e = getenv("GT_WHEELBG"); wbg = !(e && *e == '0'); }
     {   /* GITHUB #12: a small Gothic panel (HUD size 70%) puts its centre near the screen's edge; keep the whole wheel
          * (parchment included) inside the visible picture. */
-        float half = (ring_r + icon_sz * 0.65f) * (single ? 2.36f : 2.22f) * 0.5f + 4.0f;
+        float half = ((ring_r + icon_sz * 0.65f) * (single ? 2.36f : 2.22f) * 0.5f + 4.0f) * wk;
         if (g_ui.scale > 0) {
             float left = (0.0f - g_ui.ox) / g_ui.scale, right = ((float)g_ui.bb_w - g_ui.ox) / g_ui.scale;
             if (right - left > half * 2.0f) {
@@ -1458,6 +1463,11 @@ static void draw_mini_wheel(int port, int n_joined) {
                 if (cx + half > right) cx = right - half;
             }
         }
+    }
+
+    float saved_ox = g_ui.ox, saved_oy = g_ui.oy, saved_sc = g_ui.scale;
+    if (wk != 1.0f) {   /* screen = ox + x * scale; keep (cx, cy) where it is and scale the rest about it */
+        g_ui.ox = saved_ox + cx * saved_sc * (1.0f - wk); g_ui.oy = saved_oy + cy * saved_sc * (1.0f - wk); g_ui.scale = saved_sc * wk;
     }
 
     /* Pages of INVUI_WHEEL_PAGE: the page holding the selection fills the ring; the game's own
@@ -1666,6 +1676,7 @@ static void draw_mini_wheel(int port, int n_joined) {
     draw_round_rect(dpx - arm, row_b - aw * 0.5f, arm * 2.0f, aw, 0.8f, 0.30f, 0.32f, 0.38f, anim * 0.95f);
     draw_round_rect(dpx - aw * 0.5f, row_b - arm, aw, arm - 0.5f, 0.8f, 1.00f, 0.88f, 0.42f, anim);
     draw_text(tog, dpx + arm + 3.0f, row_b - fs_hint * 0.5f, fs_hint, 0, 0.94f, 0.92f, 0.86f, anim * 0.95f);
+    g_ui.ox = saved_ox; g_ui.oy = saved_oy; g_ui.scale = saved_sc;
 }
 
 /* =========================================================================
@@ -3900,6 +3911,8 @@ static const RsRow kRsGameplay[] = {
       { "70", "80", "90", "", "110", "120", "130" }, 3 },
     { "HUD opacity", "GT_HUDALPHA", "How solid the Gothic player panels are", 6, { "50%", "60%", "70%", "80%", "90%", "100%" },
       { "50", "60", "70", "80", "90", "" }, 5 },
+    { "Item wheel size", "GT_WHEELSIZE", "Size of the item wheel", 5, { "80%", "90%", "100%", "115%", "130%" },
+      { "80", "90", "", "115", "130" }, 2 },
     { "Item wheel background", "GT_WHEELBG", "The parchment behind the item wheel (Off: only the items, less of the level is covered)", 2,
       { "On", "Off" }, { "", "0" }, 0 },
     { "HUD", "GT_HUDSHOW", "All player panels and the centre box during play (story lines still show)", 2, { "On", "Off" }, { "", "0" }, 0 },

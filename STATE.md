@@ -2804,3 +2804,10 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   amulet_name() names them (lookup_powerup_name, and the wheel centre, which used the game's own "Weapon" label);
   powerup_shp gives the four amulet icons (the bit table read the values as bits). Test aid GT_POWERUPS=4 = the four
   amulets. Run amw (input_wheel.txt): wheel shows Fire / Electric / Acid Amulet with their icons, 0 FATAL.
+- #7 item 11 DONE (music over level tunes): the Tower's realm entrances play tunes as looping level sounds (TOWAMB
+  dreams3b at S_DREAMSL -125.8 5 -92.6 = Dream entrance, organ2 at S_ORGANL, drums at S_SDRUMSL; CATH organist in E1;
+  dreams3b also in Desert C3/C4) over the one music stream (two mono ADPCM 0x1F80 buffers). dsound.c: song_sig (16
+  data bytes) marks them at Play; music_duck_update eases the music gain to 1 - 0.9 * min(1, 2.5 * tune gain), 0.6 s.
+  Row Audio "Fade music for tunes" GT_MUSICFADE (on). Test aid GT_MUSLOG=1 (music buffer calls + fade lines). Run mfd
+  (out/input_towidle.txt + GT_TELEPORT=-125.8,5,-92.6,10): tune 0.56 -> music 0.99 -> 0.10 in ~1.5 s, 0 FATAL. Walking
+  away not run (tune stops -> gain back to 1 by the same easing).

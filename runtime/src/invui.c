@@ -3923,6 +3923,8 @@ static const RsRow kRsHd[] = {
 static const RsRow kRsAudio[] = {
     { "Master volume", "GT_VOL", "Everything", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
     { "Music", "GT_VOLMUSIC", "The music of the levels and menus", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
+    { "Fade music for tunes", "GT_MUSICFADE", "Near a tune that plays in a level (the Tower's realm entrances), the level music fades down", 2,
+      { "On", "Off" }, { "", "0" }, 0 },
     { "Sound effects", "GT_VOLSFX", "Fights, voices, footsteps and ambience", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
     { "Movies", "GT_VOLMOVIE", "The sound of the movies", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
 };

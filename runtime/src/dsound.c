@@ -45,6 +45,7 @@ typedef struct {
     int32_t volume;              /* hundredths of a dB, <= 0 */
     int32_t bin_vol[2];          /* mix bins 0/1 (front left/right), hundredths of a dB; 0 until set */
     int playing, looping;
+    int song;                    /* a music-like loop placed in a level (realm entrances in the Tower): see song_sig */
     double pos;                  /* in frames */
     int32_t adpcm_block;         /* decoded block cache */
     int16_t adpcm[2 * 65];
@@ -195,12 +196,50 @@ void dsound_volumes(void) {
 }
 static int voice_is_music(const Voice *v) { return v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && v->bytes == 0x1F80u; }
 
+/* Music fade (GitHub #7 item 11, GT_MUSICFADE, default on): some levels place a tune as a looping sound at one spot
+ * (the Tower's realm entrances: dreams3b at the Dream realm, organ2, drums; the Temple's organist). The game plays it
+ * over the level music. While one is heard, the level music goes down by as much as that tune is loud, so walking up
+ * to an entrance crossfades into its tune and walking away brings the music back. The sounds are known by 16 bytes
+ * of their data (as GT_SNDLOG and tools/vbk_names.py: the buffer's data + 36 = the bank's VAGp record + 84). */
+static const uint8_t song_sig[][16] = {
+    {0xb9,0xd8,0x4e,0x00,0x10,0x91,0x20,0x15,0xdc,0xaa,0x53,0x01,0x0a,0x99,0x29,0x80},   /* TOWAMB/DESERT dreams3b */
+    {0x2b,0xf3,0x44,0x00,0xb9,0x21,0x2a,0xa5,0xc3,0x0c,0xc9,0x00,0x7a,0xa1,0x10,0x09},   /* TOWAMB organ2 */
+    {0xe7,0x00,0x35,0x00,0x83,0x47,0x30,0xab,0xb1,0x55,0x43,0x0a,0xa9,0x1a,0x04,0x03},   /* TOWAMB/FOREST drums */
+    {0x95,0xff,0x27,0x00,0x8c,0xa0,0x99,0x3b,0xb7,0xa7,0x18,0x08,0x12,0x9d,0x06,0x4a},   /* CATH organist */
+};
+static int voice_song(const Voice *v) {
+    if (!v->data || v->bytes < 64) return 0;
+    for (size_t i = 0; i < sizeof song_sig / sizeof song_sig[0]; i++)
+        if (!memcmp(g_mem + v->data + 36, song_sig[i], 16)) return 1;
+    return 0;
+}
+static float g_music_duck = 1.0f;   /* gain on the level music, eased toward its target each mix call */
+static void music_duck_update(int n) {
+    static int on = -1, gen = -1; extern int g_rs_gen;
+    if (gen != g_rs_gen) { gen = g_rs_gen; const char *e = getenv("GT_MUSICFADE"); on = !(e && *e == '0'); }
+    float loud = 0;
+    if (on)
+        for (int i = 0; i < g_nvoices; i++) {
+            const Voice *v = &g_voices[i];
+            if (!v->playing || !v->song) continue;
+            float g = 0.5f * (db_gain(v->volume + v->bin_vol[0]) + db_gain(v->volume + v->bin_vol[1]));
+            if (g > loud) loud = g;
+        }
+    float k = loud * 2.5f; if (k > 1) k = 1;   /* a tune at -8 dB or louder takes the music all the way down */
+    float target = 1.0f - 0.9f * k;
+    float a = (float)n / (OUT_RATE * 0.6f); if (a > 1) a = 1;   /* about 0.6 s to settle */
+    g_music_duck += (target - g_music_duck) * a;
+    static int lg = -1; if (lg < 0) { const char *e = getenv("GT_MUSLOG"); lg = e && *e == '1'; }
+    static double last; double now = sched_now_100ns() / 1e7;
+    if (lg && now - last > 1.0 && (loud > 0 || g_music_duck < 0.99f)) { last = now; LOG("[mus] fade: tune %.2f music %.2f\n", loud, g_music_duck); }
+}
+
 static void mix_voice(Voice *v, float *out, int n) {
     uint32_t frames = fmt_frames(&v->fmt, v->bytes);
     if (!v->data || !frames) { v->playing = 0; return; }
     uint32_t rate = v->freq ? v->freq : v->fmt.rate;
     double step = (double)rate / OUT_RATE;
-    float gm = g_vol_gain[voice_is_music(v) ? 0 : 1];
+    float gm = voice_is_music(v) ? g_vol_gain[0] * g_music_duck : g_vol_gain[1];
     float gl = db_gain(v->volume + v->bin_vol[0]) * gm, gr = db_gain(v->volume + v->bin_vol[1]) * gm;
     for (int i = 0; i < n; i++) {
         if (v->pos >= frames) {
@@ -256,6 +295,7 @@ static void mix(int16_t *dst, int n) {
     static float acc[2 * OUT_FRAMES];
     memset(acc, 0, sizeof(float) * 2 * n);
     EnterCriticalSection(&g_lock);
+    music_duck_update(n);
     for (int i = 0; i < g_nvoices; i++)
         if (g_voices[i].playing) mix_voice(&g_voices[i], acc, n);
     mix_stream(acc, n);
@@ -493,6 +533,16 @@ int dsound_hle(X86Context *c, uint32_t va) {
     EnterCriticalSection(&g_lock);
     Voice *v = voice_of(ARG(0));
     uint32_t eax = 0;
+    {   /* GT_MUSLOG=1 (test): the music buffers' volume / bins / play / stop calls */
+        static int ml = -1; if (ml < 0) { const char *e = getenv("GT_MUSLOG"); ml = e && *e == '1'; }
+        if (ml && voice_is_music(v) && va != 0xD5A9E && va != 0xD5ABA)
+            LOG("[mus] t=%.2f %05X buf %08X a1 %08X a2 %08X a3 %08X (vol %d bins %d %d playing %d)\n", sched_now_100ns() / 1e7, va, ARG(0),
+                ARG(1), ARG(2), ARG(3), v->volume, v->bin_vol[0], v->bin_vol[1], v->playing);
+        if (ml && voice_is_music(v) && va == 0xD5A46 && ARG(1)) {
+            uint32_t mb = ARG(1), n = RD32(mb), pr = RD32(mb + 4);
+            for (uint32_t i = 0; i < n && i < 8 && pr; i++) LOG("[mus]   bin %u vol %d\n", RD32(pr + i * 8), (int32_t)RD32(pr + i * 8 + 4));
+        }
+    }
     switch (va) {
     case 0xD5A2A: /* SetVolume(this, LONG) */
         v->volume = (int32_t)ARG(1);
@@ -511,6 +561,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
         v->looping = (ARG(3) & DSBPLAY_LOOPING) != 0;
         if (ARG(3) & DSBPLAY_FROMSTART) v->pos = 0;
         v->playing = 1;
+        v->song = voice_song(v);
         {   /* GT_SNDLOG=1: which sound starts (its first 16 data bytes name it: tools/vbk_names.py) */
             static int sl = -1; if (sl < 0) { const char *e = getenv("GT_SNDLOG"); sl = e && *e == '1'; }
             if (sl && v->data && v->bytes >= 64) { const uint8_t *q = g_mem + v->data + 36;

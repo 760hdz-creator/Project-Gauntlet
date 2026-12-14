@@ -1911,7 +1911,13 @@ static struct { float M[16], vp[4], zs[4]; Surface *rt; ZSurface *zs_s; int pers
 static ID3D11PixelShader *stain_ps; static ID3D11BlendState *stain_bs; static ID3D11DepthStencilState *stain_ds;
 static ID3D11RasterizerState *stain_rs; static int stain_failed;
 
+/* a new level: the old level's pools are gone (checked when one is added and when they are drawn: one epoch for both) */
+static void stain_epoch_check(void) {
+    extern int g_level_epoch; static int epoch = -1;
+    if (epoch != g_level_epoch) { g_stain_n = g_stain_next = 0; epoch = g_level_epoch; }
+}
 void gpu_gore_stain(float x, float y, float z, float size) {
+    stain_epoch_check();
     int i = g_stain_n < STAIN_MAX ? g_stain_n++ : (g_stain_next++ % STAIN_MAX);
     g_stain[i].p[0] = x; g_stain[i].p[1] = y; g_stain[i].p[2] = z; g_stain[i].size = size;
     g_stain[i].seed = (float)((i * 7919 + (int)(x * 13.0f) + (int)(z * 7.0f)) & 1023) / 37.0f;
@@ -1936,8 +1942,7 @@ static const char *stain_ps_src =
     "}\n";
 
 static void gore_draw_stains(void) {
-    {   extern int g_level_epoch; static int epoch = -1;   /* a new level: the old level's pools are gone */
-        if (epoch != g_level_epoch) { if (epoch >= 0) g_stain_n = g_stain_next = 0; epoch = g_level_epoch; } }
+    stain_epoch_check();
     if (!g_stain_n || !g_st.rt || !g_st.zs_s || stain_failed) return;
     if (!stain_ps) {
         ID3DBlob *b = compile(stain_ps_src, "ps_5_0");

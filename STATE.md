@@ -2794,3 +2794,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - #14 steady rule: shorts >= 2 clears steady, and steady is not set while VA_PAUSED (0x1343A8). Ice route with a pause
   (icS, input_rt_Ip.txt with B to close the menu): no empty water frames after the pause (icR before: 2-frame gaps for ~3 s).
 - Stereo restore line seen in icQ..icS: "[prefs] restored sfx 128 music 128 stereo 0".
+- Follow-up: one stain epoch (stain_epoch_check, called on add and on draw): before, the draw side missed the Tower ->
+  realm change while no pools existed and wiped the realm's first pool. HUD off checked mid-level (out/shots_hoff
+  f04500): no panels, no native HUD, item wheel still drawn (it is outside draw_hud). Tower stray text: every log in out/
+  has only "Tower" in the title zone, so the user's case is fixed by rule (prefix + 45-frame lock), not reproduced.
+  Stains under frame generation were already checked in 0.2.13 (ip_rec_stain, GT_IPSAME 0.0000).

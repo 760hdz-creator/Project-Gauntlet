@@ -174,8 +174,10 @@ cat > "$dir/gauntlet.sh" <<'EOF'
 # Starts Project Gauntlet from its folder; the log goes to out/gauntlet.log. Settings: settings.ini.
 # Online play (Windows and Linux players together): --host [players 2..4], --join <join code or address>, or
 # --online (asks with zenity dialogs). The host's join code is shown (and in out/netcode.txt) until everyone is in.
+# A player who can't get in gives the host their own code (shown when joining); the host runs --letin <code>.
 cd -- "$(dirname -- "$0")" || exit 1
 mkdir -p out
+if [ "${1:-}" = --letin ]; then echo "${2:-}" >> out/netpeers.txt; exit 0; fi
 export DXVK_LOG_PATH=out DXVK_STATE_CACHE_PATH=out GT_INSTALLED=1
 [ ! -f out/gauntlet.log ] || mv -f out/gauntlet.log out/gauntlet-previous.log
 gui=0
@@ -206,7 +208,17 @@ case "${1:-}" in
         if [ $gui = 1 ]; then zenity --info --title "Play Online" --width 420 --text "$msg" 2>/dev/null; else printf "$msg\n"; fi
     ) &
     ;;
---join) export GT_NET="join:${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+--join) export GT_NET="join:${2:-}"; shift; [ $# -gt 0 ] && shift
+    rm -f out/netcode.txt
+    (   # this PC's own code, for the host's --letin when the router keeps the host's packets out
+        i=0
+        while [ $i -lt 20 ] && ! grep -q '^mycode=.' out/netcode.txt 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
+        mine=$(sed -n 's/^mycode=//p' out/netcode.txt 2>/dev/null)
+        [ -n "$mine" ] || exit 0
+        msg="If joining takes long, give the host your code: $mine\n(the host runs: gauntlet.sh --letin $mine)"
+        if [ $gui = 1 ]; then zenity --info --title "Play Online" --width 420 --text "$msg" 2>/dev/null; else printf "$msg\n"; fi
+    ) &
+    ;;
 esac
 exec ./gauntlet "$@" 2>out/gauntlet.log
 EOF

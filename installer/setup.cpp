@@ -48,7 +48,7 @@ enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
        ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
-       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
+       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_ONLINE, PG_COUNT };
 #define WM_APP_STATUS (WM_APP + 1)
@@ -908,10 +908,12 @@ static void NetPoll() {
         size_t e = nc.find(L'\n', at);
         std::wstring line = nc.substr(at, e == std::wstring::npos ? std::wstring::npos : e - at);
         if (!line.compare(0, 5, L"code=")) code = line.substr(5);
+        if (!line.compare(0, 7, L"mycode=") && line.size() > 7) code = L"\x01" + line.substr(7);
         if (!line.compare(0, 4, L"lan=")) lan = line.substr(4);
         at = e == std::wstring::npos ? nc.size() : e + 1;
     }
-    if (!code.empty()) SetDlgItemTextW(g_wnd, ID_NET_CODE, (L"Join code: " + code).c_str());
+    if (!code.empty() && code[0] == L'\x01') SetDlgItemTextW(g_wnd, ID_NET_CODE, (L"Your code: " + code.substr(1)).c_str());
+    else if (!code.empty()) SetDlgItemTextW(g_wnd, ID_NET_CODE, (L"Join code: " + code).c_str());
     std::wstring log = ReadSmall(g_instDir + L"\\out\\gauntlet.log", 16384), last;
     for (size_t k = log.rfind(L"[net] "); k != std::wstring::npos;) {
         size_t e = log.find(L'\n', k);
@@ -926,6 +928,7 @@ static void NetPoll() {
         g_netProc = nullptr;
         KillTimer(g_wnd, 2);
         SetDlgItemTextW(g_wnd, ID_NET_CODE, L"");
+        SetDlgItemTextW(g_wnd, ID_NET_STATUS, L"The game has ended.");
     }
 }
 static bool StartNetGame(bool host, const std::wstring& target) {
@@ -1542,6 +1545,26 @@ static bool LauncherCommand(HWND h, int id, int code) {
             MessageBoxW(h, (L"Could not start " + g_instDir + L"\\gauntlet.exe.").c_str(), kAppName, MB_OK | MB_ICONERROR);
         return true;
     }
+    case ID_NET_LETIN: {   // runtime net.c reads out\netpeers.txt every half second while it waits for players
+        wchar_t a[200] = L"";
+        GetDlgItemTextW(h, ID_NET_PEER, a, 200);
+        std::string line;
+        for (wchar_t* q = a; *q; q++) if (*q > 32 && *q < 127) line += (char)*q;
+        if (line.empty()) return true;
+        line += "\r\n";
+        HANDLE f = CreateFileW((g_instDir + L"\\out\\netpeers.txt").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                               OPEN_ALWAYS, 0, nullptr);
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD w = 0;
+            WriteFile(f, line.data(), (DWORD)line.size(), &w, nullptr);
+            CloseHandle(f);
+        }
+        SetDlgItemTextW(h, ID_NET_PEER, L"");
+        return true;
+    }
+    case ID_NET_STOP:   // the game waits for players with no window of its own: this ends it
+        if (g_netProc) TerminateProcess(g_netProc, 1);
+        return true;
     case ID_NET_COPY: {
         wchar_t c[64] = L"";
         GetDlgItemTextW(h, ID_NET_CODE, c, 64);
@@ -1981,10 +2004,15 @@ static void CreateLauncherControls() {
         static const Choice kPlayers[] = {{L"2 players", L"2"}, {L"3 players", L"3"}, {L"4 players", L"4"}};
         MakeCombo(ID_NET_PLAYERS, kPlayers, 3, cx, t + 186, cw);
         SendDlgItemMessageW(g_wnd, ID_NET_PLAYERS, CB_SETCURSEL, 0, 0);
-        Make(L"BUTTON", L"Host", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_HOST, x, t + 240, 200, 52, g_smallFont);
+        Make(L"BUTTON", L"Host", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_HOST, x, t + 240, 160, 48, g_smallFont);
+        // a guest's own code, for routers that only let packets in after this PC sent to them (runtime net.c punch_poll)
+        HWND peer = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_NET_PEER, x + 180, t + 244, fw - 330, 40);
+        SendMessageW(peer, EM_SETCUEBANNER, TRUE, (LPARAM)L"A player's code, if they can't get in");
+        Make(L"BUTTON", L"Let in", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_LETIN, x + fw - 140, t + 240, 140, 48, g_smallFont);
         Make(L"STATIC", L"", SS_LEFT, ID_NET_CODE, x, t + 310, fw - 140, 44, g_titleFont);
         Make(L"BUTTON", L"Copy", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_COPY, x + fw - 120, t + 310, 120, 44, g_smallFont);
-        Make(L"STATIC", L"", SS_LEFT, ID_NET_STATUS, x, t + 362, fw, 96, g_smallFont);
+        Make(L"STATIC", L"", SS_LEFT, ID_NET_STATUS, x, t + 362, fw - 140, 96, g_smallFont);
+        Make(L"BUTTON", L"Stop", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_STOP, x + fw - 120, t + 362, 120, 44, g_smallFont);
         Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_NET_ADDR, x, t + 556, fw - 220, 40);
         Make(L"BUTTON", L"Join", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_JOIN, x + fw - 200, t + 552, 200, 48, g_smallFont);
         back(PG_ONLINE);

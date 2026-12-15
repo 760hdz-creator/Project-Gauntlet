@@ -62,7 +62,7 @@ typedef int SOCKET;
 #define MAXP        4
 #define CHUNK       1000
 
-enum { P_HELLO = 1, P_WELCOME, P_REJECT, P_FILE, P_FILEACK, P_START, P_INPUT, P_TICK, P_PING, P_PONG };
+enum { P_HELLO = 1, P_WELCOME, P_REJECT, P_FILE, P_FILEACK, P_START, P_INPUT, P_TICK, P_PING, P_PONG, P_PUNCH };
 
 typedef struct { uint8_t b[PAD_BYTES]; } Pad;
 
@@ -447,22 +447,30 @@ static int is_private(uint32_t ip_be) {
 }
 
 /* STUN Binding request from the game socket (so the answer is the mapping guests will use) */
-static int stun_query(struct sockaddr_in *pub) {
-    const char *srv = getenv("GT_NETSTUN");
-    if (srv && (!*srv || !strcmp(srv, "0"))) return 0;
-    char name[200]; snprintf(name, sizeof name, "%s", srv ? srv : "stun.l.google.com:19302");
+static struct sockaddr_in stun_srv;   /* the server of the last answer: keepalive target while the host waits */
+static int stun_srv_ok;
+
+static void stun_request(const struct sockaddr_in *to, uint8_t req[20]) {
+    put32(req, htonl(0x00010000u)); put32(req + 4, htonl(0x2112A442u));
+    static uint64_t seed;
+    if (!seed) seed = sched_wall_100ns() ^ ((uint64_t)local_ip() << 20);
+    for (int i = 8; i < 20; i++) { seed = seed * 6364136223846793005ull + 1442695040888963407ull; req[i] = (uint8_t)(seed >> 56); }
+    sendto(sock, (const char *)req, 20, 0, (const struct sockaddr *)to, sizeof *to);
+}
+
+/* the public address of the game socket as seen by STUN server `server` (host:port) */
+static int stun_one(const char *server, struct sockaddr_in *pub) {
+    char name[200]; snprintf(name, sizeof name, "%s", server);
     int sport = 3478;
     char *colon = strrchr(name, ':');
     if (colon) { *colon = 0; sport = atoi(colon + 1); }
     struct sockaddr_in to;
     if (!resolve4(name, sport, &to)) { LOG("[net] STUN server %s not found\n", name); return 0; }
     uint8_t req[20], buf[600];
-    put32(req, htonl(0x00010000u)); put32(req + 4, htonl(0x2112A442u));
-    uint64_t seed = sched_wall_100ns() ^ ((uint64_t)local_ip() << 20);
-    for (int i = 8; i < 20; i++) { seed = seed * 6364136223846793005ull + 1442695040888963407ull; req[i] = (uint8_t)(seed >> 56); }
     uint64_t t0 = wall_ms(), last = 0;
+    stun_request(&to, req);
     while (wall_ms() - t0 < 2000) {
-        if (!last || wall_ms() - last >= 500) {
+        if (wall_ms() - last >= 500) {
             last = wall_ms();
             sendto(sock, (const char *)req, 20, 0, (const struct sockaddr *)&to, sizeof to);
         }
@@ -481,6 +489,7 @@ static int stun_query(struct sockaddr_in *pub) {
                 if (type == 0x0020) { p ^= 0x2112; ip ^= 0x2112A442u; }
                 memset(pub, 0, sizeof *pub);
                 pub->sin_family = AF_INET; pub->sin_port = htons(p); pub->sin_addr.s_addr = htonl(ip);
+                stun_srv = to; stun_srv_ok = 1;
                 return 1;
             }
             at += 4 + ((al + 3) & ~3);
@@ -488,6 +497,70 @@ static int stun_query(struct sockaddr_in *pub) {
     }
     LOG("[net] no answer from the STUN server %s\n", name);
     return 0;
+}
+
+/* Public address and the router's kind of NAT, from two STUN servers on different networks (GT_NETSTUN=<host:port>
+ * for one server of your own, GT_NETSTUN=0 for none). Returns 0 (no answer), 1 (the router gives one public port for
+ * every destination: friends can get in, by code or both-way codes) or 2 (a new port per destination, "symmetric"
+ * NAT: only UPnP, a forwarded port or a VPN works). */
+static int stun_query(struct sockaddr_in *pub) {
+    const char *srv = getenv("GT_NETSTUN");
+    if (srv && (!*srv || !strcmp(srv, "0"))) return 0;
+    if (srv) return stun_one(srv, pub);
+    struct sockaddr_in second;
+    if (!stun_one("stun.l.google.com:19302", pub)) return stun_one("stun.cloudflare.com:3478", pub);
+    struct sockaddr_in keep = stun_srv;
+    int two = stun_one("stun.cloudflare.com:3478", &second);
+    stun_srv = keep;
+    if (two && (second.sin_port != pub->sin_port || second.sin_addr.s_addr != pub->sin_addr.s_addr)) return 2;
+    return 1;
+}
+
+/* Hole punching: a router lets packets in from an address only after this PC has sent to it. The host sends small
+ * packets to the guests whose codes it was given (GT_NETPEERS=<code or ip:port>,..., or lines added to
+ * out/netpeers.txt while it waits: the launcher's "Let in"), while those guests keep sending HELLO: both routers open. */
+static struct sockaddr_in punch[8];
+static int npunch;
+static void punch_add(const char *t) {
+    while (*t == ' ' || *t == '\t') t++;
+    char v[200]; snprintf(v, sizeof v, "%s", t);
+    for (int k = (int)strlen(v) - 1; k >= 0 && (v[k] == '\r' || v[k] == '\n' || v[k] == ' '); k--) v[k] = 0;
+    if (!v[0] || npunch >= 8) return;
+    struct sockaddr_in a;
+    int ok = 0;
+    if (!strchr(v, '.') && !strchr(v, ':')) ok = parse_code(v, &a);
+    else {
+        char h[200]; snprintf(h, sizeof h, "%s", v);
+        int pp = 27450; char *c = strrchr(h, ':');
+        if (c) { *c = 0; pp = atoi(c + 1); }
+        ok = resolve4(h, pp, &a);
+    }
+    if (!ok) { LOG("[net] not a code or address: %s\n", v); return; }
+    for (int i = 0; i < npunch; i++) if (same_addr(&punch[i], &a)) return;
+    punch[npunch++] = a;
+    LOG("[net] letting in %s:%d\n", inet_ntoa(a.sin_addr), ntohs(a.sin_port));
+}
+static void punch_poll(void) {
+    static uint64_t last_read, last_send, last_keep;
+    uint64_t now = wall_ms();
+    if (!last_read) {
+        const char *e = getenv("GT_NETPEERS");
+        if (e) { char b[600]; snprintf(b, sizeof b, "%s", e); for (char *q = strtok(b, ","); q; q = strtok(NULL, ",")) punch_add(q); }
+    }
+    if (now - last_read >= 500) {
+        last_read = now;
+        FILE *f = fopen("out/netpeers.txt", "r");
+        if (f) { char line[200]; while (fgets(line, sizeof line, f)) punch_add(line); fclose(f); }
+    }
+    if (npunch && now - last_send >= 200) {
+        last_send = now;
+        uint8_t p[8]; put32(p, NET_MAGIC); p[4] = P_PUNCH; p[5] = p[6] = p[7] = 0;
+        for (int i = 0; i < npunch; i++) send_to(&punch[i], p, 8);
+    }
+    if (stun_srv_ok && now - last_keep >= 15000) {   /* keep the router's mapping of the game port alive */
+        last_keep = now;
+        uint8_t req[20]; stun_request(&stun_srv, req);
+    }
 }
 
 /* TCP with time limits (the router's UPnP web server) */
@@ -696,6 +769,7 @@ static void host_announce(int port) {
     struct sockaddr_in pub;
     int mapped = upnp_map(port, &ext);
     int stun = stun_query(&pub);
+    int symmetric = stun == 2;
     uint32_t lan = local_ip();
     struct in_addr li; li.s_addr = lan;
     char lan_s[40]; snprintf(lan_s, sizeof lan_s, "%s", inet_ntoa(li));
@@ -709,14 +783,17 @@ static void host_announce(int port) {
     if (mapped && ext && is_private(ext))
         LOG("[net] the router's internet address %s is a private one: your provider shares it (CGNAT), codes may fail\n",
             inet_ntoa(*(struct in_addr *)&ext));
-    if (stun && !mapped && ntohs(pub.sin_port) != port)
-        LOG("[net] the router changes the port (%d -> %d): friends can't join by code; forward UDP port %d to %s by hand, "
-            "or play over Tailscale / ZeroTier / Radmin VPN\n", port, ntohs(pub.sin_port), port, lan_s);
+    if (symmetric && !mapped)
+        LOG("[net] this router gives a new port for every destination (symmetric NAT): codes can't work here; forward "
+            "UDP port %d to %s by hand, or play over Tailscale / ZeroTier / Radmin VPN\n", port, lan_s);
+    else if (stun && !mapped)
+        LOG("[net] if a friend can't get in with the code, they send you their own code: paste it under Let in\n");
     if (code[0]) LOG("[net] JOIN CODE %s (%s; on this network: %s:%d)\n", code, how, lan_s, port);
     else LOG("[net] no join code (no internet address found); on this network: %s:%d\n", lan_s, port);
     CreateDirectoryA("out", NULL);
     FILE *f = fopen("out/netcode.txt", "w");
-    if (f) { fprintf(f, "code=%s\nlan=%s:%d\nupnp=%d\n", code, lan_s, port, mapped); fclose(f); }
+    if (f) { fprintf(f, "code=%s\nlan=%s:%d\nupnp=%d\nnat=%s\n", code, lan_s, port, mapped, symmetric ? "symmetric" : stun ? "open" : "unknown"); fclose(f); }
+    remove("out/netpeers.txt");
 }
 
 static void host_setup(int port) {
@@ -790,6 +867,7 @@ static void host_setup(int port) {
                 do { int k = make_chunk(out, fi, off); send_to(&peer[i], out, k); off += CHUNK; } while (off < files[fi].size);
             }
         }
+        punch_poll();
         idle_ms(2);
     }
     /* input delay: the frames a pad needs to go guest -> host -> guest (round trip), plus one to spare */
@@ -815,6 +893,19 @@ static int guest_setup(const char *target, int port) {
     if (!strchr(target, '.') && !strchr(target, ':') && parse_code(target, &peer[0])) hport = ntohs(peer[0].sin_port);   /* a join code */
     else if (!resolve4(host, hport, &peer[0])) { LOG("[net] cannot find host %s\n", host); return 0; }
     peer_ok[0] = 1;
+    if (!is_private(peer[0].sin_addr.s_addr)) {   /* over the internet: this PC's own code, for the host's "Let in" */
+        struct sockaddr_in me;
+        int nat = stun_query(&me);
+        char mine_code[16] = "";
+        if (nat && !is_private(me.sin_addr.s_addr)) {
+            make_code(me.sin_addr.s_addr, ntohs(me.sin_port), mine_code);
+            LOG("[net] YOUR CODE %s (if joining takes long, give it to the host to paste under Let in)%s\n", mine_code,
+                nat == 2 ? "; this router gives a new port for every destination, so it may not work" : "");
+        }
+        CreateDirectoryA("out", NULL);
+        FILE *f = fopen("out/netcode.txt", "w");
+        if (f) { fprintf(f, "mycode=%s\n", mine_code); fclose(f); }
+    }
     LOG("[net] joining %s:%d\n", inet_ntoa(peer[0].sin_addr), hport);
     uint8_t buf[1500], out[400];
     int welcomed = 0; uint32_t have = 0, total_files = 0;
@@ -849,7 +940,10 @@ static int guest_setup(const char *target, int port) {
                 while (*line) {
                     char *nl = strchr(line, '\n'); if (!nl) break; *nl = 0;
                     char *eq = strchr(line, '=');
-                    if (eq && !strncmp(line, "GT_", 3)) { *eq = 0; env_set(line, eq + 1); }
+                    if (eq) {   /* only the gameplay settings: never paths or anything else a host could misuse */
+                        *eq = 0;
+                        for (int k = 0; sim_keys[k]; k++) if (!strcmp(line, sim_keys[k])) { env_set(line, eq + 1); break; }
+                    }
                     line = nl + 1;
                 }
                 LOG("[net] joined as player %d of %d (input delay %d, %u hard disk files)\n", my_slot + 1, nplayers,

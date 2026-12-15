@@ -595,6 +595,7 @@ static void rs_menu_install(void) {
 
 int gt_options_action(uint32_t action) {
     if (action != RS_ACTION) return 0;
+    if (net_active()) return 1;   /* netplay: settings stay the host's, and nothing could close the page again */
     uint32_t port = RD32(0x1368F4u);
     invui_rs_toggle(port < 4 ? (int)port : 0);
     return 1;

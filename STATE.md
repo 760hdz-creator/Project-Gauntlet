@@ -2840,3 +2840,28 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   hashes out/sha0215.txt, all 9 downloads match. Android kit + Linux package from G:\gt-old\wsl_rel0215.sh (WSL);
   old kit kept as dist/_cache/android-kit-0214. NOT TESTED as a package: no setup --iso / zip --prepare run and no
   Linux game run for 0.2.15 (each feature was run in the dev build before).
+
+## 2026-12-14 NETPLAY (branch `netplay`, local, NOT pushed)
+- User: online play with direct IP + codes (no server of ours, Dolphin-style), crossplay Windows + Linux; then "use that
+  one repo to see how they do online so we can make one like it" = meathax/gauntletdarkleg (no license: ideas only).
+  Theirs: host-authoritative lockstep (guests send inputs, host broadcasts one input set per tick, late input = last pad
+  repeated, no stall), input delay 2 ticks (0..8), drop-in join via state snapshot, LAN discovery UDP 47891, direct IP,
+  public lobbies through Epic Online Services, desync hash check. RexLiveless (rexglue 360 Guide) is not usable here.
+- DONE (commit ff2e70a): deterministic mode GT_DET=1 (det.c, sched.c, kernel.c, dsound.c ring, fs.c file times,
+  detmath.c + runtime/src/musl for x87 transcendental ops, culling fixed at g_cull_x 1/3 g_cull_zoom 0.5, Linux
+  path-not-found, Linux float flags). Frame hook gt_frame_end (lift.py patch at 95FFB). Proof: route
+  out/input_char-1_60.txt, two Windows copies identical, Windows vs WSL Linux identical for 143 hash lines (t 175 s).
+- Test kit (scratchpad, recreate if gone): copies in out/dettest/<n>/ (game junction, out/hdd from
+  out/dettest/hdd_template: a fresh hdd quick-reboots once, HalReturnToFirmware(2)); env GT_DET=1 GT_DETHASH=60
+  GT_NOHOSTPAD=1 GT_NOAUDIO=1 GT_GOD=1 GT_MAXLEVEL=1 GT_NODRAW=1 GT_INPUT=@route. Linux: WSL ~/gt/src-np (rsync),
+  ~/gt/lifted-np, build ~/gt/bl-np (build_linux.sh --lifted), run dir ~/gt/run-np. Use MSYS_NO_PATHCONV=1 for wsl.
+- Debug tools: GT_DETHASH=n, GT_DETDUMP=f,.. + tools/detdiff.py, GT_DETWATCH=hex,.. (per-slice change log),
+  GT_FNTRACE=t1,t2 (needs GT_LIFT_FNCOUNT=1 debug lift; first differing call between two traces).
+- Oracle after the change: 863 pass / 54 fail / 173 skip; fails are DSOUND HLE stubs ("hle") plus 1C9D2, 90012,
+  B7F20, C67B0 (st0 nan vs inf), C6E90 + C9290 (known). Not compared against an old baseline yet.
+- NEXT: net.c transport (UDP, Winsock/BSD), host-authoritative lockstep at gt_frame_end with 2-frame delay and late
+  fill, input latched per frame at XInputGetState (session ports, XGetDeviceChanges from the session), handshake
+  (XBE SHA, VERSION, lifted hash, sim settings: GT_FPS GT_ITEMFIX GT_GORE GT_DRAWDIST cheats), host sends saves
+  (UDATA) to a scratch hdd, UPnP + STUN codes, LAN discovery, launcher Host/Join. Version 1: everyone joins before
+  boot (no mid-game join: no savestates). Host UIs that write guest memory (item wheel, favourites, shop, settings
+  page) must run from synced input or be off online. EOS lobbies need the user's own Epic developer account.

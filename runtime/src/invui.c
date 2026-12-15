@@ -4503,7 +4503,8 @@ int invui_wheel_input(int port, int16_t rx, int16_t ry, int lb, int rb, int r3) 
     int shown = n - start;
     if (shown > INVUI_WHEEL_PAGE) shown = INVUI_WHEEL_PAGE;
     /* items sit clockwise from 12 o'clock; stick up = screen up */
-    float ang = atan2f(fx, fy);                                     /* 0 = up, clockwise positive */
+    double gt_atan2(double, double);                                /* musl (detmath.c): same bits on every OS (netplay) */
+    float ang = (float)gt_atan2(fx, fy);                            /* 0 = up, clockwise positive */
     if (ang < 0.0f) ang += 6.283185307f;
     int k = (int)floorf(ang / (6.283185307f / (float)shown) + 0.5f) % shown;
     if (slots[start + k] != sel) set_selection(pl_va, mi_va, slots[start + k]);

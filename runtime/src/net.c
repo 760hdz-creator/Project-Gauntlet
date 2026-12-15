@@ -583,6 +583,7 @@ void net_init(void) {
 /* ------------------------------------------------------------------ frames */
 
 int net_active(void) { return g_net != 0; }
+int gt_net_skip_movie(void) { return g_net != 0; }
 int net_players(void) { return nplayers; }
 int net_out_of_sync(void) { return out_of_sync; }
 

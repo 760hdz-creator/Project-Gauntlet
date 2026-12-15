@@ -1216,6 +1216,11 @@ SOURCE_PATCHES = [
     # frame boundary of deterministic mode and netplay (state hashes, input exchange).
     (0x95FB0, "L_00095FFB:;\n    WR32((uint32_t)(0x148218u), (uint32_t)(eax));",
      "L_00095FFB:;\n    WR32((uint32_t)(0x148218u), (uint32_t)(eax)); gt_frame_end();", 1),
+    # B1750 (movie player) returns at once when any_level (2FC60) says a pad holds a button. In netplay pads change
+    # only at frame ends and movies have none, so nobody could skip one: gt_net_skip_movie (runtime net.c) answers
+    # "held" for every PC alike, and movies are skipped in netplay.
+    (0xB1750, "L_000B1783:;\n    { uint32_t r = (uint32_t)(eax & eax);",
+     "L_000B1783:;\n    if (gt_net_skip_movie()) eax = 1u;\n    { uint32_t r = (uint32_t)(eax & eax);", 1),
     (0x7A9E0, "eax = (uint32_t)(RD32((uint32_t)(0xBEB238u)));",
      "eax = (uint32_t)(((RD32(0x13439Cu) >> 1) - ((RD32(0x13439Cu) - RD32(0xBEB238u)) >> 1)) << 1);", 1),
     # 602A0 (DoOptions): confirming "Quit Game?" sets [BCDC40] = 1 and the game returns to the title screen.

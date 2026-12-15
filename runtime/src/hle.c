@@ -805,6 +805,7 @@ int input_glyph(int port, int guest, char text[8]) {
 /* exit test cheat: F8 held (window focused) or a scripted "exit" event active.
  * Returns 0 (off), 1 (nearest exit) or 0x10000 | exit number. */
 static int exit_cheat(void) {
+    if (net_active()) return 0;   /* netplay: it would run on one PC only */
     if (n_script < 0) script_init();
     double now = sched_now_100ns() / 1e7;
     for (int i = 0; i < n_script; i++)

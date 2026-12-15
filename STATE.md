@@ -2918,3 +2918,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - NEXT: the real two-network test with the user (host here, guest on a phone hotspot or a friend: code, then guest code
   + Let in if needed). Optional: on-screen OUT OF SYNC, LAN discovery, delay formula for GT_FPS=30, first boot on an
   empty hdd in netplay, README + homepage card when the user says push.
+
+- RELEASED v0.2.16 (2026-12-14 about 10:25 PM, GitLab + forge + GitHub): netplay merged to main (ff, tag v0.2.16 =
+  39bed03), README "Online play (beta)" section + badge + What works row, notes out/notes0216.md (beta warning),
+  hashes out/sha0216.txt, all 9 downloads match. Linux + Android kit via G:\gt-old\wsl_rel0216.sh. Homepage card
+  updated and deployed (forge-infra commit pushed). STILL OPEN: the real two-network test with the user.

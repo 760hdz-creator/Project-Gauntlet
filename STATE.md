@@ -2884,3 +2884,23 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   net_init (host date thrown away; harmless) -> pass via GT_DETEPOCH or drop. (5) codes: STUN from the game socket,
   UPnP short lease + delete on exit, both sides exchange codes for punching; symmetric NAT -> point to Tailscale/
   ZeroTier; real NAT test needs the user (second network). Movies can't be skipped in netplay (pads latch at frame ends).
+- DONE after the advisor list (commits bc2b250, 0773ad0, 9eb4971, 9549daf):
+  (1) host fills a player only after FILL_MS of total silence; a slower (loading) PC is waited for; INPUT carries the
+  guest's next-needed frame, TICK windows start there; host never runs > RING/2 ahead. Tests: GT_NETSTALL=900:2000
+  (sending) and 600:3000:1 (silent) both stay in sync. (2) delay = ceil(min RTT / 16.7 ms) + 1, 2..8, from PING/PONG
+  during file transfer, sent in START (and TICK byte 7); GT_NETDELAY fixes it. GT_NETLAG=40 GT_NETLOSS=5 both ways:
+  delay 8, in sync. (3) drawing + audio on, item wheel opened/turned (out/dettest/input_netwheel.txt, Tower; watch
+  BCD960/BCD964 identical): in sync. The "audio desync" was the exit test cheat (F8 / scripted exit): off in netplay.
+  Leak checks: only GT_VBLANKHZ changes the game (added to sim_keys); GT_WIDESCREEN GT_CULL GT_ZOOMCULL GT_INTERP
+  GT_MUSICFADE GT_FG GT_ZOOM do not. Wheel uses gt_atan2 (musl). (4) epoch: host date via GT_DETEPOCH. Movies are
+  skipped in netplay (lift.py B1750 patch, gt_net_skip_movie). (5) join codes: 10 chars Crockford base32 of public
+  IPv4:port (XXXXX-XXXXX), out/netcode.txt; UPnP (SSDP on the internet-facing interface: WSL/Hyper-V adapters broke it;
+  AddPortMapping 1 h lease, retry permanent, GetExternalIPAddress, DeletePortMapping atexit), tested against a fake IGD
+  (scratchpad fakeigd.py); this house's router has no UPnP (only a Sony TV answers SSDP). STUN from the game socket
+  (stun.l.google.com:19302, GT_NETSTUN, GT_NETUPNP=0, GT_NETCODEONLY=1 test). Warnings for port-changing NAT and CGNAT.
+  Launcher: Windows PLAY ONLINE page (setup.cpp: StartNetGame, NetPoll timer 2 reads out/netcode.txt + last [net] log
+  line; compiled -fsyntax-only, NOT run yet); Linux gauntlet.sh --host [n] / --join <code> / --online (zenity), desktop
+  action Play Online (tested --host in WSL).
+- STILL OPEN: real two-network NAT test (needs the user + a second network, e.g. phone hotspot); launcher page not run
+  (build with installer/build.py, needs packaging); two-way hole punching (guest code too) not done; LAN discovery not
+  done; no mid-game join (no savestates); README/homepage not updated (branch not pushed: wait for "push").

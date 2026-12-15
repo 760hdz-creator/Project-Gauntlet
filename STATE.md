@@ -2904,3 +2904,17 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - STILL OPEN: real two-network NAT test (needs the user + a second network, e.g. phone hotspot); launcher page not run
   (build with installer/build.py, needs packaging); two-way hole punching (guest code too) not done; LAN discovery not
   done; no mid-game join (no savestates); README/homepage not updated (branch not pushed: wait for "push").
+- 2026-12-14 late (commit 20b7a34 + this): guests apply only sim_keys from WELCOME (a host could otherwise set paths:
+  GT_WAVDUMP etc.); RECOMP SETTINGS menu item does nothing in netplay (gt_options_action). Guest codes + hole punching:
+  guest STUNs its socket, logs "YOUR CODE", writes out/netcode.txt mycode=; host reads GT_NETPEERS / out/netpeers.txt
+  (launcher "Let in", gauntlet.sh --letin) every 500 ms and sends P_PUNCH every 200 ms; STUN keepalive every 15 s while
+  waiting; NAT kind from Google + Cloudflare STUN (this house: "open" = endpoint-independent, punchable). Launcher:
+  Let in + Stop (TerminateProcess). Leak checks all clean: GT_HUDSTYLE GT_RADAR GT_HITFLASH GT_LETTERBOX GT_FX
+  GT_SMOOTH GT_PBR GT_REFLECT GT_SCALE (plus the earlier list); sim-key defaults are constants (no per-PC values).
+  Shop in netplay OK (route out/dettest/input_shop2.txt: out/input_shop.txt needed one more "down" since the RECOMP
+  SETTINGS menu item exists; shop opened t=75, tabs + buy, 114/114 in sync, drawing + audio on). Launcher preview:
+  scratchpad lprev/prev2.ps1 (PrintWindow of the launcher only, window moved to the 2nd monitor; posts WM_COMMAND
+  276 = ID_PG_ONLINE): main menu with PLAY ONLINE and the Play Online page look right.
+- NEXT: the real two-network test with the user (host here, guest on a phone hotspot or a friend: code, then guest code
+  + Let in if needed). Optional: on-screen OUT OF SYNC, LAN discovery, delay formula for GT_FPS=30, first boot on an
+  empty hdd in netplay, README + homepage card when the user says push.

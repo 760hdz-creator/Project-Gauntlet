@@ -2865,3 +2865,22 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   (UDATA) to a scratch hdd, UPnP + STUN codes, LAN discovery, launcher Host/Join. Version 1: everyone joins before
   boot (no mid-game join: no savestates). Host UIs that write guest memory (item wheel, favourites, shop, settings
   page) must run from synced input or be off online. EOS lobbies need the user's own Epic developer account.
+- DONE (commit 72dc06d): net.c transport. GT_NET=host (GT_NETPORT 27450, GT_NETPLAYERS 2, GT_NETDELAY 2) /
+  GT_NET=join:<addr[:port]>. Handshake HELLO (build id) / WELCOME (slot, players, delay, sim_keys) / FILE chunks of the
+  host's hdd folder incl. empty dirs + p0.bin, zero-run packed, into out/nethdd (g_hdd_root) / START. Per frame: own pad
+  (20 bytes: guest 18 + host LB/RB/L3/R3 bits, hle_net_sample = fill_state without wheel/shop/settings) sent for
+  f+1+delay, host makes sets final (fill with last pad after 150 ms), TICK packets carry 8 frames; net_round sends
+  keepalives every 50 ms (movies have no frame ends). Hash in every packet, logs "in sync" once / "OUT OF SYNC".
+  hle.c net_fill_state runs the item wheel + shop on session pads; settings page (F1, L3+R3) off in netplay; no
+  quick-reboot relaunch in netplay (kernel.c). Proof: Win+Win loopback, Linux host + Win guest 66/66 hashes, Win host +
+  Linux guest 62/62, guest START joins P2 on both. netrun.py (scratchpad) runs copies with per-copy env (n:KEY=VAL).
+- Known gaps (advisor review, do in this order): (1) possible hang: host fills ahead of a slow-but-alive guest, guest
+  then needs a tick outside the 8-frame resend window forever -> guest sends its next-needed frame, host resends from
+  there; don't fill for a peer that is still sending (loading). Test with a GT_NETSTALL=f:ms hook. (2) latency: D=2
+  needs RTT < 33 ms; measure RTT during file transfer, delay = ceil(RTT/16.7)+1 (max 8), send delay in START; add
+  GT_NETLAG/GT_NETLOSS test hooks in send_to (80 ms / 5 %). (3) run a crossplay pair with audio + drawing on and the
+  wheel/shop scripted; check sim_keys leaks (GT_VBLANKHZ GT_HDMOVIES GT_WIDESCREEN GT_ASPECT GT_ZOOM GT_CULL GT_INTERP
+  GT_FG GT_PRESENT GT_MUSICFADE) by single-key det runs. (4) epoch: det_init resets g_det_epoch to the default after
+  net_init (host date thrown away; harmless) -> pass via GT_DETEPOCH or drop. (5) codes: STUN from the game socket,
+  UPnP short lease + delete on exit, both sides exchange codes for punching; symmetric NAT -> point to Tailscale/
+  ZeroTier; real NAT test needs the user (second network). Movies can't be skipped in netplay (pads latch at frame ends).

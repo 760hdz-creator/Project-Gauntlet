@@ -17,7 +17,7 @@
 [![Latest release](https://img.shields.io/gitea/v/release/8gramlabs/Project-Gauntlet?gitea_url=https%3A%2F%2Fgit.8gramlabs.com&color=8A2BE2&label=latest)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
 [![60 fps](https://img.shields.io/badge/60_fps-default-success)](#whats-new)
 [![Multiplayer](https://img.shields.io/badge/multiplayer-local_4_players-blue)](#whats-new)
-[![Netplay](https://img.shields.io/badge/online_netplay-coming_soon-lightgrey)](#whats-new)
+[![Netplay](https://img.shields.io/badge/online_netplay-beta-orange)](#online-play-beta)
 
 This project is free, and it stays free. I work on it in my free time. If you'd like to support that, you can leave a tip on Ko-fi. Donations are completely optional and don't unlock anything.
 
@@ -57,6 +57,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Controls](#controls)
 - [Item wheel](#item-wheel)
 - [Shop](#shop)
+- [Online play (beta)](#online-play-beta)
 - [Settings](#settings)
 - [Lighting](#lighting)
 - [Fog, motion blur and colour](#fog-motion-blur-and-colour)
@@ -76,6 +77,7 @@ Everything here is optional or can be switched off in the launcher.
 - **HD and widescreen.** Sharp picture at your monitor's resolution, and widescreen shows more of the level.
 - **Smooth 60 fps.** The game speed stays the same.
 - **Up to 4 players** on one screen, with almost any controller.
+- **Online play (beta).** Up to 4 players on different PCs, Windows and Linux together. Share a join code, no account and no server. [More](#online-play-beta)
 - **New lighting (optional).** Torches and spells light the rooms, with real ray-traced shadows on RTX-class cards. [More](#lighting)
 - **Materials (optional).** Stone floors get a wet sheen and metal catches the light of torches. [More](#materials)
 - **Water reflections (optional).** Water, ice water, slime and lava mirror what stands at their edge and glint under torches and crystals. [More](#water-reflections)
@@ -297,6 +299,43 @@ Each player gets their own shop, so up to 4 players can shop at once.
 | Leave | B | Circle | X |
 
 **Classic inventory** in the launcher also brings back the original shop.
+
+<a id="online-play-beta"></a>
+## Online play (beta)
+
+> [!WARNING]
+> Online play is **new and in beta**. It works in our tests, but it has not been tried on many home networks yet. If
+> it fails, please open an issue and attach `out\gauntlet.log` from both PCs.
+
+Up to 4 players, each on their own PC. Windows and Linux players can play together. No account, and no server of
+ours: the PCs talk to each other directly. Every PC runs the game, and only the controller presses travel, so it
+needs very little bandwidth.
+
+**Host** (Windows launcher: **PLAY ONLINE**):
+1. Pick the number of players and click **Host**.
+2. Send your friends the **join code** (`XXXXX-XXXXX`). The **Copy** button puts it on the clipboard.
+3. The game starts when everyone is in.
+
+**Join:** paste the host's code (or their IP address) under **Join a game** and click **Join**.
+
+**Code doesn't work?** Many home routers only let a player in after the host has sent to them. The player who can't
+get in sees **Your code** in their launcher: they send it to the host, who pastes it under **Let in**. If that fails
+too, the host forwards UDP port **27450** to their PC in the router, or everyone uses a free VPN like
+[Tailscale](https://tailscale.com) or [ZeroTier](https://www.zerotier.com) and joins with the host's VPN address.
+Players on the same network join with the host's local address (shown in the launcher).
+
+**Linux:** `./gauntlet.sh --online` asks with dialogs (needs zenity). Or `./gauntlet.sh --host 2`,
+`./gauntlet.sh --join <code>`, and on the host `./gauntlet.sh --letin <code>`. Right click the game in your
+applications menu for **Play Online**.
+
+Good to know:
+- Everyone needs the **same version** of Project Gauntlet.
+- Everyone joins **before** the game starts. Joining a game that is running is not possible yet.
+- The host's saves and gameplay settings (60 fps, cheats, item wheel, gore and so on) are used by everyone. Your own
+  saves are not touched. Graphics settings stay your own.
+- Movies are skipped online. The in-game RECOMP SETTINGS page is closed while playing online.
+- The input delay adjusts to the distance between players (about 33 ms on a home network).
+- Not on Android yet.
 
 ## Settings
 
@@ -529,7 +568,7 @@ final boss and the ending.
 |---|---|
 | Windows, Linux, Android | Working |
 | 4 players on one screen | Working |
-| Online play | Coming |
+| Online play (Windows + Linux together) | Beta |
 | Sound, music, movies | Working |
 | HD textures, widescreen, 60 fps | Working |
 | Ray traced lighting, frame generation (Windows) | Working, new; tested on one graphics card |

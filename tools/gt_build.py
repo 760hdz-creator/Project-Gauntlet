@@ -35,7 +35,7 @@ CFLAGS = ["-O2", "-fno-tree-slp-vectorize", "-g", "-w", "-fno-strict-aliasing", 
 # the runtime's one C++ file (sl_up.cpp): compiled by the same clang (it goes by the file name), no C++ library needed
 CXXFLAGS = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
 LIBS = ["-l" + lib for lib in ("winmm", "user32", "gdi32", "d3d11", "dxgi", "dxguid", "d3dcompiler", "shlwapi", "winhttp",
-                               "shell32", "advapi32", "ole32", "windowscodecs")]
+                               "shell32", "advapi32", "ole32", "windowscodecs", "ws2_32")]
 
 
 def step(msg):

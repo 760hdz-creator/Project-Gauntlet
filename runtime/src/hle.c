@@ -39,6 +39,7 @@ static void host_xinput_init(void) {
 #define ERROR_DEVICE_NOT_CONNECTED_ 1167
 
 static uint32_t packet;
+int net_active(void); int net_players(void); void net_pad(int port, uint8_t *pad20);   /* net.c */
 
 /* ---- scripted input: GT_INPUT="t:button[:hold[:port]],..." (guest seconds; hold default 0.2; port 1-4, default 1) ----
  * buttons: up down left right start back a b x y black white lt rt lthumb rthumb,
@@ -599,6 +600,12 @@ int gt_options_action(uint32_t action) {
     return 1;
 }
 
+/* Netplay sampling (hle_net_sample): fill_state leaves out everything that changes the game from this PC's local input
+ * (item wheel, shop, RECOMP SETTINGS): net_filter_state applies the wheel and the shop to the session pads instead, the
+ * same on every PC. net_host_bits = the host buttons the wheel needs (LB 0x100, RB 0x200, L3 0x40, R3 0x80). */
+static int net_sampling;
+static uint16_t net_host_bits;
+
 /* XINPUT_STATE: dwPacketNumber, wButtons, bAnalogButtons[8] (A B X Y BLACK WHITE LT RT), sThumbLX LY RX RY */
 static void fill_state(uint32_t dst, int port) {
     HostState h;
@@ -632,7 +639,7 @@ static void fill_state(uint32_t dst, int port) {
     if (port >= 0 && port < 4) {
         static int both_prev[4];
         int both = (h.Gamepad.wButtons & 0x00C0) == 0x00C0;
-        if (both && !both_prev[port]) invui_rs_toggle(port);
+        if (both && !both_prev[port] && !net_active()) invui_rs_toggle(port);   /* netplay: settings stay the host's */
         both_prev[port] = both;
         if (both) h.Gamepad.wButtons &= (uint16_t)~0x00C0u;
     }
@@ -679,7 +686,8 @@ static void fill_state(uint32_t dst, int port) {
     int wheel_open = 0;
     int r3_free = 1;   /* as GITHUB #11's L3: a game button mapped to R3 (pad_map source 7) keeps R3; no favourites then */
     for (int i = 0; i < 14; i++) if (pad_map[i] == 7) r3_free = 0;
-    if (invui_enabled() && invui_wheel_input(port, h.Gamepad.sThumbRX, h.Gamepad.sThumbRY,
+    net_host_bits = (uint16_t)(h.Gamepad.wButtons & 0x03C0) | (r3_free ? 0 : 0x8000);
+    if (!net_sampling && invui_enabled() && invui_wheel_input(port, h.Gamepad.sThumbRX, h.Gamepad.sThumbRY,
                                              (h.Gamepad.wButtons & 0x0100) != 0, (h.Gamepad.wButtons & 0x0200) != 0,
                                              r3_free && (h.Gamepad.wButtons & 0x00C0) == 0x0080)) {   /* R3 alone (L3 + R3 = settings) */
         wheel_open = 1;
@@ -729,15 +737,15 @@ static void fill_state(uint32_t dst, int port) {
     }
     {   /* RECOMP SETTINGS page (invui.c): F1 opens / closes it; while open it takes every pad's input */
         static int f1_prev;
-        if (port == 0) { int f1 = (our_focus() && key(VK_F1)) || rs_key; if (f1 && !f1_prev) invui_rs_toggle(0); f1_prev = f1; }
-        if (invui_rs_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {
+        if (port == 0) { int f1 = (our_focus() && key(VK_F1)) || rs_key; if (f1 && !f1_prev && !net_active()) invui_rs_toggle(0); f1_prev = f1; }
+        if (!net_sampling && invui_rs_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {
             buttons = 0; memset(analog, 0, sizeof analog);
             h.Gamepad.sThumbLX = h.Gamepad.sThumbLY = h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0;
         }
     }
     /* GT_INVUI: on the shop screen this player's pad drives the HD shop (invui.c); the game's shop menu sees no
      * d-pad, stick, A/B/X/Y or shoulder input (invui_shop_tick presses its buttons for it). */
-    if (invui_enabled() && invui_shop_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {
+    if (!net_sampling && invui_enabled() && invui_shop_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {
         buttons &= (uint16_t)~0x000Fu;
         memset(analog, 0, sizeof analog);
         h.Gamepad.sThumbLX = h.Gamepad.sThumbLY = 0;
@@ -811,6 +819,7 @@ static uint32_t pad_reported;   /* the ports XGetDeviceChanges last reported as 
  * there, checked once a second, so a second player's pad shows up (and can join) as on the console.
  * GT_PADS=N (test aid, the launcher no longer sets it): ports 0..N-1, fixed. */
 static uint32_t pad_mask(void) {
+    if (net_active()) return (1u << net_players()) - 1;   /* netplay: one port per player in the session */
     static int n = -1;
     if (n < 0) {
         const char *e = getenv("GT_PADS");
@@ -835,6 +844,50 @@ static uint32_t pad_mask(void) {
 }
 static int pad_ok(uint32_t h) { return (h & ~3u) == PAD_HANDLE && (pad_mask() >> (h & 3) & 1); }
 
+/* Netplay (net.c): this PC's own pad, sampled once per frame (end of frame) and sent to the host: what port 0 would
+ * read here (controller 1, keyboard, scripted input). The game then reads every port from the host's input sets. */
+void hle_net_sample(uint8_t *pad20) {
+    static uint32_t scratch;
+    if (!scratch) scratch = karea_alloc(32);
+    uint32_t keep = packet;
+    net_sampling = 1;
+    fill_state(scratch, 0);
+    net_sampling = 0;
+    packet = keep;
+    memcpy(pad20, g_mem + scratch + 4, 18);
+    memcpy(pad20 + 18, &net_host_bits, 2);
+}
+
+/* Netplay: what the game reads for a port = that player's session pad, through the item wheel and the shop as
+ * fill_state does locally. dwPacketNumber counts reads per port (the same on every PC). */
+static void net_fill_state(uint32_t dst, int port) {
+    static uint32_t net_packet[4];
+    uint8_t p[20];
+    net_pad(port, p);
+    uint16_t hb; memcpy(&hb, p + 18, 2);
+    uint16_t buttons; memcpy(&buttons, p, 2);
+    uint8_t analog[8]; memcpy(analog, p + 2, 8);
+    int16_t lx, ly, rx, ry;
+    memcpy(&lx, p + 10, 2); memcpy(&ly, p + 12, 2); memcpy(&rx, p + 14, 2); memcpy(&ry, p + 16, 2);
+    int r3_free = !(hb & 0x8000);
+    if (invui_enabled() && invui_wheel_input(port, rx, ry, (hb & 0x0100) != 0, (hb & 0x0200) != 0,
+                                             r3_free && (hb & 0x00C0) == 0x0080)) {
+        if (r3_free && !(hb & 0x0040)) buttons &= (uint16_t)~0x0080u;
+        buttons &= (uint16_t)~0x000Cu;
+        rx = ry = 0;
+    }
+    if (invui_enabled() && invui_shop_input(port, buttons, analog, lx, ly)) {
+        buttons &= (uint16_t)~0x000Fu;
+        memset(analog, 0, sizeof analog);
+        lx = ly = 0;
+    }
+    WR32(dst, ++net_packet[port & 3]);
+    WR16(dst + 4, buttons);
+    memcpy(g_mem + dst + 6, analog, 8);
+    WR16(dst + 14, (uint16_t)lx); WR16(dst + 16, (uint16_t)ly);
+    WR16(dst + 18, (uint16_t)rx); WR16(dst + 20, (uint16_t)ry);
+}
+
 /* Options that last between sessions (GitHub/Reddit report: the audio volume reset at every start).
  * The options block is [BCDC20..BCDC3F]: +0 sfx volume, +4 music volume (0..255, default 0x80), +8 stereo, then the
  * other menu options. init_prefs (5DDA0) resets it at boot; the game reads T:\GameOptions.opt (same 32 bytes) only
@@ -842,7 +895,13 @@ static int pad_ok(uint32_t h) { return (h & ~3u) == PAD_HANDLE && (pad_mask() >>
  * gt_prefs_poll (every XInputGetState) writes the file when the block changes; gt_prefs_restore (end of init_prefs,
  * lift.py SOURCE_PATCHES) loads it, so the game's own loader reads the same values. */
 #define PREFS_VA   0xBCDC20u
-#define PREFS_FILE "out/hdd/p1/TDATA/4d57000e/GameOptions.opt"
+extern char g_hdd_root[32];   /* fs.c: out\\hdd, or the netplay copy */
+static const char *prefs_file(void) {
+    static char p[80]; snprintf(p, sizeof p, "%s/p1/TDATA/4d57000e/GameOptions.opt", g_hdd_root);
+    for (char *q = p; *q; q++) if (*q == '\\') *q = '/';
+    return p;
+}
+#define PREFS_FILE prefs_file()
 static uint8_t g_prefs[0x20];
 static int g_prefs_on;            /* 1 after init_prefs ran: the block holds real options */
 static uint64_t g_prefs_dirty;    /* time of the last unsaved change (0 = saved) */
@@ -1248,7 +1307,8 @@ void x86_hle(X86Context *c, uint32_t va) {
     case 0x10F3D8: { /* DWORD XInputGetState(HANDLE, PXINPUT_STATE) */
         uint32_t h = ARG(0);
         if (!pad_ok(h)) { ret_std(c, 2, ERROR_DEVICE_NOT_CONNECTED_); return; }
-        fill_state(ARG(1), (int)(h & 3));
+        if (net_active()) net_fill_state(ARG(1), (int)(h & 3));
+        else fill_state(ARG(1), (int)(h & 3));
         gt_prefs_poll();
         if ((h & 3) == 0) gt_teleport_poll();
         if ((h & 3) == 0) gt_cloud9_poll(c);

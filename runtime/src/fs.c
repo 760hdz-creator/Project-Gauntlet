@@ -33,10 +33,22 @@ typedef struct {
     int write_errors;
 } FsFile;
 
-#define SAVE_DIR "out\\hdd\\p1\\UDATA\\4d57000e"
+/* The hard disk folder. Netplay guests play on a copy of the host's (out\\nethdd, net.c), so their own saves stay
+ * untouched and every machine starts from the same files. */
+char g_hdd_root[32] = "out\\hdd";
+static char SAVE_DIR[64];
+static const char *save_dir(void) {
+    snprintf(SAVE_DIR, sizeof SAVE_DIR, "%s\\p1\\UDATA\\4d57000e", g_hdd_root);
+    return SAVE_DIR;
+}
 
+static int n_is_p0(const char *prefix) {
+    char p0[48]; snprintf(p0, sizeof p0, "%s\\p0", g_hdd_root);
+    return !strcmp(prefix, p0);
+}
 static int is_save_path(const char *host) {
-    return !_strnicmp(host, "out\\hdd\\p1\\UDATA\\", 17);
+    char p[64]; size_t n = (size_t)snprintf(p, sizeof p, "%s\\p1\\UDATA\\", g_hdd_root);
+    return !_strnicmp(host, p, n);
 }
 
 /* FILETIME -> local "YYYY-MM-DD HH:MM:SS". */
@@ -56,15 +68,17 @@ void fs_log_saves(void) {
 #else
     if (!getcwd(cwd, sizeof cwd)) strcpy(cwd, "?");
 #endif
-    LOG("[save] folder %s\\" SAVE_DIR "\n", cwd);
+    save_dir();
+    LOG("[save] folder %s\\%s\n", cwd, SAVE_DIR);
     WIN32_FIND_DATAA fd, gd;
-    HANDLE d = FindFirstFileA(SAVE_DIR "\\*", &fd);
+    char all[80]; snprintf(all, sizeof all, "%s\\*", SAVE_DIR);
+    HANDLE d = FindFirstFileA(all, &fd);
     int n = 0;
     if (d != INVALID_HANDLE_VALUE) {
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
             char pat[MAX_PATH], when[32];
-            snprintf(pat, sizeof pat, SAVE_DIR "\\%s\\Game.xsv", fd.cFileName);
+            snprintf(pat, sizeof pat, "%s\\%s\\Game.xsv", SAVE_DIR, fd.cFileName);
             HANDLE g = FindFirstFileA(pat, &gd);
             if (g != INVALID_HANDLE_VALUE) {
                 LOG("[save] found %s: Game.xsv %u bytes, written %s\n", fd.cFileName, (unsigned)gd.nFileSizeLow,
@@ -137,17 +151,17 @@ static int to_host(const char *gpath, char *host) {
         rest = p + 14;
     } else if (!_strnicmp(p, "\\Device\\Harddisk0\\Partition", 27)) {
         int n = atoi(p + 27);
-        snprintf(prefix, sizeof prefix, "out\\hdd\\p%d", n);
+        snprintf(prefix, sizeof prefix, "%s\\p%d", g_hdd_root, n);
         rest = p + 27;
         while (*rest >= '0' && *rest <= '9') rest++;
-        CreateDirectoryA("out\\hdd", NULL);
+        CreateDirectoryA(g_hdd_root, NULL);
         CreateDirectoryA(prefix, NULL);
     } else {
         return 0;
     }
-    if (!strcmp(prefix, "out\\hdd\\p0")) {
+    if (n_is_p0(prefix)) {
         /* Partition0 = raw disk start (config sectors, cache table): a zero-filled image file. */
-        strcpy(host, "out\\hdd\\p0.bin");
+        snprintf(host, MAX_PATH, "%s\\p0.bin", g_hdd_root);
         if (GetFileAttributesA(host) == INVALID_FILE_ATTRIBUTES) {
             HANDLE h = CreateFileA(host, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
             LARGE_INTEGER sz = {.QuadPart = 0x100000};

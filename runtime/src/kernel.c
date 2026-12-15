@@ -430,7 +430,7 @@ K(8, DbgPrint) {
  * the title. GT_INPUT runs just exit (a relaunch would replay the script). */
 K(49, HalReturnToFirmware) {
     LOG("[kernel] HalReturnToFirmware(%u)\n", ARG(0));
-    if (ARG(0) >= 1 && ARG(0) <= 3 && !getenv("GT_INPUT")) {
+    if (ARG(0) >= 1 && ARG(0) <= 3 && !getenv("GT_INPUT") && !getenv("GT_NET")) {   /* netplay: no relaunch (it would join again) */
 #ifndef _WIN32
         linux_relaunch();
 #else

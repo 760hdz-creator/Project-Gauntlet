@@ -1,5 +1,679 @@
-/* Netplay (lockstep over UDP): placeholder until the transport lands. */
+/* Netplay: up to 4 players on different PCs (Windows and Linux together), lockstep over UDP, no server.
+ *
+ * Every PC runs the whole game in deterministic mode (det.c), so the same inputs give the same frames everywhere; only
+ * controller states travel. The host decides each frame's inputs:
+ *   - every PC samples its own pad at the end of frame f and sends it for frame f + 1 + delay (2 frames ahead by
+ *     default, so the packet has 33 ms at 60 fps to arrive before it is needed)
+ *   - the host gathers them and sends the final input set of each frame to everyone; an input that has not arrived
+ *     FILL_MS after the host needed it is replaced by that player's last input (one slow PC never freezes the others)
+ *   - every PC, the host too, plays frame f + 1 only with the host's input set for it
+ * Packets carry the last 8 frames of inputs, so a lost packet is covered by the next one (no resends needed).
+ * Every 60 frames each PC adds a hash of the game's memory; a mismatch is reported as "out of sync".
+ *
+ * Start: everyone connects before the game boots (no joining a running game). The host sends its gameplay settings
+ * (set on the guests) and its hard disk folder (saves, options); guests play on that copy in out/nethdd, so their own
+ * saves are not touched.
+ *
+ *   GT_NET=host            host on GT_NETPORT (default 27450), wait for GT_NETPLAYERS players in all (default 2)
+ *   GT_NET=join:<address>  join a host: IPv4 address or name, optional :port
+ *   GT_NETDELAY=<frames>   input delay (default 2, 0..8; the host's value is used)
+ */
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+typedef int socklen_t;
+#define CLOSESOCK closesocket
+#else
+#include <windows.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <errno.h>
+typedef int SOCKET;
+#define INVALID_SOCKET (-1)
+#define CLOSESOCK close
+#endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "rt.h"
-void net_init(void) {}
-void net_round(void) {}
-void net_frame_end(uint32_t frame) { (void)frame; }
+
+#define NET_MAGIC   0x314E5447u   /* "GTN1" */
+#define NET_PROTO   1
+#define PAD_BYTES   20            /* XINPUT_GAMEPAD (buttons, 8 analog buttons, 4 thumb axes), host LB/RB/L3/R3 bits */
+#define REDUNDANT   8             /* frames of inputs per packet */
+#define RING        256           /* frames kept */
+#define FILL_MS     150
+#define DROP_MS     10000
+#define MAXP        4
+#define CHUNK       1000
+
+enum { P_HELLO = 1, P_WELCOME, P_REJECT, P_FILE, P_FILEACK, P_START, P_INPUT, P_TICK };
+
+typedef struct { uint8_t b[PAD_BYTES]; } Pad;
+
+int g_net;                              /* netplay on: 1 host, 2 guest */
+static SOCKET sock = INVALID_SOCKET;
+static int my_slot, nplayers = 2, delay = 2;
+static struct sockaddr_in peer[MAXP];   /* host: each guest's address (slot 1..); guest: peer[0] = the host */
+static int peer_ok[MAXP];
+static uint64_t peer_seen[MAXP];        /* wall time of the last packet from that slot */
+static Pad inbox[MAXP][RING];           /* host: inputs per slot per frame */
+static uint8_t inbox_has[MAXP][RING];
+static uint32_t inbox_frame[MAXP][RING];
+static Pad ticks[RING][MAXP];           /* final input sets */
+static uint32_t tick_frame[RING];       /* frame number held in that ring slot (0 = none) */
+static Pad last_pad[MAXP];
+static uint32_t produced;               /* host: highest frame whose input set is final */
+static Pad cur[MAXP];                   /* the input set of the frame being played */
+static uint32_t hashes_f[16]; static uint64_t hashes_v[16];   /* this PC's recent state hashes (frame % 60 == 0) */
+static int out_of_sync;
+static Pad mine[RING]; static uint32_t mine_frame[RING], mine_last;
+static uint32_t my_hash_f; static uint64_t my_hash;
+
+uint64_t det_state_hash(void);   /* det.c */
+extern char g_hdd_root[32];      /* fs.c */
+extern uint64_t g_det_epoch;     /* kernel.c */
+#ifndef _WIN32
+void linux_pump_events(void);
+#endif
+
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static uint32_t get32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+static uint64_t get64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static uint64_t wall_ms(void) { return sched_wall_100ns() / 10000; }
+
+static void env_set(const char *key, const char *val) {
+#ifdef _WIN32
+    _putenv_s(key, val);
+#else
+    if (val[0]) setenv(key, val, 1); else unsetenv(key);
+#endif
+}
+
+/* ------------------------------------------------------------------ sockets */
+
+static int net_open(int port) {
+#ifdef _WIN32
+    WSADATA w;
+    if (WSAStartup(MAKEWORD(2, 2), &w)) return 0;
+#endif
+    sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock == INVALID_SOCKET) return 0;
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(sock, (struct sockaddr *)&a, sizeof a)) { LOG("[net] cannot use UDP port %d\n", port); return 0; }
+    int big = 1 << 20;
+#ifdef _WIN32
+    u_long nb = 1; ioctlsocket(sock, FIONBIO, &nb);
+    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, (const char *)&big, sizeof big);
+#else
+    fcntl(sock, F_SETFL, fcntl(sock, F_GETFL) | O_NONBLOCK);
+    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &big, sizeof big);
+#endif
+    return 1;
+}
+
+static void send_to(const struct sockaddr_in *to, const uint8_t *p, int n) {
+    sendto(sock, (const char *)p, n, 0, (const struct sockaddr *)to, sizeof *to);
+}
+
+static int recv_from(uint8_t *buf, int cap, struct sockaddr_in *from) {
+    for (;;) {
+        socklen_t fl = sizeof *from;
+        int n = (int)recvfrom(sock, (char *)buf, cap, 0, (struct sockaddr *)from, &fl);
+        if (n < 0) {
+#ifdef _WIN32
+            if (WSAGetLastError() == WSAECONNRESET) continue;   /* an ICMP "port unreachable" from an earlier send */
+#endif
+            return 0;
+        }
+        if (n >= 8 && get32(buf) == NET_MAGIC) return n;
+    }
+}
+
+static int same_addr(const struct sockaddr_in *a, const struct sockaddr_in *b) {
+    return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
+}
+
+static void idle_ms(int ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    usleep((useconds_t)ms * 1000);
+    linux_pump_events();
+#endif
+}
+
+/* ------------------------------------------------------------------ session setup */
+
+/* Settings that change the game itself: every PC must use the host's. */
+static const char *const sim_keys[] = {
+    "GT_FPS", "GT_ITEMFIX", "GT_FLOORFIX", "GT_GORE", "GT_GORESCALE", "GT_DRAWDIST", "GT_GOD", "GT_MAXLEVEL",
+    "GT_CRYSTALS", "GT_BOSSHP", "GT_BOSSTIMER", "GT_UNLOCK", "GT_POWERUPS", "GT_ALLCHARS", "GT_GOLD", "GT_RUNES",
+    "GT_SHARDS", "GT_SKIPCLOUD9", "GT_QUIT", "GT_INVUI", "GT_WHEELFAV", "GT_TELEPORT", NULL };
+
+static const char *build_id(void) {
+#ifdef GT_VERSION
+    return GT_VERSION "/net2";
+#else
+    return "dev/net2";
+#endif
+}
+
+/* The host's hard disk folder as a list of files (path relative to the root, '/' separated); p0.bin (zeros) is not
+ * sent packed (zero runs). */
+typedef struct { char path[160]; uint8_t *data; uint32_t size; } NetFile;
+static NetFile *files; static int nfiles;
+
+static void add_file(const char *rel, const char *full) {
+    FILE *f = fopen(full, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n < 0 || n > (8 << 20)) { fclose(f); return; }
+    NetFile *nf = realloc(files, sizeof *files * (size_t)(nfiles + 1));
+    if (!nf) { fclose(f); return; }
+    files = nf;
+    NetFile *e = &files[nfiles++];
+    snprintf(e->path, sizeof e->path, "%s", rel);
+    uint8_t *raw = malloc((size_t)n + 1);
+    e->size = 0; e->data = NULL;
+    if (raw && fread(raw, 1, (size_t)n, f) == (size_t)n) {
+        /* zero-run packing (p0.bin is 1 MB of almost only zeros): raw size(4), then pairs of zero count(4), literal
+         * count(4), literal bytes */
+        uint8_t *z = malloc((size_t)n * 9 / 8 + 64);
+        if (z) {
+            uint32_t at = 4, i = 0; put32(z, (uint32_t)n);
+            while (i < (uint32_t)n) {
+                uint32_t zs = i;
+                while (i < (uint32_t)n && !raw[i]) i++;
+                uint32_t ls = i, zr = 0;
+                while (i < (uint32_t)n) {   /* a literal ends where 16 zeros in a row start */
+                    if (!raw[i]) { if (++zr == 16) { i -= 15; break; } } else zr = 0;
+                    i++;
+                }
+                put32(z + at, ls - zs); put32(z + at + 4, i - ls); memcpy(z + at + 8, raw + ls, i - ls);
+                at += 8 + (i - ls);
+            }
+            e->data = z; e->size = at;
+        }
+    }
+    free(raw);
+    fclose(f);
+}
+
+/* guest: unpack a received file; NULL if it is broken */
+static uint8_t *unpack(const uint8_t *z, uint32_t zn, uint32_t *out_n) {
+    if (zn < 4) return NULL;
+    uint32_t n = get32(z), at = 4, o = 0;
+    if (n > (8u << 20)) return NULL;
+    uint8_t *raw = calloc(n + 1, 1);
+    if (!raw) return NULL;
+    while (at + 8 <= zn) {
+        uint32_t zr = get32(z + at), lit = get32(z + at + 4); at += 8;
+        if (zr > n - o || lit > n - o - zr || lit > zn - at) { free(raw); return NULL; }
+        o += zr; memcpy(raw + o, z + at, lit); o += lit; at += lit;
+    }
+    *out_n = n;
+    return raw;
+}
+
+/* Folders go too, empty ones as well (a missing partition folder makes the game prepare the disk and reboot): a path
+ * ending in '/' with no data. */
+static void add_dir(const char *rel) {
+    NetFile *nf = realloc(files, sizeof *files * (size_t)(nfiles + 1));
+    if (!nf) return;
+    files = nf;
+    NetFile *e = &files[nfiles++];
+    snprintf(e->path, sizeof e->path, "%s/", rel);
+    e->size = 0; e->data = NULL;
+}
+
+static void scan_dir(const char *root, const char *rel) {
+    char dir[400];
+    snprintf(dir, sizeof dir, "%s%s%s", root, rel[0] ? "/" : "", rel);
+#ifdef _WIN32
+    char pat[420]; snprintf(pat, sizeof pat, "%s/*", dir);
+    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char r[300], full[720];
+        snprintf(r, sizeof r, "%s%s%s", rel, rel[0] ? "/" : "", fd.cFileName);
+        snprintf(full, sizeof full, "%s/%s", root, r);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { add_dir(r); scan_dir(root, r); }
+        else add_file(r, full);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    char hd[400]; snprintf(hd, sizeof hd, "%s", dir);
+    for (char *q = hd; *q; q++) if (*q == '\\') *q = '/';
+    DIR *d = opendir(hd);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char r[300], full[720]; struct stat st;
+        snprintf(r, sizeof r, "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
+        snprintf(full, sizeof full, "%s/%s", hd, e->d_name);
+        if (stat(full, &st)) continue;
+        if (S_ISDIR(st.st_mode)) { add_dir(r); scan_dir(root, r); }
+        else add_file(r, full);
+    }
+    closedir(d);
+#endif
+}
+
+static void mkdirs_for(const char *path) {
+    char p[400]; snprintf(p, sizeof p, "%s", path);
+    for (char *q = p + 1; *q; q++) {
+        if (*q != '/') continue;
+        *q = 0; CreateDirectoryA(p, NULL); *q = '/';
+    }
+}
+
+/* Guest: empty out/nethdd (only what is below that folder) before the host's copy arrives. */
+static void clear_dir(const char *dir) {
+#ifdef _WIN32
+    char pat[420]; snprintf(pat, sizeof pat, "%s/*", dir);
+    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char full[720]; snprintf(full, sizeof full, "%s/%s", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { clear_dir(full); RemoveDirectoryA(full); }
+        else DeleteFileA(full);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char full[720]; struct stat st;
+        snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        if (lstat(full, &st)) continue;
+        if (S_ISDIR(st.st_mode)) { clear_dir(full); rmdir(full); } else unlink(full);
+    }
+    closedir(d);
+#endif
+}
+
+/* WELCOME: magic, type, slot, players, delay, epoch(8), file count(4), then "KEY=value\n" lines */
+static int make_welcome(uint8_t *p, int slot) {
+    put32(p, NET_MAGIC); p[4] = P_WELCOME; p[5] = (uint8_t)slot; p[6] = (uint8_t)nplayers; p[7] = (uint8_t)delay;
+    put64(p + 8, g_det_epoch); put32(p + 16, (uint32_t)nfiles);
+    int n = 20;
+    for (int i = 0; sim_keys[i] && n < 1300; i++) {
+        const char *v = getenv(sim_keys[i]);
+        n += snprintf((char *)p + n, (size_t)(1400 - n), "%s=%s\n", sim_keys[i], v ? v : "");
+    }
+    p[n] = 0;
+    return n + 1;
+}
+
+/* FILE chunk: magic, type, 0, 0, 0, file index(4), offset(4), size(4), path length(1), path, data (<= CHUNK) */
+static int make_chunk(uint8_t *p, int fi, uint32_t off) {
+    NetFile *e = &files[fi];
+    int pl = (int)strlen(e->path);
+    put32(p, NET_MAGIC); p[4] = P_FILE; p[5] = p[6] = p[7] = 0;
+    put32(p + 8, (uint32_t)fi); put32(p + 12, off); put32(p + 16, e->size); p[20] = (uint8_t)pl;
+    memcpy(p + 21, e->path, (size_t)pl);
+    uint32_t k = e->size - off < CHUNK ? e->size - off : CHUNK;
+    if (k) memcpy(p + 21 + pl, e->data + off, k);
+    return 21 + pl + (int)k;
+}
+
+static void host_setup(int port) {
+    const char *e = getenv("GT_NETPLAYERS");
+    nplayers = e ? atoi(e) : 2;
+    if (nplayers < 2) nplayers = 2;
+    if (nplayers > MAXP) nplayers = MAXP;
+    e = getenv("GT_NETDELAY");
+    delay = e ? atoi(e) : 2;
+    if (delay < 0) delay = 0;
+    if (delay > 8) delay = 8;
+    {   /* the session's date (what the game reads as the clock): the host's, whole seconds, sent to everyone */
+        FILETIME ft; GetSystemTimeAsFileTime(&ft);
+        g_det_epoch = ((uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000ull * 10000000ull;
+        env_set("GT_DETEPOCH", "");
+    }
+    scan_dir(g_hdd_root, "");
+    LOG("[net] hosting on UDP port %d for %d players (input delay %d frames, %d hard disk files)\n", port, nplayers,
+        delay, nfiles);
+    my_slot = 0;
+    int joined = 1;
+    uint32_t acked[MAXP] = {0};   /* per guest: 1 = welcome received, then 1 + files written */
+    uint64_t last_send = 0;
+    uint8_t buf[1500], out[1500];
+    for (;;) {
+        struct sockaddr_in from; int n;
+        while ((n = recv_from(buf, sizeof buf - 1, &from)) > 0) {
+            buf[n] = 0;
+            int s = -1;
+            for (int i = 1; i < MAXP; i++) if (peer_ok[i] && same_addr(&peer[i], &from)) s = i;
+            if (buf[4] == P_HELLO && s < 0) {
+                const char *id = (const char *)buf + 8;
+                if (buf[5] != NET_PROTO || strcmp(id, build_id())) {
+                    put32(out, NET_MAGIC); out[4] = P_REJECT; out[5] = out[6] = out[7] = 0;
+                    int k = 8 + snprintf((char *)out + 8, 300, "this PC runs %.60s, the host runs %s", id, build_id()) + 1;
+                    send_to(&from, out, k);
+                    LOG("[net] refused a player: version %.60s\n", id);
+                    continue;
+                }
+                if (joined >= nplayers) continue;
+                s = joined++;
+                peer[s] = from; peer_ok[s] = 1;
+                LOG("[net] player %d joined from %s:%d\n", s + 1, inet_ntoa(from.sin_addr), ntohs(from.sin_port));
+            }
+            if (s < 0) continue;
+            peer_seen[s] = wall_ms();
+            if (buf[4] == P_FILEACK && n >= 12) { uint32_t a = get32(buf + 8); if (a > acked[s]) acked[s] = a; }
+        }
+        int all_ready = joined == nplayers;
+        for (int i = 1; i < joined; i++) all_ready &= acked[i] >= (uint32_t)nfiles + 1;
+        if (all_ready) break;
+        if (wall_ms() - last_send >= 30) {   /* the welcome, then the files one by one, each guest at its own pace */
+            last_send = wall_ms();
+            for (int i = 1; i < joined; i++) {
+                if (acked[i] == 0) { int k = make_welcome(out, i); send_to(&peer[i], out, k); continue; }
+                int fi = (int)acked[i] - 1;
+                if (fi >= nfiles) continue;
+                uint32_t off = 0;
+                do { int k = make_chunk(out, fi, off); send_to(&peer[i], out, k); off += CHUNK; } while (off < files[fi].size);
+            }
+        }
+        idle_ms(2);
+    }
+    for (int i = 1; i < nplayers; i++) {   /* START (if all are lost, a guest also starts on the first frame inputs) */
+        put32(out, NET_MAGIC); out[4] = P_START; out[5] = (uint8_t)i; out[6] = (uint8_t)nplayers; out[7] = 0;
+        for (int k = 0; k < 5; k++) send_to(&peer[i], out, 8);
+    }
+    LOG("[net] all %d players in: starting\n", nplayers);
+}
+
+static int guest_setup(const char *target, int port) {
+    char host[256]; snprintf(host, sizeof host, "%s", target);
+    int hport = port;
+    char *colon = strrchr(host, ':');
+    if (colon) { *colon = 0; hport = atoi(colon + 1); }
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_DGRAM;
+    char ps[16]; snprintf(ps, sizeof ps, "%d", hport);
+    if (getaddrinfo(host, ps, &hints, &res) || !res) { LOG("[net] cannot find host %s\n", host); return 0; }
+    memcpy(&peer[0], res->ai_addr, sizeof peer[0]); peer_ok[0] = 1;
+    freeaddrinfo(res);
+    LOG("[net] joining %s:%d\n", inet_ntoa(peer[0].sin_addr), hport);
+    uint8_t buf[1500], out[400];
+    int welcomed = 0; uint32_t have = 0, total_files = 0;
+    uint8_t *fbuf = NULL, *got_map = NULL; uint32_t fsize = 0, fgot = 0; int fidx = -1; char fpath[200] = "";
+    uint64_t t0 = wall_ms(), last = 0;
+    for (;;) {
+        if (wall_ms() - t0 > 120000) { LOG("[net] no answer from the host in 2 minutes\n"); return 0; }
+        if (wall_ms() - last >= 100) {
+            last = wall_ms();
+            if (!welcomed) {
+                put32(out, NET_MAGIC); out[4] = P_HELLO; out[5] = NET_PROTO; out[6] = out[7] = 0;
+                int k = 8 + snprintf((char *)out + 8, 200, "%s", build_id()) + 1;
+                send_to(&peer[0], out, k);
+            } else {
+                put32(out, NET_MAGIC); out[4] = P_FILEACK; out[5] = out[6] = out[7] = 0; put32(out + 8, have + 1);
+                send_to(&peer[0], out, 12);
+            }
+        }
+        struct sockaddr_in from; int n;
+        while ((n = recv_from(buf, sizeof buf - 1, &from)) > 0) {
+            if (!same_addr(&from, &peer[0])) continue;
+            buf[n] = 0;
+            if (buf[4] == P_REJECT) { LOG("[net] the host refused: %s\n", buf + 8); return 0; }
+            if (buf[4] == P_WELCOME && !welcomed && n >= 20) {
+                welcomed = 1;
+                my_slot = buf[5]; nplayers = buf[6]; delay = buf[7];
+                if (my_slot < 1 || my_slot >= MAXP || nplayers > MAXP || delay > 8) return 0;
+                g_det_epoch = get64(buf + 8);
+                env_set("GT_DETEPOCH", "");
+                total_files = get32(buf + 16);
+                char *line = (char *)buf + 20;
+                while (*line) {
+                    char *nl = strchr(line, '\n'); if (!nl) break; *nl = 0;
+                    char *eq = strchr(line, '=');
+                    if (eq && !strncmp(line, "GT_", 3)) { *eq = 0; env_set(line, eq + 1); }
+                    line = nl + 1;
+                }
+                LOG("[net] joined as player %d of %d (input delay %d, %u hard disk files)\n", my_slot + 1, nplayers,
+                    delay, total_files);
+                snprintf(g_hdd_root, sizeof g_hdd_root, "out\\nethdd");
+                CreateDirectoryA("out", NULL); CreateDirectoryA("out/nethdd", NULL);
+                clear_dir("out/nethdd");
+                last = 0;
+            }
+            if (buf[4] == P_FILE && welcomed && n >= 21) {
+                uint32_t fi = get32(buf + 8), off = get32(buf + 12), size = get32(buf + 16); int pl = buf[20];
+                if (fi != have || n < 21 + pl || size > (8u << 20)) continue;
+                if (fidx != (int)fi) {
+                    free(fbuf); free(got_map);
+                    fidx = (int)fi; fsize = size; fgot = 0;
+                    fbuf = malloc(size + 1); got_map = calloc(size / CHUNK + 2, 1);
+                    if (!fbuf || !got_map) return 0;
+                    memcpy(fpath, buf + 21, (size_t)pl); fpath[pl] = 0;
+                }
+                uint32_t k = (uint32_t)(n - 21 - pl);
+                if (off <= fsize && k <= fsize - off && !got_map[off / CHUNK]) {
+                    memcpy(fbuf + off, buf + 21 + pl, k); got_map[off / CHUNK] = 1; fgot += k;
+                }
+                if (fgot >= fsize) {
+                    if (strstr(fpath, "..") || fpath[0] == '/' || fpath[0] == '\\' || strchr(fpath, ':')) {
+                        LOG("[net] bad file name from the host\n");
+                        return 0;
+                    }
+                    char full[300]; snprintf(full, sizeof full, "out/nethdd/%s", fpath);
+                    mkdirs_for(full);
+                    size_t fl = strlen(full);
+                    if (fl && full[fl - 1] != '/') {
+                        uint32_t rn = 0; uint8_t *raw = unpack(fbuf, fsize, &rn);
+                        if (!raw) { LOG("[net] broken file from the host: %s\n", fpath); return 0; }
+                        FILE *f = fopen(full, "wb");
+                        if (f) { fwrite(raw, 1, rn, f); fclose(f); }
+                        free(raw);
+                    }
+                    have++; fidx = -1; last = 0;
+                }
+            }
+            if ((buf[4] == P_START || buf[4] == P_TICK) && welcomed && have >= total_files) {
+                free(fbuf); free(got_map);
+                LOG("[net] starting\n");
+                return 1;
+            }
+        }
+        idle_ms(2);
+    }
+}
+
+void net_init(void) {
+    const char *e = getenv("GT_NET");
+    if (!e || !*e) return;
+    const char *ps = getenv("GT_NETPORT");
+    int port = ps ? atoi(ps) : 27450;
+    if (!strcmp(e, "host")) {
+        if (!net_open(port)) return;
+        g_net = 1;
+        host_setup(port);
+    } else if (!strncmp(e, "join:", 5)) {
+        if (!net_open(0)) return;
+        g_net = 2;
+        if (!guest_setup(e + 5, port)) { LOG("[net] netplay off\n"); g_net = 0; return; }
+    } else return;
+    env_set("GT_DET", "1");   /* det_init (right after us) turns deterministic mode on */
+    for (int s = 0; s < MAXP; s++) peer_seen[s] = wall_ms();
+    /* frames 1..delay+1 have no inputs from anyone yet: neutral */
+    for (uint32_t f = 1; f <= (uint32_t)delay + 1; f++) { tick_frame[f % RING] = f; memset(ticks[f % RING], 0, sizeof ticks[0]); }
+    produced = (uint32_t)delay + 1;
+    mine_last = produced;
+}
+
+/* ------------------------------------------------------------------ frames */
+
+int net_active(void) { return g_net != 0; }
+int net_players(void) { return nplayers; }
+int net_out_of_sync(void) { return out_of_sync; }
+
+/* hle.c: the pad the game reads for a port during this frame */
+void net_pad(int port, uint8_t *pad) {
+    if (port < 0 || port >= MAXP) { memset(pad, 0, PAD_BYTES); return; }
+    memcpy(pad, cur[port].b, PAD_BYTES);
+}
+
+static void hash_check(int slot, uint32_t f, uint64_t h) {
+    if (!f || out_of_sync) return;
+    int i = (int)((f / 60) % 16);
+    if (hashes_f[i] != f) return;
+    if (hashes_v[i] == h) {
+        static int said;
+        if (!said) { said = 1; LOG("[net] in sync with player %d at frame %u (checked every 60 frames)\n", slot + 1, f); }
+        return;
+    }
+    out_of_sync = 1;
+    LOG("[net] OUT OF SYNC with player %d at frame %u (%016llX here, %016llX there)\n", slot + 1, f,
+        (unsigned long long)hashes_v[i], (unsigned long long)h);
+}
+
+/* INPUT: magic, type, slot, count, newest frame(4), hash frame(4), hash(8), then count pads (newest first) */
+static void send_inputs(void) {
+    uint8_t p[24 + REDUNDANT * PAD_BYTES];
+    put32(p, NET_MAGIC); p[4] = P_INPUT; p[5] = (uint8_t)my_slot;
+    int k = 0;
+    for (; k < REDUNDANT && mine_last > (uint32_t)k && mine_frame[(mine_last - k) % RING] == mine_last - k; k++)
+        memcpy(p + 24 + k * PAD_BYTES, mine[(mine_last - k) % RING].b, PAD_BYTES);
+    p[6] = (uint8_t)k; p[7] = 0;
+    put32(p + 8, mine_last); put32(p + 12, my_hash_f); put64(p + 16, my_hash);
+    send_to(&peer[0], p, 24 + k * PAD_BYTES);
+}
+
+/* TICK: magic, type, players, count, newest frame(4), hash frame(4), hash(8), count x 4 pads (newest first) */
+static void send_ticks(void) {
+    uint8_t p[24 + REDUNDANT * MAXP * PAD_BYTES];
+    put32(p, NET_MAGIC); p[4] = P_TICK; p[5] = (uint8_t)nplayers;
+    int k = 0;
+    for (; k < REDUNDANT && produced > (uint32_t)k && tick_frame[(produced - k) % RING] == produced - k; k++)
+        memcpy(p + 24 + k * MAXP * PAD_BYTES, ticks[(produced - k) % RING], MAXP * PAD_BYTES);
+    p[6] = (uint8_t)k; p[7] = 0;
+    put32(p + 8, produced); put32(p + 12, my_hash_f); put64(p + 16, my_hash);
+    for (int s = 1; s < nplayers; s++) if (peer_ok[s]) send_to(&peer[s], p, 24 + k * MAXP * PAD_BYTES);
+}
+
+static void handle_packets(void) {
+    uint8_t buf[1500]; struct sockaddr_in from; int n;
+    while ((n = recv_from(buf, sizeof buf, &from)) > 0) {
+        if (g_net == 1 && buf[4] == P_INPUT && n >= 24) {
+            int s = buf[5], k = buf[6];
+            if (s < 1 || s >= nplayers || !peer_ok[s] || !same_addr(&from, &peer[s]) || n < 24 + k * PAD_BYTES) continue;
+            peer_seen[s] = wall_ms();
+            uint32_t newest = get32(buf + 8);
+            hash_check(s, get32(buf + 12), get64(buf + 16));
+            for (int i = 0; i < k; i++) {
+                uint32_t f = newest - (uint32_t)i;
+                if (f <= produced || f > produced + RING / 2) continue;   /* final already, or nonsense */
+                inbox_frame[s][f % RING] = f; inbox_has[s][f % RING] = 1;
+                memcpy(inbox[s][f % RING].b, buf + 24 + i * PAD_BYTES, PAD_BYTES);
+            }
+        } else if (g_net == 2 && buf[4] == P_TICK && n >= 24 && same_addr(&from, &peer[0])) {
+            int k = buf[6];
+            if (n < 24 + k * MAXP * PAD_BYTES) continue;
+            peer_seen[0] = wall_ms();
+            uint32_t newest = get32(buf + 8);
+            hash_check(0, get32(buf + 12), get64(buf + 16));
+            for (int i = 0; i < k; i++) {
+                uint32_t f = newest - (uint32_t)i;
+                if (!f || tick_frame[f % RING] == f) continue;
+                tick_frame[f % RING] = f;
+                memcpy(ticks[f % RING], buf + 24 + i * MAXP * PAD_BYTES, MAXP * PAD_BYTES);
+            }
+        }
+    }
+}
+
+/* Host: make the next frames' input sets final while every player's input is there; fill = make the next one final
+ * now, with the last known pad of anyone missing. */
+static void host_produce(int fill) {
+    for (;;) {
+        uint32_t f = produced + 1;
+        if (f > mine_last) return;   /* the host's own input sets how far ahead it can go */
+        int ready = 1;
+        for (int s = 1; s < nplayers; s++)
+            if (peer_ok[s] && !(inbox_has[s][f % RING] && inbox_frame[s][f % RING] == f)) ready = 0;
+        if (!ready && !fill) return;
+        Pad *t = ticks[f % RING];
+        memset(t, 0, sizeof ticks[0]);
+        t[0] = mine[f % RING];
+        for (int s = 1; s < nplayers; s++) {
+            if (peer_ok[s] && inbox_has[s][f % RING] && inbox_frame[s][f % RING] == f) last_pad[s] = inbox[s][f % RING];
+            if (peer_ok[s]) t[s] = last_pad[s];
+            inbox_has[s][f % RING] = 0;
+        }
+        tick_frame[f % RING] = f;
+        produced = f;
+        fill = 0;
+    }
+}
+
+/* det.c, every scheduler round: keep packets flowing while the game shows a movie or loads (no frame ends then), so
+ * nobody takes the silence for a lost player. */
+void net_round(void) {
+    if (!g_net) return;
+    static uint64_t last;
+    uint64_t now = wall_ms();
+    if (now - last < 50) return;
+    last = now;
+    handle_packets();
+    if (g_net == 1) send_ticks(); else send_inputs();
+}
+
+/* det.c gt_frame_end: frame f is over. Send this PC's pad for frame f + 1 + delay, then wait for frame f + 1's set. */
+void hle_net_sample(uint8_t *pad20);   /* hle.c: this PC's own pad (controller, keyboard, scripted input) */
+void net_frame_end(uint32_t f) {
+    if (!g_net) return;
+    uint32_t target = f + 1 + (uint32_t)delay;
+    Pad p; hle_net_sample(p.b);
+    mine[target % RING] = p; mine_frame[target % RING] = target; mine_last = target;
+    if (f % 60 == 0) {
+        my_hash_f = f; my_hash = det_state_hash();
+        hashes_f[(f / 60) % 16] = f; hashes_v[(f / 60) % 16] = my_hash;
+    }
+    uint32_t need = f + 1;
+    uint64_t t0 = wall_ms(), last_tx = 0;
+    int first = 1;
+    uint32_t sent_produced = produced;
+    for (;;) {
+        handle_packets();
+        if (g_net == 1) {
+            host_produce(wall_ms() - t0 >= FILL_MS && produced < need);
+            for (int s = 1; s < nplayers; s++)
+                if (peer_ok[s] && wall_ms() - peer_seen[s] > DROP_MS) {
+                    peer_ok[s] = 0;
+                    LOG("[net] player %d left (no packets for %d s)\n", s + 1, DROP_MS / 1000);
+                }
+        }
+        if (first || wall_ms() - last_tx >= 15 || (g_net == 1 && produced != sent_produced)) {
+            first = 0; last_tx = wall_ms(); sent_produced = produced;
+            if (g_net == 1) send_ticks(); else send_inputs();
+        }
+        if (tick_frame[need % RING] == need) break;
+        if (g_net == 2 && wall_ms() - peer_seen[0] > DROP_MS) {
+            LOG("[net] the host is gone (no packets for %d s): playing on alone\n", DROP_MS / 1000);
+            g_net = 0;
+            memset(cur, 0, sizeof cur);
+            return;
+        }
+        idle_ms(1);
+    }
+    memcpy(cur, ticks[need % RING], sizeof cur);
+}

@@ -464,7 +464,7 @@ static void gt_gore_poll(X86Context *c) {
             for (int j = 0; j < n; j++) {
                 float p[3]; memcpy(p, g_mem + en + 0x34u, 12);
                 float a = (float)j * 2.39996f + (float)i;
-                if (j) { p[0] += 1.2f * cosf(a); p[2] += 1.2f * sinf(a); }
+                if (j) { p[0] += 1.2f * (float)gt_cos(a); p[2] += 1.2f * (float)gt_sin(a); }   /* gt_*: same bits on every host (netplay) */
                 memcpy(g_mem + pos, p, 12);
                 uint32_t args[6] = { pos, 0, 0, 1, RD32(en), sw };
                 X86Context sub = *c;
@@ -1180,6 +1180,7 @@ void x86_hle(X86Context *c, uint32_t va) {
         return;
     }
     case 0xB1B72: /* DWORD GetTickCount(void): polled in timing loops, so it yields (above) */
+        sched_time_read();
         c->eax = (uint32_t)(sched_now_100ns() / 10000);
         {   /* GT_TICKLOG=1: histogram of GetTickCount callers every 10 s (timing research) */
             static int on = -1; static uint32_t ra[64], cnt[64]; static uint64_t next;

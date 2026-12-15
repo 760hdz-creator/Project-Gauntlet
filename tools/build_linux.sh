@@ -40,7 +40,7 @@ src=$root/runtime/src
 inc=(-I"$src/linux/include" -I"$dxvk_src/include/native/directx" -I"$dxvk_src/include/native/windows"
      -I"$vkd3d/include/vkd3d" -I"$sdl/include" -I"$root/recomp/include" -I"$src")
 # clang-cl (the Windows build) does not assume strict aliasing; neither do we.
-cflags=(-O2 -g -std=gnu11 -D_GNU_SOURCE -fno-strict-aliasing -fPIC -Wno-everything)
+cflags=(-O2 -g -std=gnu11 -D_GNU_SOURCE -fno-strict-aliasing -fwrapv -ffp-contract=off -fPIC -Wno-everything)
 [[ -n $version ]] && cflags+=(-DGT_VERSION="\"$version\"")
 
 objs=()
@@ -68,7 +68,8 @@ if [[ -n $lifted ]]; then
         o=$build/lifted-obj/$(basename "${f%.c}").o
         lobjs+=("$o")
         rm -f "$o"
-        "$cc" -O2 -fno-strict-aliasing -w -I"$build/include" -c "$f" -o "$o" &
+        # the same flags as the player build (tools/gt_build.py CFLAGS): netplay needs bit-identical floats everywhere
+        "$cc" -O2 -fno-tree-slp-vectorize -fno-strict-aliasing -fwrapv -ffp-contract=off -fno-math-errno -w -I"$build/include" -c "$f" -o "$o" &
         while [[ $(jobs -r | wc -l) -ge $jobs ]]; do wait -n || true; done
     done
     wait || true

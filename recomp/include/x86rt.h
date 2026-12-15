@@ -40,6 +40,9 @@ void x86_hook(X86Context *c, uint32_t va);   /* entry hook for recomp/hooks.txt 
 extern uint32_t g_frame_ms;   /* frame-end wait in ms when the tick clock is not running (runtime main.c) */
 uint32_t gt_frame_need(void); /* frame-end wait: ms from the last frame to the next tick boundary (lift.py) */
 void gt_fncount(uint32_t va);  /* debug lifts (GT_LIFT_FNCOUNT=1): count calls per function (runtime main.c) */
+/* runtime detmath.c: musl's sin/cos/tan/atan2/log2/exp2, the same bits on every host (netplay crossplay) */
+double gt_sin(double), gt_cos(double), gt_tan(double), gt_atan2(double, double), gt_log2(double), gt_exp2(double);
+void gt_frame_end(void);      /* once per frame, when 95FB0 stores the frame time (lift.py): deterministic mode, netplay */
 void gt_quit_game(void);      /* "Quit Game?" confirmed (lift.py SOURCE_PATCHES): exits unless GT_QUIT=title */
 void gt_floor_step(int phase, uint32_t esp);   /* 60 fps: player floor check on the 30 fps step (runtime hle.c) */
 void gt_item_step(int phase, uint32_t esp);    /* 60 fps: player item test on the 30 fps reach (runtime hle.c) */

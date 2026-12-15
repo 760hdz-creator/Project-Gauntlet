@@ -270,7 +270,13 @@ static void signal_event(uint32_t ev_handle) {
     if (ev) WR32(ev + 4, 1);
 }
 
-static uint64_t filetime(FILETIME t) { return ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime; }
+/* File times the guest sees. Deterministic mode (netplay): one fixed date for every file, because each machine copied,
+ * extracted or saved its files at other moments (save lists show these dates). */
+extern uint64_t g_det_epoch;
+static uint64_t filetime(FILETIME t) {
+    if (g_det) return g_det_epoch;
+    return ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;
+}
 
 /* ---- handlers ---- */
 #define K(name) static uint32_t k_##name(X86Context *c)

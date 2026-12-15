@@ -212,14 +212,20 @@ K(217, NtQueryVirtualMemory) {
 }
 
 /* time */
+uint64_t g_det_epoch;   /* deterministic mode: wall-clock date at guest time 0 (FILETIME units), the same on every peer */
 K(128, KeQuerySystemTime) {
     FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
+    sched_time_read();
+    if (g_det) {
+        uint64_t t = g_det_epoch + sched_now_100ns();
+        ft.dwLowDateTime = (DWORD)t; ft.dwHighDateTime = (DWORD)(t >> 32);
+    } else GetSystemTimeAsFileTime(&ft);
     WR32(ARG(0), ft.dwLowDateTime);
     WR32(ARG(0) + 4, ft.dwHighDateTime);
     return 0;
 }
 K(125, KeQueryInterruptTime) {
+    sched_time_read();
     uint64_t t = sched_now_100ns();
     c->edx = (uint32_t)(t >> 32);
     return (uint32_t)t;
@@ -666,8 +672,10 @@ K(153, KeSynchronizeExecution) {
     return sub.eax;
 }
 
+void kernel_tick(void);
 void kernel_poll(void) {
     uint64_t now = sched_now_100ns();
+    if (g_det) kernel_tick();
     static uint64_t next_vblank;
     if (now >= next_vblank) {
         static uint64_t period;
@@ -767,8 +775,9 @@ void kernel_init(void) {
     fs_register(handlers);
     sched_create_host_thread(dpc_thread);
     g_log_kernel = getenv("GT_KLOG") != NULL;
-    /* KeTickCount must advance while guest code spins on it without calling the kernel. */
-    CreateThread(NULL, 0, ticker, NULL, 0, NULL);
+    /* KeTickCount must advance while guest code spins on it without calling the kernel. Deterministic mode: it
+     * follows guest time in kernel_poll instead (a host thread would write it at wall-clock moments). */
+    if (!g_det) CreateThread(NULL, 0, ticker, NULL, 0, NULL);
 }
 
 void kernel_tick(void) {

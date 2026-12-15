@@ -110,11 +110,34 @@ static void *main_fiber;
 static GThread *threads, *current;
 static LARGE_INTEGER qpf, qpc0;
 
-uint64_t sched_now_100ns(void) {
+uint64_t sched_wall_100ns(void) {
     LARGE_INTEGER t;
     if (!qpf.QuadPart) { QueryPerformanceFrequency(&qpf); QueryPerformanceCounter(&qpc0); }
     QueryPerformanceCounter(&t);
     return (uint64_t)((double)(t.QuadPart - qpc0.QuadPart) * 1e7 / (double)qpf.QuadPart);
+}
+
+/* Deterministic mode (netplay, GT_DET=1): guest time is a counter that advances DET_QUANTUM per scheduler round, and
+ * slices end after a count of polling points instead of 1 ms. Every guest-visible clock (GetTickCount, KeTickCount,
+ * rdtsc, timers, the vblank, DSOUND cursors) reads sched_now_100ns, so two machines that get the same inputs run the
+ * same frames. sched_run paces the rounds so guest time follows wall time when the host keeps up. */
+int g_det;
+volatile uint64_t g_vtime;
+#define DET_QUANTUM 2500ull      /* 250 us of guest time per round */
+#define DET_SLICE   4096u        /* polling points per slice */
+static uint32_t det_calls, det_treads;
+int det_watching(void);                                   /* det.c */
+void det_slice_end(uint32_t kthread, uint32_t eip_hint);
+
+/* A guest clock read. Deterministic mode: guest time only moves between rounds, so a loop that waits on a clock would
+ * spin a whole slice per 250 us step; after a few clock reads in one slice the thread yields instead. */
+void sched_time_read(void) {
+    if (g_det && current && ++det_treads >= 16) gt_sched_yield();
+}
+
+uint64_t sched_now_100ns(void) {
+    if (g_det) return g_vtime;
+    return sched_wall_100ns();
 }
 
 GThread *sched_current(void) { return current; }
@@ -126,8 +149,10 @@ void sched_maybe_yield(void) {
     /* called on every MMIO read, kernel and HLE call: read the clock only every 32nd time (it was ~10% of the CPU
      * on a phone in busy scenes) */
     static uint32_t n;
-    if (!current || (++n & 31)) return;
-    if (sched_now_100ns() - slice_start >= 10000) gt_sched_yield();
+    if (!current) return;
+    if (g_det) { if (++det_calls >= DET_SLICE) gt_sched_yield(); return; }
+    if (++n & 31) return;
+    if (sched_wall_100ns() - slice_start >= 10000) gt_sched_yield();
 }
 uint32_t sched_thread_object(GThread *t) { return t->kthread; }
 
@@ -246,30 +271,46 @@ static void idle_sleep(void) {
 }
 #endif
 
+/* Deterministic mode pacing: guest time may run ahead of wall time by at most a round, then the host waits; when the
+ * host falls behind (slow frame, a netplay wait) rounds run back to back until guest time catches up, but never more
+ * than 100 ms of backlog (then the game runs slower instead of fast-forwarding). */
+static void det_pace(int idle_ok) {
+    static uint64_t base;   /* wall - guest at the start, moved forward when the backlog is dropped */
+    uint64_t wall = sched_wall_100ns();
+    if (!base) base = wall - g_vtime + 1;
+    int64_t ahead = (int64_t)(g_vtime + base) - (int64_t)wall;
+    if (ahead < -1000000) { base += (uint64_t)(-ahead - 1000000); ahead = -1000000; }
+    if (ahead > 0 && idle_ok) idle_sleep();
+    else if (ahead > 0) Sleep(0);
+}
+
 void sched_run(void) {
-    sched_now_100ns(); /* start the clock */
+    sched_wall_100ns(); /* start the clock */
     int idle_ok = !(getenv("GT_NOIDLE") && *getenv("GT_NOIDLE") == '1');
     main_fiber = ConvertThreadToFiber(NULL);
     for (;;) {
         int alive = 0;
-        uint64_t round_start = sched_now_100ns();
+        uint64_t round_start = sched_wall_100ns();
         for (GThread *t = threads; t; t = t->next) {
             if (t->state == T_DONE) continue;
             alive = 1;
             current = t;
-            slice_start = sched_now_100ns();
+            slice_start = sched_wall_100ns();
+            det_calls = det_treads = 0;
             SwitchToFiber(t->fiber);
             current = NULL;
+            if (g_det && det_watching()) det_slice_end(t->kthread, t->state == T_DONE ? 0 : RD32(t->ctx.esp));
             {   /* GT_SLICELOG=<ms>: log guest slices longer than ms (threads that do not reach a yield point) */
                 static int slicelog = -1;
                 if (slicelog < 0) { const char *e = getenv("GT_SLICELOG"); slicelog = e ? atoi(e) : 0; }
-                uint64_t d = sched_now_100ns() - slice_start;
+                uint64_t d = sched_wall_100ns() - slice_start;
                 if (slicelog && d >= (uint64_t)slicelog * 10000)
                     LOG("[sched] thread %08X ran %.1f ms without yielding (t=%.1f s)\n", t->kthread, d / 1e4,
                         sched_now_100ns() / 1e7);
             }
         }
         if (!alive) return;
+        if (g_det) { g_vtime += DET_QUANTUM; det_round(); }
         kernel_poll();
 #ifndef _WIN32
         linux_pump_events();   /* SDL events belong to this (main) thread; the Windows build has a window thread */
@@ -278,8 +319,9 @@ void sched_run(void) {
         android_pad_poll();   /* SDL may call into Java: only from this (the thread's own) stack */
         if (g_android_relaunch) android_relaunch();
 #endif
-        uint64_t round_len = sched_now_100ns() - round_start;
-        if (idle_ok && round_len < 400) idle_sleep();   /* < 40 us: nothing but polling */
+        uint64_t round_len = sched_wall_100ns() - round_start;
+        if (g_det) det_pace(idle_ok);
+        else if (idle_ok && round_len < 400) idle_sleep();   /* < 40 us: nothing but polling */
         else Sleep(0);
         {   /* GT_ROUNDLOG=1: scheduler rounds per second, idle sleeps, round length histogram */
             static int on = -1; static uint64_t next, n, idle, h[6];
@@ -287,7 +329,7 @@ void sched_run(void) {
             if (on) {
                 n++; idle += round_len < 400;
                 h[round_len < 100 ? 0 : round_len < 400 ? 1 : round_len < 1000 ? 2 : round_len < 10000 ? 3 : round_len < 50000 ? 4 : 5]++;
-                uint64_t now = sched_now_100ns();
+                uint64_t now = sched_wall_100ns();
                 if (now >= next) {
                     if (next) LOG("[sched] %llu rounds/s, %llu idle; <10us %llu <40us %llu <100us %llu <1ms %llu <5ms %llu more %llu\n",
                                   n / 5, idle / 5, h[0], h[1], h[2], h[3], h[4], h[5]);

@@ -66,6 +66,10 @@ _Noreturn void sched_exit_thread(uint32_t status);
 void sched_run(void);                                 /* main loop; returns when all threads exit */
 void gpu_gore_stain(float x, float y, float z, float size);   /* GT_GORE: a blood stain on the floor (gpu_d3d11.c) */
 uint64_t sched_now_100ns(void);                       /* guest time (100 ns units since boot) */
+uint64_t sched_wall_100ns(void);                      /* host time (100 ns units since boot): pacing, never guest-visible */
+void sched_time_read(void);                           /* a guest clock read (deterministic mode: polling loops yield) */
+extern int g_det;                                     /* deterministic mode (netplay, GT_DET=1): guest time = rounds */
+void det_round(void);                                 /* det.c: once per scheduler round in deterministic mode */
 void script_file_event(const char *path);           /* scripted-input file anchors (hle.c) */
 void sched_sleep_until(uint64_t t100ns);
 

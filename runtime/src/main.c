@@ -52,7 +52,7 @@ uint32_t x86_in(X86Context *c, uint32_t port, int size) {
     return 0;
 }
 void x86_out(X86Context *c, uint32_t port, uint32_t v, int size) { (void)c; LOG("[rt] out port %X = %X size %d\n", port, v, size); }
-uint64_t x86_rdtsc(X86Context *c) { (void)c; return sched_now_100ns() * 733 / 10; /* 733 MHz */ }
+uint64_t x86_rdtsc(X86Context *c) { (void)c; sched_time_read(); return sched_now_100ns() * 733 / 10; /* 733 MHz */ }
 
 double x87_load80(uint32_t a) {
     uint64_t mant = RD64(a);
@@ -218,6 +218,18 @@ uint32_t g_frame_ms = 17;
 /* Debug lifts (lift.py with GT_LIFT_FNCOUNT=1) call this at every function entry. GT_FNCOUNT=<t1>,<t2> (guest
  * seconds) counts the calls in that window and writes out/fncount.txt (va count, most called first). */
 void gt_fncount(uint32_t va) {
+    {   /* GT_FNTRACE=<t1>,<t2>: every function entry in that guest-time window, in order, to out/fntrace.bin (uint32
+         * VAs, at most 64 M). Two machines' traces show where their code paths split (deterministic-mode debugging). */
+        static double a1 = -1, a2; static FILE *tf; static uint32_t tn;
+        if (a1 < 0) { const char *e = getenv("GT_FNTRACE"); if (!e || sscanf(e, "%lf,%lf", &a1, &a2) != 2) { a1 = 1e30; a2 = 0; } }
+        if (a1 < 1e29) {
+            double t = sched_now_100ns() / 1e7;
+            if (t >= a1 && t < a2 && tn < (64u << 20)) {
+                if (!tf) tf = fopen("out/fntrace.bin", "wb");
+                if (tf) { fwrite(&va, 4, 1, tf); tn++; }
+            } else if (tf && t >= a2) { fclose(tf); tf = NULL; a1 = 1e30; LOG("[fntrace] %u calls written\n", tn); }
+        }
+    }
     static uint32_t keys[1 << 16], vals[1 << 16];
     static double t1 = -1, t2;
     static int done;
@@ -315,6 +327,7 @@ int main(int argc, char **argv) {
     linux_set_argv(argv);
 #endif
     load_settings();
+    { void det_init(void); void net_init(void); net_init(); det_init(); }   /* netplay turns deterministic mode on */
 #ifdef __ANDROID__
     setenv("GT_SCALE", "3", 0);   /* phone defaults (settings.ini in the files folder overrides) */
     setenv("GT_MSAA", "2", 0);

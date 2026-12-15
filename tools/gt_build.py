@@ -166,7 +166,7 @@ def build_linux(root, build, lifted, jobs):
     cc = linux_cc()
     print("compiler: " + cc, flush=True)
     items = [(os.path.join(lifted, f), os.path.join(lifted, f[:-2] + ".o"),
-              ["-O2", "-fno-strict-aliasing", "-w", "-I" + os.path.join(rt, "include")])
+              [f for f in CFLAGS if not f.startswith("-D")] + ["-I" + os.path.join(rt, "include")])   # same floats as Windows (netplay)
              for f in sorted(os.listdir(lifted)) if f.endswith(".c")]
     step(f"Compiling {len(items)} files with {jobs} jobs (several minutes)")
     compile_all(jobs, cc, items)

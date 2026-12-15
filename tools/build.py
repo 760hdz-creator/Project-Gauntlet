@@ -47,8 +47,10 @@ def main():
                                           for f in sorted(glob.glob(os.path.join(OUT, "lifted", "*.c")))])
     if "oracle" in what:
         obj = os.path.join(OUT, "oracle.o")
-        gt_build.compile_all(1, cc, [(os.path.join(ROOT, "runtime", "oracle", "oracle.c"), obj, gt_build.CFLAGS + [INC])])
-        link(cc, ["-shared", "-static", "-o", os.path.join(OUT, "oracle.dll"), obj] + objs("lifted"))
+        mobj = os.path.join(OUT, "oracle_detmath.o")   # gt_sin and friends, which the lifted code calls
+        gt_build.compile_all(1, cc, [(os.path.join(ROOT, "runtime", "oracle", "oracle.c"), obj, gt_build.CFLAGS + [INC]),
+                                     (os.path.join(SRC, "detmath.c"), mobj, gt_build.CFLAGS + [INC])])
+        link(cc, ["-shared", "-static", "-o", os.path.join(OUT, "oracle.dll"), obj, mobj] + objs("lifted"))
     if "runtime" in what:
         rt = os.path.join(OUT, "rt")
         os.makedirs(rt, exist_ok=True)

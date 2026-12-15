@@ -343,6 +343,7 @@ uint32_t mmio_read(uint32_t a, int size) {
     sched_maybe_yield();   /* register polling loops */
     if (a == 0xFE820010u) {
         /* APU: free-running sample counter (48 kHz), polled by DSOUND init */
+        sched_time_read();
         v = (uint32_t)(sched_now_100ns() * 48 / 10000) & ~3u;
     } else if (a < NV_BASE || a >= NV_BASE + NV_SIZE) {
         v = RD32(a);
@@ -355,7 +356,7 @@ uint32_t mmio_read(uint32_t a, int size) {
             v = (*reg(0x2100) & *reg(0x2140) ? 1u << 8 : 0) | (*reg(0x400100) & *reg(0x400140) ? 1u << 12 : 0) |
                 (*reg(0x600100) & *reg(0x600140) ? 1u << 24 : 0);
             break;
-        case NV_PTIMER_TIME0: v = (uint32_t)(sched_now_100ns() * 100) << 5; break;
+        case NV_PTIMER_TIME0: sched_time_read(); v = (uint32_t)(sched_now_100ns() * 100) << 5; break;
         case NV_PTIMER_TIME1: v = (uint32_t)((sched_now_100ns() * 100) >> 27); break;
         case NV_PFB_WBC: v = *reg(off) &= ~0x10000u; break;
         /* the GPU is always idle: FIFO caches empty, pusher not busy */

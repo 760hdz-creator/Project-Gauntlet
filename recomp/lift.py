@@ -1160,20 +1160,21 @@ class Emitter:
             e(self.write(ins, ops[0], "c->fcw", 2))
         elif m == "fldcw":
             e(f"c->fcw = {self.read(ins, ops[0], 2)};")
+        # transcendental functions: gt_* (runtime detmath.c, musl) give the same bits with every host C library
         elif m in ("fchs", "fabs", "fsqrt", "fsin", "fcos", "frndint"):
-            f = {"fchs": "-ST(0)", "fabs": "fabs(ST(0))", "fsqrt": "sqrt(ST(0))", "fsin": "sin(ST(0))",
-                 "fcos": "cos(ST(0))", "frndint": "FROUND(c, ST(0))"}[m]
+            f = {"fchs": "-ST(0)", "fabs": "fabs(ST(0))", "fsqrt": "sqrt(ST(0))", "fsin": "gt_sin(ST(0))",
+                 "fcos": "gt_cos(ST(0))", "frndint": "FROUND(c, ST(0))"}[m]
             e(f"ST(0) = {f};")
         elif m == "fsincos":
-            e("{ double v = ST(0); ST(0) = sin(v); FPUSH(c, cos(v)); }")
+            e("{ double v = ST(0); ST(0) = gt_sin(v); FPUSH(c, gt_cos(v)); }")
         elif m == "fptan":
-            e("ST(0) = tan(ST(0)); FPUSH(c, 1.0);")
+            e("ST(0) = gt_tan(ST(0)); FPUSH(c, 1.0);")
         elif m == "fpatan":
-            e("ST(1) = atan2(ST(1), ST(0)); FPOP(c);")
+            e("ST(1) = gt_atan2(ST(1), ST(0)); FPOP(c);")
         elif m == "fyl2x":
-            e("ST(1) = ST(1) * log2(ST(0)); FPOP(c);")
+            e("ST(1) = ST(1) * gt_log2(ST(0)); FPOP(c);")
         elif m == "f2xm1":
-            e("ST(0) = exp2(ST(0)) - 1.0;")
+            e("ST(0) = gt_exp2(ST(0)) - 1.0;")
         elif m == "fscale":
             e("ST(0) = ldexp(ST(0), (int)trunc(ST(1)));")
         elif m in ("fprem", "fprem1"):
@@ -1211,6 +1212,10 @@ class Emitter:
 # count [13439C]): identical at 30 fps, alternating 0/1 at 60 fps. The value is pre-doubled for the following shr.
 SOURCE_PATCHES = [
     (0x95FB0, "b = (uint32_t)0x22u", "b = gt_frame_need()", 2),
+    # 95FB0 stores the frame's time in [148218] once per frame, after the wait: gt_frame_end (runtime det.c) is the
+    # frame boundary of deterministic mode and netplay (state hashes, input exchange).
+    (0x95FB0, "L_00095FFB:;\n    WR32((uint32_t)(0x148218u), (uint32_t)(eax));",
+     "L_00095FFB:;\n    WR32((uint32_t)(0x148218u), (uint32_t)(eax)); gt_frame_end();", 1),
     (0x7A9E0, "eax = (uint32_t)(RD32((uint32_t)(0xBEB238u)));",
      "eax = (uint32_t)(((RD32(0x13439Cu) >> 1) - ((RD32(0x13439Cu) - RD32(0xBEB238u)) >> 1)) << 1);", 1),
     # 602A0 (DoOptions): confirming "Quit Game?" sets [BCDC40] = 1 and the game returns to the title screen.

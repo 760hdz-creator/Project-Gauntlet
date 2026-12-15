@@ -311,6 +311,39 @@ static void mix(int16_t *dst, int n) {
     if (dump) fwrite(dst, 4, (size_t)n, dump);
 }
 
+/* Deterministic mode (netplay): voices and the stream advance with guest time, on the scheduler thread (dsound_det_pump,
+ * once per round), so GetStatus / GetCurrentPosition / stream packets answer the same on every machine. The mixed
+ * audio goes through this ring to the output thread, which only copies it (silence when the ring runs dry). */
+#define RING_FRAMES 16384u   /* 340 ms */
+static int16_t g_ring[RING_FRAMES * 2];
+static volatile uint32_t g_ring_wr, g_ring_rd;   /* frames, wrap with uint32 */
+static void ring_get(int16_t *dst, int n) {
+    uint32_t rd = g_ring_rd, have = g_ring_wr - rd;
+    if (have > RING_FRAMES) { rd = g_ring_wr - RING_FRAMES; have = RING_FRAMES; }   /* overrun: drop the oldest */
+    static int primed;   /* start (and restart after running dry) with 40 ms queued, so guest-time jitter is not heard */
+    if (!primed && have < 1920) have = 0; else primed = have > 0;
+    int k = (int)(have < (uint32_t)n ? have : (uint32_t)n);
+    for (int i = 0; i < k; i++) { uint32_t j = (rd + i) % RING_FRAMES; dst[2 * i] = g_ring[2 * j]; dst[2 * i + 1] = g_ring[2 * j + 1]; }
+    memset(dst + 2 * k, 0, sizeof(int16_t) * 2 * (n - k));
+    g_ring_rd = rd + k;
+}
+static void out_fill(int16_t *dst, int n) { if (g_det) ring_get(dst, n); else mix(dst, n); }
+void dsound_det_pump(void) {
+    static uint64_t mixed;   /* output frames mixed so far */
+    static int16_t pcm[2 * OUT_FRAMES];
+    if (!g_ds_obj) return;
+    uint64_t due = sched_now_100ns() * OUT_RATE / 10000000ull;
+    if (!mixed) mixed = due;
+    while (mixed < due) {
+        int n = due - mixed > OUT_FRAMES ? OUT_FRAMES : (int)(due - mixed);
+        mix(pcm, n);
+        uint32_t wr = g_ring_wr;
+        for (int i = 0; i < n; i++) { uint32_t j = (wr + i) % RING_FRAMES; g_ring[2 * j] = pcm[2 * i]; g_ring[2 * j + 1] = pcm[2 * i + 1]; }
+        g_ring_wr = wr + n;
+        mixed += n;
+    }
+}
+
 #ifndef _WIN32
 /* Linux: SDL3 audio stream, kept 3 buffers (60 ms) ahead like the waveOut queue. */
 #include <SDL3/SDL.h>
@@ -326,11 +359,11 @@ static DWORD WINAPI mixer_thread(void *arg) {
     }
     LOG("[dsound] mixer: %s\n", st ? "SDL audio 48 kHz" : "no output device (silent, paced)");
     if (!st) {
-        for (;;) { mix(pcm, OUT_FRAMES); Sleep(OUT_FRAMES * 1000 / OUT_RATE); }
+        for (;;) { out_fill(pcm, OUT_FRAMES); Sleep(OUT_FRAMES * 1000 / OUT_RATE); }
     }
     for (;;) {
         while (SDL_GetAudioStreamQueued(st) < OUT_BUFS * (int)sizeof pcm) {
-            mix(pcm, OUT_FRAMES);
+            out_fill(pcm, OUT_FRAMES);
             SDL_PutAudioStreamData(st, pcm, sizeof pcm);
         }
         Sleep(5);
@@ -349,7 +382,7 @@ static DWORD WINAPI mixer_thread(void *arg) {
     }
     LOG("[dsound] mixer: %s\n", wo ? "waveOut 48 kHz" : "no output device (silent, paced)");
     if (!wo) {
-        for (;;) { mix(pcm[0], OUT_FRAMES); Sleep(OUT_FRAMES * 1000 / OUT_RATE); }
+        for (;;) { out_fill(pcm[0], OUT_FRAMES); Sleep(OUT_FRAMES * 1000 / OUT_RATE); }
     }
     WAVEHDR hdr[OUT_BUFS];
     memset(hdr, 0, sizeof hdr);
@@ -357,14 +390,14 @@ static DWORD WINAPI mixer_thread(void *arg) {
         hdr[i].lpData = (LPSTR)pcm[i];
         hdr[i].dwBufferLength = sizeof pcm[i];
         waveOutPrepareHeader(wo, &hdr[i], sizeof hdr[i]);
-        mix(pcm[i], OUT_FRAMES);
+        out_fill(pcm[i], OUT_FRAMES);
         waveOutWrite(wo, &hdr[i], sizeof hdr[i]);
     }
     for (;;) {
         WaitForSingleObject(ev, 100);
         for (int i = 0; i < OUT_BUFS; i++) {
             if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
-            mix(pcm[i], OUT_FRAMES);
+            out_fill(pcm[i], OUT_FRAMES);
             waveOutWrite(wo, &hdr[i], sizeof hdr[i]);
         }
     }
@@ -459,6 +492,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
         c->esp += 4;
         return 1;
     case 0xD5A0E: { /* HRESULT IDirectSound_GetTime(this, REFERENCE_TIME *) */
+        sched_time_read();
         uint32_t p = ARG(1);
         if (p) WR64(p, sched_now_100ns());
         ret_std(c, 2, 0);
@@ -573,11 +607,13 @@ int dsound_hle(X86Context *c, uint32_t va) {
         v->playing = 0;
         break;
     case 0xD5A9E: { /* GetStatus(this, LPDWORD) */
+        sched_time_read();
         uint32_t st = v->playing ? DSBSTATUS_PLAYING | (v->looping ? DSBSTATUS_LOOPING : 0) : 0;
         if (ARG(1)) WR32(ARG(1), st);
         break;
     }
     case 0xD5ABA: { /* GetCurrentPosition(this, LPDWORD play, LPDWORD write) */
+        sched_time_read();
         uint32_t play = frames_to_bytes(&v->fmt, (uint32_t)v->pos);
         uint32_t lead = frames_to_bytes(&v->fmt, (v->freq ? v->freq : v->fmt.rate) / 100 + 64);   /* ~10 ms */
         uint32_t write = v->bytes ? (play + lead) % v->bytes : 0;

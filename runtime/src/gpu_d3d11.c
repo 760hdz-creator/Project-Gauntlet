@@ -3187,7 +3187,7 @@ void gpu_init(void) {
             g_wide = 448.0f * aspect / 640.0f;
             if (g_wide < 1) g_wide = 1;
             if (g_wide > 3) g_wide = 3;
-            { extern float g_cull_x; g_cull_x = 1.0f / g_wide; }   /* game culling matches the wider view */
+            { extern float g_cull_x; if (!g_det) g_cull_x = 1.0f / g_wide; }   /* game culling matches the wider view (det.c: fixed in netplay) */
         }
     }
     if (g_msaa > 1) {
@@ -4150,7 +4150,7 @@ static void zoom_frame(void) {
     g_zoom = z;
     z *= 1 + (fabsf(g_pan[0]) > fabsf(g_pan[1]) ? fabsf(g_pan[0]) : fabsf(g_pan[1])); if (z < 1.0f) z = 1.0f;   /* what the culling must cover */
     static int cull = -1; if (cull < 0) { const char *e = getenv("GT_ZOOMCULL"); cull = !(e && *e == '0'); }   /* GT_ZOOMCULL=0: debug, culling not widened */
-    extern float g_cull_zoom; g_cull_zoom = cull ? 1.0f / z : 1.0f;
+    extern float g_cull_zoom; if (!g_det) g_cull_zoom = cull ? 1.0f / z : 1.0f;   /* det.c: fixed in netplay */
 }
 static void comp_load(void) {
     float *M = g_comp;

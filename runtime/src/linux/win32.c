@@ -97,7 +97,17 @@ HANDLE CreateFileA(const char *path, DWORD access, DWORD share, void *sa, DWORD 
     default: break;
     }
     int fd = open(h, o | O_CLOEXEC, 0644);
-    if (fd < 0) { set_errno_error(); return INVALID_HANDLE_VALUE; }
+    if (fd < 0) {
+        set_errno_error();
+        if (errno == ENOENT) {   /* like Windows: a missing folder on the way is "path not found" (netplay: the game
+                                  * keeps this error, so every machine must report the same one) */
+            char d[MAX_PATH]; struct stat st;
+            snprintf(d, sizeof d, "%s", h);
+            char *sl = strrchr(d, '/');
+            if (sl && sl != d) { *sl = 0; if (stat(d, &st) || !S_ISDIR(st.st_mode)) last_error = ERROR_PATH_NOT_FOUND; }
+        }
+        return INVALID_HANDLE_VALUE;
+    }
     HFile *f = calloc(1, sizeof *f);
     f->kind = HK_FILE;
     f->fd = fd;

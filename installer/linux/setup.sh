@@ -55,7 +55,11 @@ Path=$dir
 Icon=project-gauntlet
 Terminal=false
 Categories=Game;
-Actions=uninstall;
+Actions=online;uninstall;
+
+[Desktop Action online]
+Name=Play Online
+Exec="$dir/gauntlet.sh" --online
 
 [Desktop Action uninstall]
 Name=Uninstall
@@ -168,10 +172,42 @@ fi
 cat > "$dir/gauntlet.sh" <<'EOF'
 #!/bin/sh
 # Starts Project Gauntlet from its folder; the log goes to out/gauntlet.log. Settings: settings.ini.
+# Online play (Windows and Linux players together): --host [players 2..4], --join <join code or address>, or
+# --online (asks with zenity dialogs). The host's join code is shown (and in out/netcode.txt) until everyone is in.
 cd -- "$(dirname -- "$0")" || exit 1
 mkdir -p out
 export DXVK_LOG_PATH=out DXVK_STATE_CACHE_PATH=out GT_INSTALLED=1
 [ ! -f out/gauntlet.log ] || mv -f out/gauntlet.log out/gauntlet-previous.log
+gui=0
+if [ "${1:-}" = --online ]; then
+    shift
+    command -v zenity >/dev/null 2>&1 || { echo "Online needs zenity, or use --host / --join"; exit 1; }
+    gui=1
+    pick=$(zenity --list --radiolist --title "Play Online" --width 420 --height 260 \
+        --text "Windows and Linux players can play together. Everyone joins before the game starts." \
+        --column "" --column "" TRUE "Host a game" FALSE "Join a game" 2>/dev/null) || exit 0
+    if [ "$pick" = "Host a game" ]; then
+        n=$(zenity --list --radiolist --title "Play Online" --text "Players (you included)" --column "" --column "" \
+            TRUE 2 FALSE 3 FALSE 4 2>/dev/null) || exit 0
+        set -- --host "$n" "$@"
+    else
+        code=$(zenity --entry --title "Play Online" --width 420 --text "The host's join code, or address (IP or IP:port):" 2>/dev/null) || exit 0
+        set -- --join "$code" "$@"
+    fi
+fi
+case "${1:-}" in
+--host) export GT_NET=host GT_NETPLAYERS="${2:-2}"; shift; case "${1:-}" in [2-4]) shift;; esac
+    rm -f out/netcode.txt
+    (   # show the join code once the game has found it
+        i=0
+        while [ $i -lt 40 ] && ! grep -q '^code=' out/netcode.txt 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
+        code=$(sed -n 's/^code=//p' out/netcode.txt 2>/dev/null); lan=$(sed -n 's/^lan=//p' out/netcode.txt 2>/dev/null)
+        msg="Join code: ${code:-(none: see out/gauntlet.log)}\nOn this network: $lan\n\nThe game starts when every player is in."
+        if [ $gui = 1 ]; then zenity --info --title "Play Online" --width 420 --text "$msg" 2>/dev/null; else printf "$msg\n"; fi
+    ) &
+    ;;
+--join) export GT_NET="join:${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+esac
 exec ./gauntlet "$@" 2>out/gauntlet.log
 EOF
 chmod +x "$dir/gauntlet.sh" "$dir/kit/setup.sh"

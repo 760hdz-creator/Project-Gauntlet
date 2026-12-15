@@ -48,9 +48,9 @@ enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
        ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
-       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
+       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
-enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_COUNT };
+enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_ONLINE, PG_COUNT };
 #define WM_APP_STATUS (WM_APP + 1)
 #define WM_APP_PROGRESS (WM_APP + 2)
 #define WM_APP_DONE (WM_APP + 3)
@@ -884,6 +884,74 @@ static bool PlayGame() {
     return true;
 }
 
+// Play Online: starts the game as host or guest (runtime net.c) and keeps the launcher open, showing the join code
+// (out\netcode.txt, written by the host) and the game's latest [net] log line until the game window takes over.
+static HANDLE g_netProc;
+static std::wstring ReadSmall(const std::wstring& path, size_t cap) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return L"";
+    LARGE_INTEGER sz = {};
+    GetFileSizeEx(f, &sz);
+    if ((uint64_t)sz.QuadPart > cap) { LARGE_INTEGER o; o.QuadPart = sz.QuadPart - (LONGLONG)cap; SetFilePointerEx(f, o, nullptr, FILE_BEGIN); }
+    std::string b((size_t)std::min<uint64_t>((uint64_t)sz.QuadPart, cap), '\0');
+    DWORD got = 0;
+    if (!b.empty()) ReadFile(f, b.data(), (DWORD)b.size(), &got, nullptr);
+    CloseHandle(f);
+    b.resize(got);
+    return std::wstring(b.begin(), b.end());   // ASCII
+}
+static void NetPoll() {
+    if (!g_netProc) return;
+    std::wstring nc = ReadSmall(g_instDir + L"\\out\\netcode.txt", 4096), code, lan;
+    for (size_t at = 0; at < nc.size();) {
+        size_t e = nc.find(L'\n', at);
+        std::wstring line = nc.substr(at, e == std::wstring::npos ? std::wstring::npos : e - at);
+        if (!line.compare(0, 5, L"code=")) code = line.substr(5);
+        if (!line.compare(0, 4, L"lan=")) lan = line.substr(4);
+        at = e == std::wstring::npos ? nc.size() : e + 1;
+    }
+    if (!code.empty()) SetDlgItemTextW(g_wnd, ID_NET_CODE, (L"Join code: " + code).c_str());
+    std::wstring log = ReadSmall(g_instDir + L"\\out\\gauntlet.log", 16384), last;
+    for (size_t k = log.rfind(L"[net] "); k != std::wstring::npos;) {
+        size_t e = log.find(L'\n', k);
+        last = log.substr(k + 6, e == std::wstring::npos ? std::wstring::npos : e - k - 6);
+        break;
+    }
+    std::wstring st = last;
+    if (!lan.empty()) st += L"\r\nOn this network: " + lan;
+    if (!st.empty()) SetDlgItemTextW(g_wnd, ID_NET_STATUS, st.c_str());
+    if (WaitForSingleObject(g_netProc, 0) == WAIT_OBJECT_0) {   // the game ended
+        CloseHandle(g_netProc);
+        g_netProc = nullptr;
+        KillTimer(g_wnd, 2);
+        SetDlgItemTextW(g_wnd, ID_NET_CODE, L"");
+    }
+}
+static bool StartNetGame(bool host, const std::wstring& target) {
+    if (g_netProc && WaitForSingleObject(g_netProc, 0) == WAIT_TIMEOUT) return true;   // already running
+    DeleteFileW((g_instDir + L"\\out\\netcode.txt").c_str());
+    wchar_t n[8] = L"2";
+    int sel = (int)SendDlgItemMessageW(g_wnd, ID_NET_PLAYERS, CB_GETCURSEL, 0, 0);
+    if (sel >= 0 && sel < 3) n[0] = (wchar_t)(L'2' + sel);
+    SetEnvironmentVariableW(L"GT_NOUPDATE", L"1");
+    SetEnvironmentVariableW(L"GT_NET", host ? L"host" : (L"join:" + target).c_str());
+    SetEnvironmentVariableW(L"GT_NETPLAYERS", n);
+    std::wstring exe = g_instDir + L"\\gauntlet.exe", cmd = L"\"" + exe + L"\"";
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_instDir.c_str(), &si, &pi);
+    SetEnvironmentVariableW(L"GT_NET", nullptr);
+    SetEnvironmentVariableW(L"GT_NETPLAYERS", nullptr);
+    if (!ok) return false;
+    CloseHandle(pi.hThread);
+    g_netProc = pi.hProcess;
+    SetDlgItemTextW(g_wnd, ID_NET_CODE, host ? L"Join code: finding it..." : L"");
+    SetDlgItemTextW(g_wnd, ID_NET_STATUS, host ? L"Starting..." : (L"Joining " + target + L"...").c_str());
+    SetTimer(g_wnd, 2, 500, nullptr);
+    return true;
+}
+
 // ---- window ----
 static const int kArtW = 1600, kArtH = 893;
 static RECT kPanel = {60, 140, 760, 860};   // art pixels: the translucent control panel (dark left side)
@@ -1043,14 +1111,14 @@ static std::vector<MItem> MenuItems() {
         return {{L"DISPLAY", ID_PG_DISPLAY}, {L"GRAPHICS", ID_PG_GRAPHICS}, {L"EFFECTS", ID_PG_EFFECTS}, {L"GAMEPLAY", ID_PG_GAMEPLAY},
                 {L"HD TEXTURES", ID_PG_HD}, {L"CONTROLS", ID_CONTROLS}, {L"CHEATS", ID_CHEATS}, {L"TOOLS", ID_PG_TOOLS},
                 {L"BACK", ID_HUB_BACK}};
-    std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"RECOMP SETTINGS", ID_SETTINGS}};
+    std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"PLAY ONLINE", ID_PG_ONLINE}, {L"RECOMP SETTINGS", ID_SETTINGS}};
     if (g_updAvail) v.push_back({g_updBusy ? L"DOWNLOADING..." : L"UPDATE", ID_UPDATE});
     v.push_back({L"EXIT", ID_EXIT});
     return v;
 }
 static void MenuGeo(float& y0, float& step, float& h) {
     if (g_page == PG_HUB) { y0 = 206; step = 67; h = 54; }
-    else { y0 = 361; step = 85; h = 67; }
+    else { y0 = 330; step = 75; h = 62; }   // up to 5 items above the status line (y 704)
 }
 static int MenuHit(int px, int py) {   // client pixels -> item, -1 = none
     float x = px / (float)g_scale, y = py / (float)g_scale, y0, step, h;
@@ -1199,6 +1267,17 @@ static void BuildArt(int w, int h) {
     if (g_launcher && g_page == PG_HD) {
         text(x, t + 24, g_titleFont, kAccent, L"HD Textures and Movies");
         text(x, t + 84, g_smallFont, kDim, L"Already have a pack? Pick its zip: the launcher unpacks it into the right folder.");
+        return;
+    }
+    if (g_launcher && g_page == PG_ONLINE) {
+        text(x, t + 24, g_titleFont, kAccent, L"Play Online");
+        text(x, t + 84, g_smallFont, kDim, L"Windows and Linux players can play together. No account, no server.");
+        text(x, t + 140, g_font, kText, L"Host a game");
+        text(x, t + 190, g_smallFont, kDim, L"Players (you included)");
+        text(x, t + 470, g_font, kText, L"Join a game");
+        text(x, t + 520, g_smallFont, kDim, L"The host's join code, or address (IP or IP:port):");
+        text(x, t + 640, g_smallFont, kDim, L"Everyone joins before the game starts. The host's saves and game settings are used.");
+        text(x, t + 668, g_smallFont, kDim, L"No code? Forward UDP port 27450 to the host, or use Tailscale / ZeroTier.");
         return;
     }
     if (g_launcher && g_page == PG_TOOLS) {
@@ -1416,6 +1495,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
         if (code == CBN_SELCHANGE && sel >= 0 && sel < kNumSrc) { g_padm[id - ID_PADM0] = kSrc[sel].v; SaveMaps(); }
         return true;
     }
+    if (id == ID_BACK0 + (int)PG_ONLINE) { ShowPage(PG_MAIN); return true; }
     if (id >= ID_BACK0 && id < ID_BACK0 + (int)PG_COUNT) { ShowPage(PG_HUB); return true; }
     switch (id) {
     case ID_SETTINGS: ShowPage(PG_HUB); return true;
@@ -1446,6 +1526,39 @@ static bool LauncherCommand(HWND h, int id, int code) {
         SaveMaps();
         RefreshMaps();
         return true;
+    case ID_PG_ONLINE: ShowPage(PG_ONLINE); return true;
+    case ID_NET_HOST: case ID_NET_JOIN: {
+        std::wstring target;
+        if (id == ID_NET_JOIN) {
+            wchar_t a[200] = L"";
+            GetDlgItemTextW(h, ID_NET_ADDR, a, 200);
+            target = a;
+            while (!target.empty() && iswspace(target.back())) target.pop_back();
+            while (!target.empty() && iswspace(target[0])) target.erase(0, 1);
+            if (target.empty()) { SetDlgItemTextW(h, ID_NET_STATUS, L"Type the host's join code or address first."); return true; }
+        }
+        SaveSettings();
+        if (!StartNetGame(id == ID_NET_HOST, target))
+            MessageBoxW(h, (L"Could not start " + g_instDir + L"\\gauntlet.exe.").c_str(), kAppName, MB_OK | MB_ICONERROR);
+        return true;
+    }
+    case ID_NET_COPY: {
+        wchar_t c[64] = L"";
+        GetDlgItemTextW(h, ID_NET_CODE, c, 64);
+        std::wstring code = c;
+        size_t k = code.find(L": ");
+        if (k != std::wstring::npos) code = code.substr(k + 2);
+        if (code.empty() || !OpenClipboard(h)) return true;
+        EmptyClipboard();
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (code.size() + 1) * sizeof(wchar_t));
+        if (g) {
+            memcpy(GlobalLock(g), code.c_str(), (code.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(g);
+            if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
+        }
+        CloseClipboard();
+        return true;
+    }
     case ID_PLAY:
         SaveSettings();
         if (PlayGame()) DestroyWindow(h);
@@ -1562,6 +1675,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER: {   // embers: only the area right of the menu / panel is repainted
+        if (wp == 2) { NetPoll(); return 0; }   // Play Online status
         g_tick++;
         RECT r = {S(740), S(180), S(kArtW), S(kArtH)};
         InvalidateRect(h, &r, FALSE);
@@ -1862,6 +1976,19 @@ static void CreateLauncherControls() {
     g_hdMovStatus = Make(L"STATIC", L"", SS_LEFT, ID_HDM_STATUS, x, t + 338, fw, 32, g_smallFont);
     g_hdGetBtn = Make(L"BUTTON", L"No pack yet? Download it...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 384, 360, 52, g_smallFont);
     back(PG_HD);
+    // Play Online (runtime net.c: GT_NET=host / join:<code or address>)
+    {
+        static const Choice kPlayers[] = {{L"2 players", L"2"}, {L"3 players", L"3"}, {L"4 players", L"4"}};
+        MakeCombo(ID_NET_PLAYERS, kPlayers, 3, cx, t + 186, cw);
+        SendDlgItemMessageW(g_wnd, ID_NET_PLAYERS, CB_SETCURSEL, 0, 0);
+        Make(L"BUTTON", L"Host", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_HOST, x, t + 240, 200, 52, g_smallFont);
+        Make(L"STATIC", L"", SS_LEFT, ID_NET_CODE, x, t + 310, fw - 140, 44, g_titleFont);
+        Make(L"BUTTON", L"Copy", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_COPY, x + fw - 120, t + 310, 120, 44, g_smallFont);
+        Make(L"STATIC", L"", SS_LEFT, ID_NET_STATUS, x, t + 362, fw, 96, g_smallFont);
+        Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_NET_ADDR, x, t + 556, fw - 220, 40);
+        Make(L"BUTTON", L"Join", BS_PUSHBUTTON | WS_TABSTOP, ID_NET_JOIN, x + fw - 200, t + 552, 200, 48, g_smallFont);
+        back(PG_ONLINE);
+    }
     // Tools
     Make(L"BUTTON", L"Open the logs", BS_PUSHBUTTON | WS_TABSTOP, ID_LOGS, x, t + 150, 320, 52, g_smallFont);
     g_androidBtn = Make(L"BUTTON", L"Build for Android...", BS_PUSHBUTTON | WS_TABSTOP, ID_ANDROID, x, t + 220, 320, 52,

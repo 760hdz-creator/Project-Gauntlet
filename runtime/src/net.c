@@ -40,6 +40,8 @@ typedef int socklen_t;
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
+#include <sys/select.h>
+#include <sys/time.h>
 typedef int SOCKET;
 #define INVALID_SOCKET (-1)
 #define CLOSESOCK close
@@ -47,6 +49,7 @@ typedef int SOCKET;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include "rt.h"
 
 #define NET_MAGIC   0x314E5447u   /* "GTN1" */
@@ -199,7 +202,7 @@ static void idle_ms(int ms) {
 static const char *const sim_keys[] = {
     "GT_FPS", "GT_ITEMFIX", "GT_FLOORFIX", "GT_GORE", "GT_GORESCALE", "GT_DRAWDIST", "GT_GOD", "GT_MAXLEVEL",
     "GT_CRYSTALS", "GT_BOSSHP", "GT_BOSSTIMER", "GT_UNLOCK", "GT_POWERUPS", "GT_ALLCHARS", "GT_GOLD", "GT_RUNES",
-    "GT_SHARDS", "GT_SKIPCLOUD9", "GT_QUIT", "GT_INVUI", "GT_WHEELFAV", "GT_TELEPORT", NULL };
+    "GT_SHARDS", "GT_SKIPCLOUD9", "GT_QUIT", "GT_INVUI", "GT_WHEELFAV", "GT_TELEPORT", "GT_VBLANKHZ", NULL };
 
 static const char *build_id(void) {
 #ifdef GT_VERSION
@@ -373,6 +376,349 @@ static int make_chunk(uint8_t *p, int fi, uint32_t off) {
     return 21 + pl + (int)k;
 }
 
+/* ------------------------------------------------------------------ join codes, UPnP, STUN
+ *
+ * A join code is the host's public address (IPv4 + UDP port, 48 bits) in 10 characters of Crockford base 32, shown as
+ * XXXXX-XXXXX: easier to pass on than an IP address, and no server of ours is involved. The host finds its public
+ * address two ways:
+ *   - UPnP: asks the router (SSDP discovery, then SOAP AddPortMapping) to forward the UDP port to this PC, for one hour,
+ *     renewed by the next session and removed at exit; GetExternalIPAddress gives the address. Works with most home
+ *     routers, and then anyone can join.
+ *   - STUN (stun.l.google.com:19302, GT_NETSTUN=<host:port> for another, GT_NETSTUN=0 for none): asks a public server
+ *     which address its packets come from. Without UPnP or a forwarded port, a guest can only get in when the router
+ *     keeps that mapping open to everyone (full cone NAT); the log says when the router changes ports (then no code
+ *     works: forward the port by hand, or play over Tailscale / ZeroTier / Radmin VPN with their addresses). */
+static const char B32[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+static void make_code(uint32_t ip_be, uint16_t port_host, char out[16]) {
+    uint64_t v = (uint64_t)ntohl(ip_be) << 16 | port_host;
+    char t[10];
+    for (int i = 9; i >= 0; i--) { t[i] = B32[v & 31]; v >>= 5; }
+    snprintf(out, 16, "%.5s-%.5s", t, t + 5);
+}
+
+/* a code (dashes and spaces ignored, O = 0, I and L = 1, any case) -> address; 0 if it is not one */
+static int parse_code(const char *s, struct sockaddr_in *a) {
+    uint64_t v = 0; int n = 0;
+    for (; *s; s++) {
+        int ch = toupper((unsigned char)*s);
+        if (ch == '-' || ch == ' ') continue;
+        if (ch == 'O') ch = '0';
+        if (ch == 'I' || ch == 'L') ch = '1';
+        const char *p = strchr(B32, ch);
+        if (!p) return 0;
+        v = v << 5 | (uint64_t)(p - B32); n++;
+    }
+    if (n != 10 || (v >> 48)) return 0;
+    memset(a, 0, sizeof *a);
+    a->sin_family = AF_INET; a->sin_addr.s_addr = htonl((uint32_t)(v >> 16)); a->sin_port = htons((uint16_t)(v & 0xFFFF));
+    return a->sin_addr.s_addr && a->sin_port;
+}
+
+static int resolve4(const char *name, int port, struct sockaddr_in *out) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_DGRAM;
+    char ps[16]; snprintf(ps, sizeof ps, "%d", port);
+    if (getaddrinfo(name, ps, &hints, &res) || !res) return 0;
+    memcpy(out, res->ai_addr, sizeof *out);
+    freeaddrinfo(res);
+    return 1;
+}
+
+/* this PC's address on the local network: the source address the system would use for the internet (no packet sent) */
+static uint32_t local_ip(void) {
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return 0;
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_port = htons(53); a.sin_addr.s_addr = htonl(0x08080808u);
+    uint32_t ip = 0;
+    if (!connect(s, (struct sockaddr *)&a, sizeof a)) {
+        struct sockaddr_in me; socklen_t ml = sizeof me;
+        if (!getsockname(s, (struct sockaddr *)&me, &ml)) ip = me.sin_addr.s_addr;
+    }
+    CLOSESOCK(s);
+    return ip;
+}
+
+static int is_private(uint32_t ip_be) {
+    uint32_t ip = ntohl(ip_be);
+    return (ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8 || (ip >> 22) == (100u << 2 | 1) /* 100.64/10 */
+        || (ip >> 24) == 127 || (ip >> 16) == 0xA9FE || ip == 0;
+}
+
+/* STUN Binding request from the game socket (so the answer is the mapping guests will use) */
+static int stun_query(struct sockaddr_in *pub) {
+    const char *srv = getenv("GT_NETSTUN");
+    if (srv && (!*srv || !strcmp(srv, "0"))) return 0;
+    char name[200]; snprintf(name, sizeof name, "%s", srv ? srv : "stun.l.google.com:19302");
+    int sport = 3478;
+    char *colon = strrchr(name, ':');
+    if (colon) { *colon = 0; sport = atoi(colon + 1); }
+    struct sockaddr_in to;
+    if (!resolve4(name, sport, &to)) { LOG("[net] STUN server %s not found\n", name); return 0; }
+    uint8_t req[20], buf[600];
+    put32(req, htonl(0x00010000u)); put32(req + 4, htonl(0x2112A442u));
+    uint64_t seed = sched_wall_100ns() ^ ((uint64_t)local_ip() << 20);
+    for (int i = 8; i < 20; i++) { seed = seed * 6364136223846793005ull + 1442695040888963407ull; req[i] = (uint8_t)(seed >> 56); }
+    uint64_t t0 = wall_ms(), last = 0;
+    while (wall_ms() - t0 < 2000) {
+        if (!last || wall_ms() - last >= 500) {
+            last = wall_ms();
+            sendto(sock, (const char *)req, 20, 0, (const struct sockaddr *)&to, sizeof to);
+        }
+        struct sockaddr_in from; socklen_t fl = sizeof from;
+        int n = (int)recvfrom(sock, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+        if (n < 20 || buf[0] != 0x01 || buf[1] != 0x01 || memcmp(buf + 4, req + 4, 16)) { idle_ms(5); continue; }
+        int len = buf[2] << 8 | buf[3];
+        if (len > n - 20) len = n - 20;
+        for (int at = 20; at + 4 <= 20 + len;) {
+            int type = buf[at] << 8 | buf[at + 1], al = buf[at + 2] << 8 | buf[at + 3];
+            const uint8_t *v = buf + at + 4;
+            if (at + 4 + al > 20 + len) break;
+            if ((type == 0x0020 || type == 0x0001) && al >= 8 && v[1] == 0x01) {
+                uint16_t p = (uint16_t)(v[2] << 8 | v[3]);
+                uint32_t ip = (uint32_t)v[4] << 24 | (uint32_t)v[5] << 16 | (uint32_t)v[6] << 8 | v[7];
+                if (type == 0x0020) { p ^= 0x2112; ip ^= 0x2112A442u; }
+                memset(pub, 0, sizeof *pub);
+                pub->sin_family = AF_INET; pub->sin_port = htons(p); pub->sin_addr.s_addr = htonl(ip);
+                return 1;
+            }
+            at += 4 + ((al + 3) & ~3);
+        }
+    }
+    LOG("[net] no answer from the STUN server %s\n", name);
+    return 0;
+}
+
+/* TCP with time limits (the router's UPnP web server) */
+static SOCKET tcp_connect(uint32_t ip_be, int port, int ms) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return s;
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = ip_be;
+#ifdef _WIN32
+    u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
+#else
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+#endif
+    connect(s, (struct sockaddr *)&a, sizeof a);
+    fd_set w; FD_ZERO(&w); FD_SET(s, &w);
+    struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    int err = 1; socklen_t el = sizeof err;
+    if (select((int)s + 1, NULL, &w, NULL, &tv) != 1 || getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el) || err) {
+        CLOSESOCK(s);
+        return INVALID_SOCKET;
+    }
+#ifdef _WIN32
+    nb = 0; ioctlsocket(s, FIONBIO, &nb);
+    DWORD to = (DWORD)ms; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to, sizeof to);
+#else
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL) & ~O_NONBLOCK);
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+#endif
+    return s;
+}
+
+/* one HTTP request, the whole answer (headers too) into resp; returns its length, -1 on failure */
+static int http_do(uint32_t ip_be, int port, const char *req, char *resp, int cap) {
+    SOCKET s = tcp_connect(ip_be, port, 2000);
+    if (s == INVALID_SOCKET) return -1;
+    int len = (int)strlen(req), sent = 0;
+    while (sent < len) { int k = (int)send(s, req + sent, len - sent, 0); if (k <= 0) { CLOSESOCK(s); return -1; } sent += k; }
+    int n = 0;
+    while (n < cap - 1) { int k = (int)recv(s, resp + n, cap - 1 - n, 0); if (k <= 0) break; n += k; }
+    resp[n] = 0;
+    CLOSESOCK(s);
+    return n;
+}
+
+/* "http://1.2.3.4:5000/path" -> ip, port, path */
+static int parse_url(const char *url, uint32_t *ip_be, int *port, char *path, int pcap) {
+    if (strncmp(url, "http://", 7)) return 0;
+    const char *h = url + 7, *slash = strchr(h, '/');
+    char host[100]; int hl = (int)(slash ? slash - h : (int)strlen(h));
+    if (hl <= 0 || hl >= (int)sizeof host) return 0;
+    memcpy(host, h, (size_t)hl); host[hl] = 0;
+    *port = 80;
+    char *c = strchr(host, ':');
+    if (c) { *c = 0; *port = atoi(c + 1); }
+    struct sockaddr_in a;
+    if (!resolve4(host, *port, &a)) return 0;
+    *ip_be = a.sin_addr.s_addr;
+    snprintf(path, (size_t)pcap, "%s", slash ? slash : "/");
+    return 1;
+}
+
+static const char *find_ci(const char *hay, const char *needle) {
+    size_t n = strlen(needle);
+    for (; *hay; hay++) {
+        size_t i = 0;
+        while (i < n && hay[i] && tolower((unsigned char)hay[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == n) return hay;
+    }
+    return NULL;
+}
+
+/* text between <tag> and </tag> after p */
+static int xml_value(const char *p, const char *tag, char *out, int cap) {
+    char open[64], close[64];
+    snprintf(open, sizeof open, "<%s>", tag); snprintf(close, sizeof close, "</%s>", tag);
+    const char *a = find_ci(p, open);
+    if (!a) return 0;
+    a += strlen(open);
+    const char *b = find_ci(a, close);
+    if (!b || b - a >= cap) return 0;
+    memcpy(out, a, (size_t)(b - a)); out[b - a] = 0;
+    return 1;
+}
+
+static struct { uint32_t ip; int port; char path[200], service[100]; int mapped_port; } upnp;
+
+static int upnp_soap(const char *action, const char *args, char *resp, int cap) {
+    char body[1500], req[2400];
+    snprintf(body, sizeof body,
+             "<?xml version=\"1.0\"?>\r\n<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+             "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:%s xmlns:u=\"%s\">%s</u:%s>"
+             "</s:Body></s:Envelope>\r\n", action, upnp.service, args, action);
+    struct in_addr ia; ia.s_addr = upnp.ip;
+    snprintf(req, sizeof req,
+             "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: text/xml; charset=\"utf-8\"\r\n"
+             "SOAPAction: \"%s#%s\"\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+             upnp.path, inet_ntoa(ia), upnp.port, upnp.service, action, (int)strlen(body), body);
+    int n = http_do(upnp.ip, upnp.port, req, resp, cap);
+    return n > 12 && strstr(resp, " 200 ") != NULL;
+}
+
+static void upnp_unmap(void) {
+    if (!upnp.mapped_port) return;
+    char args[300], resp[4000];
+    snprintf(args, sizeof args, "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
+             "<NewProtocol>UDP</NewProtocol>", upnp.mapped_port);
+    int ok = upnp_soap("DeletePortMapping", args, resp, sizeof resp);
+    LOG("[net] UPnP: forwarding of UDP port %d %s\n", upnp.mapped_port, ok ? "removed" : "not removed (it ends by itself)");
+    upnp.mapped_port = 0;
+}
+
+/* forward UDP `port` on the router to this PC; the router's internet address into *ext. GT_NETUPNP=0: skip. */
+static int upnp_map(int port, uint32_t *ext) {
+    const char *e = getenv("GT_NETUPNP");
+    if (e && *e == '0') return 0;
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return 0;
+#ifdef _WIN32
+    u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
+#else
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+#endif
+    {   /* send on the network interface that reaches the internet (not a WSL / Hyper-V / VPN adapter) */
+        struct in_addr ifa; ifa.s_addr = local_ip();
+        struct sockaddr_in b; memset(&b, 0, sizeof b);
+        b.sin_family = AF_INET; b.sin_addr = ifa;
+        bind(s, (struct sockaddr *)&b, sizeof b);
+        setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, (const char *)&ifa, sizeof ifa);
+        int ttl = 2; setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, (const char *)&ttl, sizeof ttl);
+    }
+    struct sockaddr_in mc; memset(&mc, 0, sizeof mc);
+    mc.sin_family = AF_INET; mc.sin_port = htons(1900); mc.sin_addr.s_addr = htonl(0xEFFFFFFAu);   /* 239.255.255.250 */
+    static const char *const targets[] = { "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+        "urn:schemas-upnp-org:device:InternetGatewayDevice:2", "urn:schemas-upnp-org:service:WANIPConnection:1" };
+    char loc[300] = "", buf[1500];
+    uint64_t t0 = wall_ms(), last = 0;
+    while (!loc[0] && wall_ms() - t0 < 2500) {
+        if (!last || wall_ms() - last >= 700) {
+            last = wall_ms();
+            for (int i = 0; i < 3; i++) {
+                char ms[300];
+                int k = snprintf(ms, sizeof ms, "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n"
+                                 "MX: 2\r\nST: %s\r\n\r\n", targets[i]);
+                sendto(s, ms, k, 0, (struct sockaddr *)&mc, sizeof mc);
+            }
+        }
+        struct sockaddr_in from; socklen_t fl = sizeof from;
+        int n = (int)recvfrom(s, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
+        if (n <= 0) { idle_ms(10); continue; }
+        buf[n] = 0;
+        const char *l = find_ci(buf, "\nLOCATION:");
+        if (!l) continue;
+        l += 10;
+        while (*l == ' ') l++;
+        int k = 0;
+        while (l[k] && l[k] != '\r' && l[k] != '\n' && k < (int)sizeof loc - 1) k++;
+        memcpy(loc, l, (size_t)k); loc[k] = 0;
+    }
+    CLOSESOCK(s);
+    if (!loc[0]) { LOG("[net] UPnP: no router answered\n"); return 0; }
+    uint32_t dip; int dport; char dpath[200];
+    if (!parse_url(loc, &dip, &dport, dpath, sizeof dpath)) return 0;
+    static char xml[65536];
+    char req[400];
+    struct in_addr ia; ia.s_addr = dip;
+    snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n\r\n", dpath, inet_ntoa(ia), dport);
+    if (http_do(dip, dport, req, xml, sizeof xml) <= 0) { LOG("[net] UPnP: router description unreadable\n"); return 0; }
+    const char *svc = NULL;
+    for (const char *p = xml; (p = find_ci(p, "<serviceType>")); p++) {
+        char st[100];
+        if (!xml_value(p, "serviceType", st, sizeof st)) break;
+        if (strstr(st, "WANIPConnection:") || strstr(st, "WANPPPConnection:")) { svc = p; snprintf(upnp.service, sizeof upnp.service, "%s", st); break; }
+    }
+    char ctrl[200];
+    if (!svc || !xml_value(svc, "controlURL", ctrl, sizeof ctrl)) { LOG("[net] UPnP: the router has no port forwarding service\n"); return 0; }
+    upnp.ip = dip; upnp.port = dport;
+    if (!strncmp(ctrl, "http://", 7)) { if (!parse_url(ctrl, &upnp.ip, &upnp.port, upnp.path, sizeof upnp.path)) return 0; }
+    else snprintf(upnp.path, sizeof upnp.path, "%s%s", ctrl[0] == '/' ? "" : "/", ctrl);
+    uint32_t me = local_ip();
+    struct in_addr mi; mi.s_addr = me;
+    char args[700], resp[4000];
+    int ok = 0;
+    for (int lease = 3600; ; lease = 0) {   /* some routers only take permanent mappings (error 725) */
+        snprintf(args, sizeof args,
+                 "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>UDP</NewProtocol>"
+                 "<NewInternalPort>%d</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled>"
+                 "<NewPortMappingDescription>Gauntlet netplay</NewPortMappingDescription>"
+                 "<NewLeaseDuration>%d</NewLeaseDuration>", port, port, inet_ntoa(mi), lease);
+        ok = upnp_soap("AddPortMapping", args, resp, sizeof resp);
+        if (ok || !lease) break;
+    }
+    if (!ok) { LOG("[net] UPnP: the router refused to forward UDP port %d\n", port); return 0; }
+    upnp.mapped_port = port;
+    atexit(upnp_unmap);
+    char ipt[40] = "";
+    if (upnp_soap("GetExternalIPAddress", "", resp, sizeof resp) && xml_value(resp, "NewExternalIPAddress", ipt, sizeof ipt)) {
+        struct in_addr x;
+        if (inet_pton(AF_INET, ipt, &x) == 1) *ext = x.s_addr;
+    }
+    return 1;
+}
+
+/* host: find the public address, log the join code and write it to out/netcode.txt (the launcher shows it) */
+static void host_announce(int port) {
+    uint32_t ext = 0;
+    struct sockaddr_in pub;
+    int mapped = upnp_map(port, &ext);
+    int stun = stun_query(&pub);
+    uint32_t lan = local_ip();
+    struct in_addr li; li.s_addr = lan;
+    char lan_s[40]; snprintf(lan_s, sizeof lan_s, "%s", inet_ntoa(li));
+    char code[16] = "";
+    const char *how = "";
+    if (mapped && ext && !is_private(ext)) { make_code(ext, (uint16_t)port, code); how = "router port forwarded by UPnP"; }
+    else if (stun && !is_private(pub.sin_addr.s_addr)) {
+        make_code(pub.sin_addr.s_addr, ntohs(pub.sin_port), code);
+        how = mapped ? "UPnP mapped, but the router is behind another router" : "no UPnP: works only if your router lets it in";
+    }
+    if (mapped && ext && is_private(ext))
+        LOG("[net] the router's internet address %s is a private one: your provider shares it (CGNAT), codes may fail\n",
+            inet_ntoa(*(struct in_addr *)&ext));
+    if (stun && !mapped && ntohs(pub.sin_port) != port)
+        LOG("[net] the router changes the port (%d -> %d): friends can't join by code; forward UDP port %d to %s by hand, "
+            "or play over Tailscale / ZeroTier / Radmin VPN\n", port, ntohs(pub.sin_port), port, lan_s);
+    if (code[0]) LOG("[net] JOIN CODE %s (%s; on this network: %s:%d)\n", code, how, lan_s, port);
+    else LOG("[net] no join code (no internet address found); on this network: %s:%d\n", lan_s, port);
+    CreateDirectoryA("out", NULL);
+    FILE *f = fopen("out/netcode.txt", "w");
+    if (f) { fprintf(f, "code=%s\nlan=%s:%d\nupnp=%d\n", code, lan_s, port, mapped); fclose(f); }
+}
+
 static void host_setup(int port) {
     const char *e = getenv("GT_NETPLAYERS");
     nplayers = e ? atoi(e) : 2;
@@ -391,6 +737,8 @@ static void host_setup(int port) {
     }
     scan_dir(g_hdd_root, "");
     LOG("[net] hosting on UDP port %d for %d players (%d hard disk files)\n", port, nplayers, nfiles);
+    host_announce(port);
+    if (getenv("GT_NETCODEONLY")) { LOG("[net] GT_NETCODEONLY: done\n"); exit(0); }   /* test: code, then quit */
     my_slot = 0;
     int joined = 1;
     uint32_t acked[MAXP] = {0};   /* per guest: 1 = welcome received, then 1 + files written */
@@ -464,12 +812,9 @@ static int guest_setup(const char *target, int port) {
     int hport = port;
     char *colon = strrchr(host, ':');
     if (colon) { *colon = 0; hport = atoi(colon + 1); }
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof hints); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_DGRAM;
-    char ps[16]; snprintf(ps, sizeof ps, "%d", hport);
-    if (getaddrinfo(host, ps, &hints, &res) || !res) { LOG("[net] cannot find host %s\n", host); return 0; }
-    memcpy(&peer[0], res->ai_addr, sizeof peer[0]); peer_ok[0] = 1;
-    freeaddrinfo(res);
+    if (!strchr(target, '.') && !strchr(target, ':') && parse_code(target, &peer[0])) hport = ntohs(peer[0].sin_port);   /* a join code */
+    else if (!resolve4(host, hport, &peer[0])) { LOG("[net] cannot find host %s\n", host); return 0; }
+    peer_ok[0] = 1;
     LOG("[net] joining %s:%d\n", inet_ntoa(peer[0].sin_addr), hport);
     uint8_t buf[1500], out[400];
     int welcomed = 0; uint32_t have = 0, total_files = 0;

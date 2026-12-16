@@ -1526,21 +1526,18 @@ static bool LauncherCommand(HWND h, int id, int code) {
         else ShellExecuteW(h, L"open", g_instDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return true;
     }
-    case ID_BUGS: {   // the F12 bug reports (out\bugreports\bug_<date>_<time>.zip): the newest one selected in Explorer
-        std::wstring dir = g_instDir + L"\\out\\bugreports", newest;
-        CreateDirectoryW((g_instDir + L"\\out").c_str(), nullptr);
-        CreateDirectoryW(dir.c_str(), nullptr);
-        WIN32_FIND_DATAW fd;
-        HANDLE f = FindFirstFileW((dir + L"\\bug_*.zip").c_str(), &fd);
-        if (f != INVALID_HANDLE_VALUE) {   // the names sort by date and time
-            do { if (newest.empty() || wcscmp(fd.cFileName, newest.c_str()) > 0) newest = fd.cFileName; } while (FindNextFileW(f, &fd));
+    case ID_BUGS: {   // the F12 bug reports (bug_<date>_<time>.zip): the game saves them on the Desktop, or in
+                      // out\bugreports when it could not write there. The newest one, selected in Explorer.
+        std::wstring dirs[2] = {KnownDir(FOLDERID_Desktop), g_instDir + L"\\out\\bugreports"}, best, bestDir;
+        for (auto& dir : dirs) {
+            WIN32_FIND_DATAW fd;
+            HANDLE f = dir.empty() ? INVALID_HANDLE_VALUE : FindFirstFileW((dir + L"\\bug_*.zip").c_str(), &fd);
+            if (f == INVALID_HANDLE_VALUE) continue;
+            do { if (best.empty() || wcscmp(fd.cFileName, best.c_str()) > 0) { best = fd.cFileName; bestDir = dir; } } while (FindNextFileW(f, &fd));   // the names sort by date and time
             FindClose(f);
         }
-        if (!newest.empty()) ShellExecuteW(h, nullptr, L"explorer.exe", (L"/select,\"" + dir + L"\\" + newest + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
-        else {
-            ShellExecuteW(h, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            SetDlgItemTextW(h, ID_STATUS, L"No bug report yet: press F12 in the game when you see a problem.");
-        }
+        if (!best.empty()) ShellExecuteW(h, nullptr, L"explorer.exe", (L"/select,\"" + bestDir + L"\\" + best + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        else SetDlgItemTextW(h, ID_STATUS, L"No bug report yet: press F12 in the game when you see a problem. It saves a zip on your Desktop.");
         return true;
     }
     case ID_CTL_DEFAULTS:

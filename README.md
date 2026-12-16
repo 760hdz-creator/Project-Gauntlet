@@ -587,12 +587,12 @@ Known issues:
 
 ## Reporting a bug
 
-Press **F12** in the game at the moment you see the problem. The game saves one file,
-`out\bugreports\bug_<date>_<time>.zip`, in the game's folder and shows its name on screen. Attach that file to an
-issue and say in a sentence what went wrong.
+Press **F12** in the game at the moment you see the problem. The game saves one file, `bug_<date>_<time>.zip`,
+**on your Desktop** and says so on screen. Drag that file into an issue and say in a sentence what went wrong.
 
-On Windows the launcher's front page has two buttons for this: **BUG REPORTS** opens that folder with your newest
-report selected, and **LOGS** shows the game's log file.
+Can't find it? The launcher's **BUG REPORTS** button (Windows) shows your newest report in its folder. Where there is
+no Desktop folder (Android, some Linux setups) the file is in `out/bugreports` in the game's folder. **LOGS** on the
+launcher's front page shows the game's log file.
 
 The file holds:
 - `screenshot.png`: the picture on screen.

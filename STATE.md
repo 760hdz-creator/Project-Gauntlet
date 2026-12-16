@@ -2962,3 +2962,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   (scratchpad lprev.ps1: copy as launcher.exe beside an empty gauntlet.exe, PrintWindow, 2nd monitor). NOT clicked:
   LOGS / BUG REPORTS (would open Explorer); 7-item layout (with UPDATE) not looked at; Linux gauntlet.sh has no such entry.
   GitHub reply drafts (#14, #15, #16) shown to the user, NOT posted: post after the release.
+- 2026-12-16 F12 ZIP GOES TO THE DESKTOP (user: make the zip easy to locate): bugrep.c report_open: Windows
+  SHGetFolderPathW(CSIDL_DESKTOPDIRECTORY) + _wfopen (works with a OneDrive Desktop: tested, GT_BUGREP=1500, zip found
+  there and removed), Linux ~/Desktop if writable (not run), else out/bugreports (Android). On-screen note: "Bug report
+  saved on your Desktop: bug_....zip" (no full path: it holds the user name). Launcher BUG REPORTS: newest bug_*.zip on
+  the Desktop or in out\bugreports, selected in Explorer (not clicked). README updated. Replies still NOT posted.

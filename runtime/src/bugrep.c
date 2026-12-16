@@ -1,4 +1,5 @@
-/* Bug report key: F12 saves out/bugreports/bug_<date>_<time>.zip with
+/* Bug report key: F12 saves bug_<date>_<time>.zip on the player's Desktop (easy to find and to drag into an issue;
+ * out/bugreports when there is no Desktop folder, as on Android) with
  *   screenshot.png  the picture on screen (at most 1920 wide)
  *   report.txt      version, level, every player's position, settings
  *   gauntlet.log    the game's log of this run (the installed game writes one)
@@ -6,6 +7,9 @@
  * The renderer (gpu_d3d11.c) asks bugrep_key() once per frame and hands the back buffer to bugrep_save().
  * The PNG and the zip are stored (not compressed): no library needed, the same code on every OS. */
 #include <windows.h>
+#ifdef _WIN32
+#include <shlobj.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -235,15 +239,40 @@ static void zip_write(FILE *f, Entry *e, int n, uint32_t dos_time, uint32_t dos_
     free(dir.p); free(end.p);
 }
 
+/* The zip's file: on the Desktop (Windows: the real folder, also when OneDrive moved it; Linux: ~/Desktop if it is
+ * there), else out/bugreports. where = how the on-screen note names the place: no full path, it holds the user name
+ * and the note can be in the next screenshot. */
+static FILE *report_open(const char *name, const char **where) {
+    FILE *f = NULL;
+    *where = "on your Desktop";
+#ifdef _WIN32
+    wchar_t d[MAX_PATH], w[MAX_PATH + 64];
+    if (SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0, d) == S_OK) {
+        swprintf(w, MAX_PATH + 64, L"%ls\\%hs", d, name);
+        f = _wfopen(w, L"wb");
+    }
+#elif !defined(__ANDROID__)
+    const char *home = getenv("HOME");
+    char p[512];
+    if (home && snprintf(p, sizeof p, "%s/Desktop/%s", home, name) < (int)sizeof p) f = fopen(p, "wb");
+#endif
+    if (f) return f;
+    char p2[96];
+    CreateDirectoryA("out", NULL);
+    CreateDirectoryA("out/bugreports", NULL);
+    snprintf(p2, sizeof p2, "out/bugreports/%s", name);
+    *where = "in out/bugreports";
+    return fopen(p2, "wb");
+}
+
 /* px: the picture on screen, 4 bytes per pixel (BGRA, or RGBA with rgba = 1); NULL = no picture in the report */
 void bugrep_save(const uint8_t *px, int w, int h, int pitch, int rgba, unsigned frame) {
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
-    char stamp[32] = "00000000_000000", path[96];
+    char stamp[32] = "00000000_000000", path[64];
+    const char *where = "";
     if (tm) strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", tm);
-    CreateDirectoryA("out", NULL);
-    CreateDirectoryA("out/bugreports", NULL);
-    snprintf(path, sizeof path, "out/bugreports/bug_%s.zip", stamp);
+    snprintf(path, sizeof path, "bug_%s.zip", stamp);
     Buf png = {0}, rep = {0}, lg = {0};
     if (px) png_make(&png, px, w, h, pitch, rgba);
     report_make(&rep, stamp, frame, w, h);
@@ -251,7 +280,7 @@ void bugrep_save(const uint8_t *px, int w, int h, int pitch, int rgba, unsigned 
     LOG("[bug] F12: report %s (level %s, frame %u)\n", path, g_level_file, frame);
     log_read(&lg);
     scrub(&lg);
-    FILE *f = fopen(path, "wb");
+    FILE *f = report_open(path, &where);
     if (f) {
         Entry e[3] = {{"screenshot.png", &png, 0, 0}, {"report.txt", &rep, 0, 0}, {"gauntlet.log", &lg, 0, 0}};
         uint32_t dt = 0, dd = 33;   /* 1980-01-01 when the clock is unknown */
@@ -259,7 +288,8 @@ void bugrep_save(const uint8_t *px, int w, int h, int pitch, int rgba, unsigned 
                   dd = (uint32_t)((tm->tm_year - 80) << 9 | (tm->tm_mon + 1) << 5 | tm->tm_mday); }
         zip_write(f, e, 3, dt, dd);
         fclose(f);
-        snprintf(g_bugrep_toast, sizeof g_bugrep_toast, "Bug report saved: %s", path);
+        snprintf(g_bugrep_toast, sizeof g_bugrep_toast, "Bug report saved %s: %s", where, path);
+        LOG("[bug] saved %s\n", where);
     } else {
         LOG("[bug] cannot write %s\n", path);
         snprintf(g_bugrep_toast, sizeof g_bugrep_toast, "Bug report: cannot write %s", path);

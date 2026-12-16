@@ -2967,3 +2967,12 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   there and removed), Linux ~/Desktop if writable (not run), else out/bugreports (Android). On-screen note: "Bug report
   saved on your Desktop: bug_....zip" (no full path: it holds the user name). Launcher BUG REPORTS: newest bug_*.zip on
   the Desktop or in out\bugreports, selected in Explorer (not clicked). README updated. Replies still NOT posted.
+- RELEASED v0.2.17 (2026-12-16 about 12:35 AM, GitLab + forge + GitHub, tag v0.2.17 = 005327d): F12 bug report (zip
+  on the Desktop), launcher LOGS + BUG REPORTS on the front page, GitHub #16 fix, #14 explosion + lava rules, README
+  Robotron note. Notes out/notes0217.md, hashes out/sha0217.txt, all 9 downloads match. Linux + Android kit via
+  G:\gt-old\wsl_rel0217.sh (from Git Bash: MSYS_NO_PATHCONV=1 wsl ... or the /mnt path is rewritten); old kit kept
+  as dist/_cache/android-kit-0216. Homepage card v0.2.17 deployed (forge-infra 0d46948). Replies posted on #14, #15,
+  #16; issues left OPEN (the user did not ask to close them). NOT TESTED as a package: no setup / zip --prepare run,
+  no Linux game run, F12 never pressed by hand, launcher buttons not clicked.
+  STILL OPEN: #14 ice over-bright (wait for the reporter's F12 zip, then GT_TELEPORT) and the flicker after
+  reflections off/on; #7 keys 1-8 for favourites; F12 on Android; the two-network netplay test with the user.

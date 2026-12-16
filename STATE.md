@@ -2954,3 +2954,11 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     (route input_rt_I stays on the ship; the spot is on the ice by a grate + ramp). Ask the reporter for an F12
     report there (needs the F12 build released).
   - #7 new idea: keys 1-8 for the wheel favourites: not done.
+- 2026-12-16 LAUNCHER (user request, setup.cpp): main page = PLAY GAME, PLAY ONLINE, RECOMP SETTINGS, LOGS, BUG REPORTS,
+  [UPDATE], EXIT (MenuGeo shrinks the rows for 6 / 7 items). LOGS moved there from Tools (Tools: Android, Uninstall).
+  BUG REPORTS (ID_BUGS) makes and opens <install>\out\bugreports, newest bug_*.zip selected; none = status line
+  "press F12". Built with installer/build.py --skip-package (this OVERWROTE the local dist\ProjectGauntlet-Setup-0.2.16.exe
+  and the zip: no longer the released files; hashes in out/sha0216.txt are of the released ones). Front page looked at
+  (scratchpad lprev.ps1: copy as launcher.exe beside an empty gauntlet.exe, PrintWindow, 2nd monitor). NOT clicked:
+  LOGS / BUG REPORTS (would open Explorer); 7-item layout (with UPDATE) not looked at; Linux gauntlet.sh has no such entry.
+  GitHub reply drafts (#14, #15, #16) shown to the user, NOT posted: post after the release.

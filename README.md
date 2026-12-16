@@ -591,6 +591,9 @@ Press **F12** in the game at the moment you see the problem. The game saves one 
 `out\bugreports\bug_<date>_<time>.zip`, in the game's folder and shows its name on screen. Attach that file to an
 issue and say in a sentence what went wrong.
 
+On Windows the launcher's front page has two buttons for this: **BUG REPORTS** opens that folder with your newest
+report selected, and **LOGS** shows the game's log file.
+
 The file holds:
 - `screenshot.png`: the picture on screen.
 - `report.txt`: the game version, the level, the exact position of every player, your graphics card and your settings.

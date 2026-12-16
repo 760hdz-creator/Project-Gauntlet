@@ -48,7 +48,7 @@ enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
        ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
-       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
+       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_ONLINE, PG_COUNT };
 #define WM_APP_STATUS (WM_APP + 1)
@@ -1114,14 +1114,19 @@ static std::vector<MItem> MenuItems() {
         return {{L"DISPLAY", ID_PG_DISPLAY}, {L"GRAPHICS", ID_PG_GRAPHICS}, {L"EFFECTS", ID_PG_EFFECTS}, {L"GAMEPLAY", ID_PG_GAMEPLAY},
                 {L"HD TEXTURES", ID_PG_HD}, {L"CONTROLS", ID_CONTROLS}, {L"CHEATS", ID_CHEATS}, {L"TOOLS", ID_PG_TOOLS},
                 {L"BACK", ID_HUB_BACK}};
-    std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"PLAY ONLINE", ID_PG_ONLINE}, {L"RECOMP SETTINGS", ID_SETTINGS}};
+    // LOGS and BUG REPORTS are on the front page: a player with a problem finds them without a search
+    std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"PLAY ONLINE", ID_PG_ONLINE}, {L"RECOMP SETTINGS", ID_SETTINGS},
+                            {L"LOGS", ID_LOGS}, {L"BUG REPORTS", ID_BUGS}};
     if (g_updAvail) v.push_back({g_updBusy ? L"DOWNLOADING..." : L"UPDATE", ID_UPDATE});
     v.push_back({L"EXIT", ID_EXIT});
     return v;
 }
 static void MenuGeo(float& y0, float& step, float& h) {
     if (g_page == PG_HUB) { y0 = 206; step = 67; h = 54; }
-    else { y0 = 330; step = 75; h = 62; }   // up to 5 items above the status line (y 704)
+    else {   // 6 or 7 items (UPDATE comes and goes) between the title and the status line (y 704)
+        int n = (int)MenuItems().size();
+        y0 = 330; step = n > 5 ? 372.0f / n : 75; h = step - (n > 5 ? 9 : 13);
+    }
 }
 static int MenuHit(int px, int py) {   // client pixels -> item, -1 = none
     float x = px / (float)g_scale, y = py / (float)g_scale, y0, step, h;
@@ -1285,9 +1290,8 @@ static void BuildArt(int w, int h) {
     }
     if (g_launcher && g_page == PG_TOOLS) {
         text(x, t + 24, g_titleFont, kAccent, L"Tools");
-        text(x + 350, t + 165, g_smallFont, kDim, L"The game's log, for bug reports");
-        text(x + 350, t + 235, g_smallFont, kDim, L"An APK for Android phones");
-        text(x + 350, t + 305, g_smallFont, kDim, L"Removes the game from this PC");
+        text(x + 350, t + 165, g_smallFont, kDim, L"An APK for Android phones");
+        text(x + 350, t + 235, g_smallFont, kDim, L"Removes the game from this PC");
         SelectObject(g_artDC, g_smallFont);
         SetTextColor(g_artDC, kDim);
         std::wstring v = L"Version " + std::wstring(kVersion) + L"   " + g_instDir;
@@ -1520,6 +1524,23 @@ static bool LauncherCommand(HWND h, int id, int code) {
         std::wstring log = g_instDir + L"\\out\\gauntlet.log";
         if (Exists(log)) ShellExecuteW(h, nullptr, L"explorer.exe", (L"/select,\"" + log + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
         else ShellExecuteW(h, L"open", g_instDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return true;
+    }
+    case ID_BUGS: {   // the F12 bug reports (out\bugreports\bug_<date>_<time>.zip): the newest one selected in Explorer
+        std::wstring dir = g_instDir + L"\\out\\bugreports", newest;
+        CreateDirectoryW((g_instDir + L"\\out").c_str(), nullptr);
+        CreateDirectoryW(dir.c_str(), nullptr);
+        WIN32_FIND_DATAW fd;
+        HANDLE f = FindFirstFileW((dir + L"\\bug_*.zip").c_str(), &fd);
+        if (f != INVALID_HANDLE_VALUE) {   // the names sort by date and time
+            do { if (newest.empty() || wcscmp(fd.cFileName, newest.c_str()) > 0) newest = fd.cFileName; } while (FindNextFileW(f, &fd));
+            FindClose(f);
+        }
+        if (!newest.empty()) ShellExecuteW(h, nullptr, L"explorer.exe", (L"/select,\"" + dir + L"\\" + newest + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        else {
+            ShellExecuteW(h, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            SetDlgItemTextW(h, ID_STATUS, L"No bug report yet: press F12 in the game when you see a problem.");
+        }
         return true;
     }
     case ID_CTL_DEFAULTS:
@@ -2018,10 +2039,9 @@ static void CreateLauncherControls() {
         back(PG_ONLINE);
     }
     // Tools
-    Make(L"BUTTON", L"Open the logs", BS_PUSHBUTTON | WS_TABSTOP, ID_LOGS, x, t + 150, 320, 52, g_smallFont);
-    g_androidBtn = Make(L"BUTTON", L"Build for Android...", BS_PUSHBUTTON | WS_TABSTOP, ID_ANDROID, x, t + 220, 320, 52,
+    g_androidBtn = Make(L"BUTTON", L"Build for Android...", BS_PUSHBUTTON | WS_TABSTOP, ID_ANDROID, x, t + 150, 320, 52,
                         g_smallFont);
-    Make(L"BUTTON", L"Uninstall", BS_PUSHBUTTON | WS_TABSTOP, ID_UNINSTALL, x, t + 290, 320, 52, g_smallFont);
+    Make(L"BUTTON", L"Uninstall", BS_PUSHBUTTON | WS_TABSTOP, ID_UNINSTALL, x, t + 220, 320, 52, g_smallFont);
     back(PG_TOOLS);
     // Controls (settings.ini GT_KEYS / GT_PADMAP)
     for (int i = 0; i < 18; i++)

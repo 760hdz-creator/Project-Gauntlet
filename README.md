@@ -78,6 +78,7 @@ Everything here is optional or can be switched off in the launcher.
 - **HD and widescreen.** Sharp picture at your monitor's resolution, and widescreen shows more of the level.
 - **Smooth 60 fps.** The game speed stays the same.
 - **Up to 4 players** on one screen, with almost any controller.
+- **Bug report key.** Press F12 when something looks wrong: the game saves one zip on your Desktop to attach to an issue. [More](#reporting-a-bug)
 - **Online play (beta).** Up to 4 players on different PCs, Windows and Linux together. Share a join code, no account and no server. [More](#online-play-beta)
 - **New lighting (optional).** Torches and spells light the rooms, with real ray-traced shadows on RTX-class cards. [More](#lighting)
 - **Materials (optional).** Stone floors get a wet sheen and metal catches the light of torches. [More](#materials)

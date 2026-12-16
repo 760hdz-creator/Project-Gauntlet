@@ -2768,7 +2768,7 @@ static void hdr_test(void) {
         ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)tt, NULL, &trtv);
         w = bb_w; h = bb_h;
     }
-    int d3 = gpu_scene_draws >= 300;
+    int d3 = gpu_scene_draws >= GT_SCENE_3D_MIN;
     hdr_convert(g_hdr.tmp_srv, trtv, d3);
     D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(tt, &d);
     d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -4143,7 +4143,7 @@ static void zoom_frame(void) {
     float y;
     extern float g_cam_live[3];   /* live camera: zoom factor and picture shift from the pad (hle.c fill_state); GT_CAMLIVE=zoom,x,y sets a start value (tests) */
     static int live0; if (!live0) { live0 = 1; const char *e = getenv("GT_CAMLIVE"); if (e) sscanf(e, "%f,%f,%f", &g_cam_live[0], &g_cam_live[1], &g_cam_live[2]); }
-    int lvl = gpu_scene_draws >= 300 && hud_players_floor(&y);
+    int lvl = gpu_scene_draws >= GT_SCENE_3D_MIN && hud_players_floor(&y);
     float z = lvl ? pct / 100.0f * g_cam_live[0] : 1.0f;
     if (z < 0.6f) z = 0.6f; if (z > 2.0f) z = 2.0f;
     g_pan[0] = lvl ? g_cam_live[1] : 0; g_pan[1] = lvl ? g_cam_live[2] : 0;
@@ -4198,7 +4198,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
          * so far this frame): 2D screens such as name entry keep their black boxes. GT_LETTERBOX=1 keeps them all. */
         static int keep = -1, keep_gen; extern int g_rs_gen;
         if (keep < 0 || keep_gen != g_rs_gen) { keep_gen = g_rs_gen; const char *e = getenv("GT_LETTERBOX"); keep = e && atoi(e) ? 1 : 0; }
-        if (!keep && scene_cnt >= 300 && nv == 4 && kf(K_COMPOSITE + 56) == 0.0f && kf(K_COMPOSITE + 48) == 0.0f && kf(K_COMPOSITE + 52) == 0.0f) {
+        if (!keep && scene_cnt >= GT_SCENE_3D_MIN && nv == 4 && kf(K_COMPOSITE + 56) == 0.0f && kf(K_COMPOSITE + 48) == 0.0f && kf(K_COMPOSITE + 52) == 0.0f) {
             float x0 = 9, x1 = -9, y0 = 9, y1 = -9; int black = 1;
             for (int k = 0; k < 4; k++) {
                 float x = v[k].a[0][0], y = v[k].a[0][1];
@@ -4244,7 +4244,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
          * when it is not. GT_WIDESIDES=0: off (test). */
         static int in_side, on = -1;
         if (on < 0) { const char *e = getenv("GT_WIDESIDES"); on = !(e && *e == '0'); }
-        if (on && !in_side && cur_rt && cur_rt->k > 1 && scene_cnt >= 300 && nv == 4 && (KREG(K_BLEND_EN) & 1) &&
+        if (on && !in_side && cur_rt && cur_rt->k > 1 && scene_cnt >= GT_SCENE_3D_MIN && nv == 4 && (KREG(K_BLEND_EN) & 1) &&
             kf(K_COMPOSITE + 56) == 0.0f && kf(K_COMPOSITE + 48) == 0.0f && kf(K_COMPOSITE + 52) == 0.0f) {
             float x0 = 9, x1 = -9, y0 = 9, y1 = -9;
             for (int k = 0; k < 4; k++) {
@@ -5875,7 +5875,7 @@ static void flip_impl(uint32_t addr) {
             ID3D11DeviceContext1_Release(c1);
         }
     }
-    g_hdr.d3 = gpu_scene_draws >= 300;   /* HDR: highlights only in level frames */
+    g_hdr.d3 = gpu_scene_draws >= GT_SCENE_3D_MIN;   /* HDR: highlights only in level frames */
     zoom_frame();
     Surface *scene = g_up.on && s == g_up.full ? &g_up.lo : s;
     if (g_stain_n && !g_st.done && g_st.frame == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }

@@ -19,6 +19,11 @@
 
 #define ARG(i) RD32(c->esp + 4 + 4 * (i))
 
+/* A frame with at least this many 3D draws is a 3D scene (hub, level); select, name entry and loading have 0.
+ * It was 300 until GitHub #16: the start of the Cemetery (levelG3) has 317..511 and tipped under it, so the HUD,
+ * zoom, HDR and letterbox rules switched off and on while walking. */
+#define GT_SCENE_3D_MIN 24
+
 /* logging */
 extern int g_log_kernel;
 #define LOG(...) do { fprintf(stderr, __VA_ARGS__); fflush(stderr); } while (0)

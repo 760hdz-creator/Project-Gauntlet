@@ -3649,9 +3649,10 @@ static void draw_hud(void) {
             shop |= RD32(pl + OFF_PL_SHOP_STATE) == 7;
         }
         goth_cfg();
-        int want = g_goth_cfg.style && goth_ready() && gpu_scene_draws >= 300 && joined && !shop && !empty && g_ui.scale > 0 &&
+        int want = g_goth_cfg.style && goth_ready() && gpu_scene_draws >= GT_SCENE_3D_MIN && joined && !shop && !empty && g_ui.scale > 0 &&
                    RD32(VA_GAME_MODE) == 0x4010u;
         int was = g_hud.own;
+        if (g_hud.log && want != was) LOG("[hud] own %d -> %d at f%u: 3D draws %d\n", was, want, g_frame_id, gpu_scene_draws);
         g_hud.own = want;
         if (!want || !was) return;
     }
@@ -3669,7 +3670,7 @@ static void draw_hud(void) {
          * cover that, so it is for 3D scenes only (hub and levels: thousands of 3D draws; those screens: a few) */
         extern int gpu_scene_draws;
         if (g_hud.log && g_frame_id % 300 == 0) LOG("[hud] 3D draws %d\n", gpu_scene_draws);
-        g_hud.menu = gpu_scene_draws < 300;
+        g_hud.menu = gpu_scene_draws < GT_SCENE_3D_MIN;
         if (g_hud.menu && !g_hud.on_menus) return;
     }
     /* GT_HUDTINT=0: the art's fixed colours; else a joined player's panel (stone and arc) takes the colour of the

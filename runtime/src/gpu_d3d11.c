@@ -388,6 +388,7 @@ static struct {
     ID3D11Texture2D *tmp; ID3D11RenderTargetView *tmp_rtv; ID3D11ShaderResourceView *tmp_srv; UINT tw, th;   /* SDR, back buffer size */
 } g_hdr;
 static void hdr_convert(ID3D11ShaderResourceView *src, ID3D11RenderTargetView *dst, int expand);
+int bugrep_key(void); void bugrep_save(const uint8_t *px, int w, int h, int pitch, int rgba, unsigned frame);
 static int hdr_tmp(void); static ID3D11Texture2D *bb_texture(void); extern int gpu_scene_draws;
 static int ip_multi_want(void) {   /* GT_FG=3: our in-between frames at the screen's rate, through DXGI */
     static int gen = -1, on; extern int g_rs_gen;
@@ -5919,6 +5920,30 @@ static void flip_impl(uint32_t addr) {
             screenshot_tex(bb);
             ID3D11Texture2D_Release(bb);
         }
+    }
+    if (bugrep_key()) {   /* F12: bug report (bugrep.c) with the picture as shown, before the touch controls */
+        ID3D11Texture2D *bb = bb_texture(), *st = NULL;
+        D3D11_TEXTURE2D_DESC d = {0};
+        D3D11_MAPPED_SUBRESOURCE m;
+        int done = 0;
+        if (bb) {
+            ID3D11Texture2D_GetDesc(bb, &d);
+            int rgba = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            int ok = rgba || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+                     d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
+            d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+            if (ok && d.SampleDesc.Count == 1 && SUCCEEDED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &st))) {
+                ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)st, (ID3D11Resource *)bb);
+                if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+                    bugrep_save(m.pData, (int)d.Width, (int)d.Height, (int)m.RowPitch, rgba, frame_no);
+                    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)st, 0);
+                    done = 1;
+                }
+                ID3D11Texture2D_Release(st);
+            }
+            ID3D11Texture2D_Release(bb);
+        }
+        if (!done) bugrep_save(NULL, 0, 0, 0, 0, frame_no);   /* no picture: the report and the log still help */
     }
     touch_draw();
     hdr_levels();

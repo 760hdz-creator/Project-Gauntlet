@@ -65,6 +65,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Frame generation](#frame-generation)
 - [HDR](#hdr)
 - [What works](#what-works)
+- [Reporting a bug](#reporting-a-bug)
 - [For developers](#for-developers)
 - [Credits](#credits)
 - [Legal](#legal)
@@ -246,6 +247,7 @@ movies off and on.
 | LT / RT | Q / E |
 | START / BACK | Enter / Backspace |
 | | F11 or Alt+Enter: fullscreen |
+| | F12: save a [bug report](#reporting-a-bug) |
 
 Xbox, PlayStation, Switch Pro, 8BitDo and most other controllers work. Every connected controller is found
 automatically, so more players can join. Remap buttons in the launcher under **Recomp Settings > Controls**, or in
@@ -579,6 +581,20 @@ Known issues:
 - The game runs at 60 fps at most, also on 120/144 Hz screens. Frame generation makes it look smoother there.
 - With ray tracing and frame generation both on, the Tower can dip to 55 fps for the first seconds.
 - Very busy scenes can dip on phones.
+
+## Reporting a bug
+
+Press **F12** in the game at the moment you see the problem. The game saves one file,
+`out\bugreports\bug_<date>_<time>.zip`, in the game's folder and shows its name on screen. Attach that file to an
+issue and say in a sentence what went wrong.
+
+The file holds:
+- `screenshot.png`: the picture on screen.
+- `report.txt`: the game version, the level, the exact position of every player, your graphics card and your settings.
+- `gauntlet.log`: the game's log of this run.
+
+Your PC user name is replaced by `user` in the texts. Look at the screenshot before you upload it: it shows what was
+on screen, with your in-game player name.
 
 ## For developers
 

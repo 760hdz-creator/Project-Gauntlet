@@ -4371,7 +4371,9 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     (void)overscan;
 
     int ui_on = invui_enabled();   /* off (Classic inventory): only the RECOMP SETTINGS page is drawn */
-    if ((!ui_on && !g_rs.open && g_rs.anim <= 0.0f) || !dev || !ctx || !bb_rtv || bb_w == 0 || bb_h == 0) {
+    extern char g_bugrep_toast[]; extern uint64_t g_bugrep_toast_until;   /* F12 bug report (bugrep.c) */
+    int toast = sched_now_100ns() < g_bugrep_toast_until;
+    if ((!ui_on && !g_rs.open && g_rs.anim <= 0.0f && !toast) || !dev || !ctx || !bb_rtv || bb_w == 0 || bb_h == 0) {
         g_frame_id++;
         return;
     }
@@ -4436,6 +4438,7 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     else last_t = now_t;
     if (ui_on) draw_shop(wide_k, dt);
     draw_rs_page(dt);
+    if (toast) draw_text(g_bugrep_toast, INVUI_REF_W * 0.5f, 24.0f, 11.0f, 1, 1.0f, 0.95f, 0.80f, 1.0f);
 
     invui_flush(ctx, bb_rtv, bb_w, bb_h);
     g_frame_id++;

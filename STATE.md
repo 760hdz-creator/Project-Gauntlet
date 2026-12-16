@@ -2923,3 +2923,17 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   39bed03), README "Online play (beta)" section + badge + What works row, notes out/notes0216.md (beta warning),
   hashes out/sha0216.txt, all 9 downloads match. Linux + Android kit via G:\gt-old\wsl_rel0216.sh. Homepage card
   updated and deployed (forge-infra commit pushed). STILL OPEN: the real two-network test with the user.
+
+- 2026-12-15 F12 BUG REPORT (user request; commit after 040846f, NOT pushed, not released): runtime/src/bugrep.c.
+  F12 (window focused) -> out/bugreports/bug_<date>_<time>.zip = screenshot.png (back buffer as shown, whole-factor
+  shrink to <= 1920 wide, stored PNG ~6 MB), report.txt (version, OS, frame, GPUs, netplay, level file, game mode,
+  paused, each joined player: pos +0x44, floor +0xA18, parent object +0xA28, health, level; enemy count; every GT_
+  variable), gauntlet.log (last 4 MB of out/gauntlet.log, if the run writes one). User name -> "user" in both texts.
+  gpu_d3d11.c flip_impl calls bugrep_key() / bugrep_save() before touch_draw; invui.c shows "Bug report saved: <path>"
+  for 5 s (drawn also with the HD UI off). GT_BUGREP=N (test): report at flip N without the key. Stored PNG + stored
+  zip written by hand (no library, same code on Linux; bugrep.c passes gcc -fsyntax-only in WSL, Linux not run).
+  Tested: out/hud_test_run.py with GT_BUGREP=1900 (Tower, audio menu): zip opens, PNG 1920x1080 correct, report right,
+  log attached when stderr goes to out/gauntlet.log, note visible in the f02000 shot. README: Controls row +
+  "Reporting a bug" section. OPEN: the real F12 key press not pressed by hand (only the GT_BUGREP path); Android has
+  no key (needs a pad combo or a touch button); camera position not in the report (address unknown); launcher has no
+  "open bug reports folder" button.

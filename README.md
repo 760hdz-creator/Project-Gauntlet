@@ -255,6 +255,9 @@ game (pause, **Recomp Settings > Controls**).
 
 ![Launcher controls page](docs/images/launcher_controls.jpg)
 
+The game's own control styles are still there: pause, then **Settings > Controls > Style**, and press left or right:
+Default, Arcade, **Robotron** (the right stick aims and attacks the way you push it) and One Handed.
+
 ## Item wheel
 
 Each player gets their own wheel with the game's item icons.

@@ -1577,7 +1577,7 @@ static void fx_wat_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t 
     if (g_wt.log && tid) {   /* GT_REFLECTLOG: each texture whose draws are taken as water candidates, once */
         static const void *seen[256]; static int ns;
         int k = 0; while (k < ns && seen[k] != tid) k++;
-        if (k == ns && ns < 256) { seen[ns++] = tid; LOG("[fx] water draw %s anim %d refl %.2f frame %u\n", tkey, anim, refl, frame_no); }
+        if (k == ns && ns < 256) { seen[ns++] = tid; LOG("[fx] water draw %s anim %d refl %.2f loop %d frame %u\n", tkey, anim, refl, looping, frame_no); }
     }
     const float *M = vc->M;
     if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] < 1e-12f) return;
@@ -1660,7 +1660,7 @@ static void fx_water_surface(ZSurface *z, const float *c20) {
             float e0 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2], e1 = e[0] * e[0] + e[1] * e[1] + e[2] * e[2], e2 = f[0] * f[0] + f[1] * f[1] + f[2] * f[2];
             if (e1 > e0) e0 = e1; if (e2 > e0) e0 = e2;
             if (e0 < g_wt.tri2 || fabsf(n[0] * up[0] + n[1] * up[1] + n[2] * up[2]) < 0.97f) continue;
-            st = 1;
+            st = -st;                                        /* -1 = full; a weaker one for lava (see the call of fx_wat_draw) */
         }
         kept++;
         if (g_wt.log && (frame_no % 60 == 0 || g_wt.log == 2)) {   /* GT_REFLECTLOG: which textures give the kept water, every 60 frames */
@@ -3280,11 +3280,14 @@ typedef struct {
     uint64_t kh[4];        /* hashes of its pack keys (hdtex_keys), 0 = none: the built-in materials table is keyed by them */
     int mat_i;             /* line of the materials file for it (pbr_mat_find), -1 none, -2 not looked up yet */
     int anim; void *an_prev;   /* 3 = one frame of a texture animation (water, lava): see tex_anim_note */
-    uint32_t run0; int runs, steady, shorts;   /* tex_use: first frame of the current run of frames in a row it was
+    uint32_t run0; int runs, steady, shorts, loop;   /* tex_use: first frame of the current run of frames in a row it was
                                         * used, how many runs, 1 = used more than 8 frames in a row (not a frame of an
                                         * animation: those show for 2 frames, then come back when the loop wraps), runs
                                         * of 3 frames or fewer in a row since (2 clear steady: an animation that stood
-                                        * still, as under a hint scroll) */
+                                        * still, as under a hint scroll); loop = 1 once 3 runs began within 120
+                                        * frames of the one before (GitHub #14: the pictures of an explosion come
+                                        * back with every explosion, seconds apart, and were taken for a water loop:
+                                        * for a moment the floor under a bomber mirrored) */
     ID3D11Texture2D *tex; ID3D11ShaderResourceView *srv;
 } TexEntry;
 
@@ -3660,7 +3663,9 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
                 if (e->last_frame + 1 != frame_no) {
                     e->shorts = e->last_frame - e->run0 < 3 ? e->shorts + 1 : 0;
                     if (e->shorts >= 2) e->steady = 0;
-                    e->run0 = frame_no; e->runs++;
+                    e->runs = frame_no - e->run0 <= 120 ? e->runs + 1 : 1;
+                    if (e->runs >= 3) e->loop = 1;
+                    e->run0 = frame_no;
                 }
                 if (frame_no - e->run0 > 8 && !RD32(0x1343A8u)) e->steady = 1;   /* not while paused (VA_PAUSED) */
             }
@@ -3687,7 +3692,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
         }
     }
     v->addr = addr; v->fmt = fmtw; v->pitch = pitch; v->w = w; v->h = h; v->pal_addr = pal_addr; v->pal_len = pal_len;
-    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no; v->mat_i = -2; v->run0 = frame_no; v->runs = 1; v->steady = 0; v->shorts = 0;
+    v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no; v->mat_i = -2; v->run0 = frame_no; v->runs = 1; v->steady = 0; v->shorts = 0; v->loop = 0;
     memset(v->kh, 0, sizeof v->kh);
     v->has_mean = 0; v->cut = 0; v->base = 0; memset(v->mask, 0, sizeof v->mask);
     if (f.kind == TF_I8 && pal_len && addr + (uint32_t)w * h <= RAM_SIZE) {   /* texel order does not matter for a mean */
@@ -4401,8 +4406,17 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     key.chr = g_fx.smooth && g_fx.lit;
     if (g_wt.on && g_fx.lit && tex_last[0] && key.stage[0]) {
         int mi = pbr_mat_find(tex_last[0]); float rf = mi >= 0 ? pbr_mat[mi].refl : -1;
+        /* GITHUB #14: the lava floors of the mountain realm (Cliff) looked "under glass": lava is a looping animation
+         * like water and got water's full mirror. A warm mean colour (red well over blue and over green) = lava, hot
+         * rock, blood: a weak mirror, GT_REFLECTLAVA percent of water's (15). Water is green or blue in every realm. */
+        if (rf < 0 && (tex_last[0]->base >> 24)) {
+            static float lava = -1; static int lgen = -1;
+            if (lgen != g_rs_gen) { lgen = g_rs_gen; const char *e = getenv("GT_REFLECTLAVA"); lava = (e ? (float)atof(e) : 15.0f) / 100.0f; if (lava < 0.01f) lava = 0.01f; if (lava > 1) lava = 1; }
+            uint32_t b = tex_last[0]->base; float cr = (float)(b >> 16 & 255), cg = (float)(b >> 8 & 255), cb = (float)(b & 255);
+            if (cr > cb * 1.4f + 8 && cr > cg * 1.1f) rf = -lava;
+        }
         if (rf != 0) fx_wat_draw(topo, v, nv, idx, ni, &vc, rf, tex_last[0]->anim >= 3, tex_last[0], tex_last[0]->key,
-                               !tex_last[0]->steady && tex_last[0]->runs >= 3);
+                               !tex_last[0]->steady && tex_last[0]->loop);
     }
     if (key.pbr && tex_last[0]) {
         TexEntry *t = tex_last[0];

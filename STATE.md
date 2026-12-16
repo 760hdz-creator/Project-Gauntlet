@@ -2937,3 +2937,20 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   "Reporting a bug" section. OPEN: the real F12 key press not pressed by hand (only the GT_BUGREP path); Android has
   no key (needs a pad combo or a touch button); camera position not in the report (address unknown); launcher has no
   "open bug reports folder" button.
+- 2026-12-16 GITHUB REPORTS OF 12-15 (commits ad066f5 + the next one; NOT pushed, NOT released, NO replies posted yet):
+  - #16 HUD flips to the game's own on the Cemetery bridge (levelG3): FIXED. Cause: "3D scene" = 300+ 3D draws
+    (gpu_scene_draws); the Cemetery start has 317..511 (GT_HUDLOG=1 now logs "[hud] own a -> b ... 3D draws n").
+    New rt.h GT_SCENE_3D_MIN 24 in all 7 places (HUD, zoom, HDR, letterbox, 2D clamp). Menus have 0. The dip under
+    300 itself was not reproduced (route out/input_g3s.txt, GT_UNLOCK=702, stands at the start: 317).
+  - #15 Robotron: NOT missing. Pause > Settings > Controls > Style, LEFT/RIGHT: Default, Arcade, Robotron, One Handed.
+    Tested (out/input_opt3.txt): right stick fires where pushed. README Controls says so now. Reply only.
+  - #14 new comments: (b) floor mirrors for a moment when a bomber explodes: FIXED by rule, not seen: TexEntry.loop =
+    3 runs each begun within 120 frames of the last (before: 3 runs ever, so explosion pictures counted after a few
+    explosions). (c) Cliff (levelB3, exit 202, route out/input_b3.txt) lava floor "under glass": warm mean colour
+    (r > 1.4 b + 8 and r > 1.1 g) = lava: mirror at GT_REFLECTLAVA percent (15) of water's; fx_wat_draw strength
+    < 0 = by shape with |strength|. 81 textures in B3 get it; the reporter's spot was NOT found (no water on screen
+    at the level start, GT_FXVIEW=16), so not seen. Swamp water still mirrors (run swD). "Flicker after reflections
+    off and on" NOT looked at. (a) ice level over-bright near a steam vent with Ray / Path traced: NOT reproduced
+    (route input_rt_I stays on the ship; the spot is on the ice by a grate + ramp). Ask the reporter for an F12
+    report there (needs the F12 build released).
+  - #7 new idea: keys 1-8 for the wheel favourites: not done.

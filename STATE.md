@@ -2976,3 +2976,16 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   no Linux game run, F12 never pressed by hand, launcher buttons not clicked.
   STILL OPEN: #14 ice over-bright (wait for the reporter's F12 zip, then GT_TELEPORT) and the flicker after
   reflections off/on; #7 keys 1-8 for favourites; F12 on Android; the two-network netplay test with the user.
+- RELEASED v0.2.18 (2026-12-16 about 12:55 AM, GitLab + forge + GitHub, tag v0.2.18 = 6fe062f): UPDATE FIX. The
+  user's 0.2.17 update failed: "Could not replace gauntlet.exe ... Access is denied" (build\setup.log). Cause: a
+  PLAY ONLINE host waits for players with NO window; the launcher was closed, the game ran on for a day and held
+  gauntlet.exe (and UDP 27450). Fixes: (1) net.c punch_poll: GT_NETPARENT = launcher pid (setup.cpp StartNetGame), the
+  waiting host exits when that process is gone (tested: scratchpad partest.ps1, GT_NETPORT=27461). (2) setup.cpp
+  CloseGames(dir, ask) at the start of Work() and of the --prepare path: games running from <dir>\gauntlet.exe with
+  no visible window are ended, one with a window asks (GUI) / is left (prepare). The GUI update path never checked
+  for a running game before. (3) a failed build deletes VERSION (it was 0.2.17 with a 0.2.16 exe; the --prepare
+  path would have said "Already built"). TESTED on the real install C:\Games\Project Gauntlet with the day-old
+  leftover process: setup --update ended it, built, replaced gauntlet.exe + launcher.exe, VERSION 0.2.18. Not
+  tested: the "game with a window" question, Linux (gauntlet.sh hosts in a terminal: no change). Notes
+  out/notes0218.md, hashes out/sha0218.txt, 9 downloads match, kit via wsl_rel0218.sh (old: android-kit-0217),
+  homepage card v0.2.18 (forge-infra 06bdc15), replies on #14 and #16 edited to link v0.2.18.

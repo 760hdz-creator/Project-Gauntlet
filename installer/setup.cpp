@@ -16,6 +16,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <uxtheme.h>
@@ -181,6 +182,37 @@ static bool GameClosed(const std::wstring& dir) {
     }
     return false;
 }
+// Ends the games still running from dir\gauntlet.exe, so the update can replace that file. A game with no window (an
+// online host that waited for players after its launcher was closed, a game that hung on exit) is ended without a
+// question. A game with a window is the player's: with ask they choose (No = false), without ask it is left alone.
+static bool CloseGames(const std::wstring& dir, bool ask) {
+    std::wstring exe = dir + L"\\gauntlet.exe";
+    std::vector<HANDLE> plain, windowed;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W pe = {sizeof pe};
+    if (snap != INVALID_HANDLE_VALUE && Process32FirstW(snap, &pe)) do {
+        if (_wcsicmp(pe.szExeFile, L"gauntlet.exe")) continue;
+        HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+        if (!p) continue;
+        wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
+        if (!QueryFullProcessImageNameW(p, 0, path, &n) || _wcsicmp(path, exe.c_str())) { CloseHandle(p); continue; }
+        struct Find { DWORD pid; bool seen; } f = {pe.th32ProcessID, false};
+        EnumWindows([](HWND w, LPARAM lp) -> BOOL {
+            Find* q = (Find*)lp; DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            if (pid == q->pid && IsWindowVisible(w)) { q->seen = true; return FALSE; }
+            return TRUE;
+        }, (LPARAM)&f);
+        (f.seen ? windowed : plain).push_back(p);
+    } while (Process32NextW(snap, &pe));
+    if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
+    bool go = windowed.empty() || (ask && MessageBoxW(g_wnd, L"Project Gauntlet is still open.\n\nClose it now and update? Anything since your last save in the Tower is lost.",
+                                                    kAppName, MB_YESNO | MB_ICONQUESTION) == IDYES);
+    for (HANDLE p : plain) TerminateProcess(p, 0);
+    if (go) for (HANDLE p : windowed) TerminateProcess(p, 0);
+    for (auto* v : {&plain, &windowed}) for (HANDLE p : *v) { if (go || v == &plain) WaitForSingleObject(p, 5000); CloseHandle(p); }
+    return go && GameClosed(dir);
+}
 // Copies this exe to <dir>\launcher.exe. Retries for 15 s: the launcher that started this update may still be closing.
 static bool InstallLauncher(const std::wstring& dir) {
     wchar_t self[MAX_PATH];
@@ -305,6 +337,10 @@ static void Work(std::wstring iso, std::wstring dir, std::wstring hd, bool deskt
     g_ok = false;
     auto done = [&](bool ok) { g_ok = ok; g_doneDir = dir; PostMessageW(g_wnd, WM_APP_DONE, ok, 0); CoUninitialize(); };
     PostProgress(2);
+    if (!CloseGames(dir, true)) {   // before anything is changed: a running game keeps gauntlet.exe from being replaced
+        g_error = L"Project Gauntlet is still running. Close the game, then try again.";
+        return done(false);
+    }
     if (!Unpack(dir)) return done(false);
     PostProgress(5);
     std::wstring cmd = L"\"" + dir + L"\\python\\python.exe\" -I \"" + dir + L"\\tools\\gt_build.py\" --root \"" + dir +
@@ -345,6 +381,7 @@ static void Work(std::wstring iso, std::wstring dir, std::wstring hd, bool deskt
     });
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
     if (code != 0 || !Exists(dir + L"\\gauntlet.exe")) {
+        DeleteFileW((dir + L"\\VERSION").c_str());   // the new kit is unpacked but the game is not built from it: not this version yet
         g_error = (err.empty() ? L"The build failed." : err) + L"\n\nLog: " + dir + L"\\build\\setup.log";
         return done(false);
     }
@@ -940,12 +977,14 @@ static bool StartNetGame(bool host, const std::wstring& target) {
     SetEnvironmentVariableW(L"GT_NOUPDATE", L"1");
     SetEnvironmentVariableW(L"GT_NET", host ? L"host" : (L"join:" + target).c_str());
     SetEnvironmentVariableW(L"GT_NETPLAYERS", n);
+    SetEnvironmentVariableW(L"GT_NETPARENT", std::to_wstring(GetCurrentProcessId()).c_str());   // a waiting host ends with this launcher (runtime net.c)
     std::wstring exe = g_instDir + L"\\gauntlet.exe", cmd = L"\"" + exe + L"\"";
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
     BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_instDir.c_str(), &si, &pi);
     SetEnvironmentVariableW(L"GT_NET", nullptr);
     SetEnvironmentVariableW(L"GT_NETPLAYERS", nullptr);
+    SetEnvironmentVariableW(L"GT_NETPARENT", nullptr);
     if (!ok) return false;
     CloseHandle(pi.hThread);
     g_netProc = pi.hProcess;
@@ -2079,7 +2118,7 @@ static int Prepare(const std::wstring& game, const std::wstring& dir) {
         Out("progress 1 Already built\n");
         return 0;
     }
-    if (!GameClosed(dir)) { Out("Project Gauntlet is running. Close the game, then try again.\n"); return 1; }
+    if (!CloseGames(dir, false)) { Out("Project Gauntlet is running. Close the game, then try again.\n"); return 1; }
     Out("progress 0.01 Copying files\n");
     if (!Unpack(dir)) {
         std::wstring e = g_error;
@@ -2108,6 +2147,7 @@ static int Prepare(const std::wstring& game, const std::wstring& dir) {
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    if (code != 0) DeleteFileW((dir + L"\\VERSION").c_str());   // or the next run would say "Already built"
     return (int)code;
 }
 

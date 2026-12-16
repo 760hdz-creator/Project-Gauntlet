@@ -547,6 +547,16 @@ static void punch_poll(void) {
         const char *e = getenv("GT_NETPEERS");
         if (e) { char b[600]; snprintf(b, sizeof b, "%s", e); for (char *q = strtok(b, ","); q; q = strtok(NULL, ",")) punch_add(q); }
     }
+#ifdef _WIN32
+    {   /* The host waits for its players with no window; only the launcher's Stop button ends it. A player who
+         * closed the launcher instead left a game running for good, and it kept every later update from replacing
+         * gauntlet.exe (0.2.17 update: "Could not replace gauntlet.exe"). GT_NETPARENT = the launcher's process id:
+         * when that process is gone, the wait ends. */
+        static HANDLE par; static int pinit;
+        if (!pinit) { pinit = 1; const char *e = getenv("GT_NETPARENT"); if (e && atoi(e) > 0) par = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)atoi(e)); }
+        if (par && WaitForSingleObject(par, 0) == WAIT_OBJECT_0) { LOG("[net] the launcher was closed while waiting for players: stopping\n"); ExitProcess(0); }
+    }
+#endif
     if (now - last_read >= 500) {
         last_read = now;
         FILE *f = fopen("out/netpeers.txt", "r");

@@ -2989,3 +2989,26 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   tested: the "game with a window" question, Linux (gauntlet.sh hosts in a terminal: no change). Notes
   out/notes0218.md, hashes out/sha0218.txt, 9 downloads match, kit via wsl_rel0218.sh (old: android-kit-0217),
   homepage card v0.2.18 (forge-infra 06bdc15), replies on #14 and #16 edited to link v0.2.18.
+- 2026-12-17 GITHUB #14, REPORTER'S F12 ZIP (levelI1 Docks, x 136.74 y 0.97 z -28.25, on object 01F05694; GT_FX=2 GT_REFLECT=1
+  GT_PBR GT_SMOOTH GT_ZOOM=150 GT_DRAWDIST=300 GT_FG=4 GT_FSR=11, Vulkan present, RTX 5080) + 2 videos. BOTH FOUND + FIXED,
+  UNCOMMITTED, NOT released, NO reply posted. Repro: out/ice14a.sh (route out/input_ice14.txt = input_rt_I without the
+  walk, GT_TELEPORT=136.74,0.97,-28.25,8; level frames about 2100..3400 in a 98 s run, so GT_SHOTFROM=3000).
+  - "Bloom" by the "steam": NOT steam. Texture 6384543ed2997b96-8256c205d6c46da5-00001dd3 is the tiling ice surface; the big
+    ice crystal beside that floe is 10 additive faces of it (static, size 7.5-11.9, energy 51-129 each) = one lamp of energy
+    1026, radius 56.6 (every other light there: under 5). The 2026-12-12 rule (12+ big additive shapes of one texture in
+    the LAST FRAME = layer, no lamp) counts what is on screen: at the level start 98-133, at the crystal 7, so lamps again,
+    and on/off as the camera moves. FIX: TexEntry.add_layer, set once the count reaches 12, fx_light_draw returns for
+    that texture from then on. After: strongest light at the spot 4.7, picture not bleached (run i14a). Other levels
+    (A, B, D, F with GT_FXLOG=2): no lamp draw over energy 126, none of them a layer. NOT covered: an ice level whose
+    start never shows 12 big faces; a cache entry thrown out and made again starts at 0.
+  - Player's mirror image fading in and out ON the floe: the water mask (GT_FXVIEW=16) held the floe in 4 of 6 shots.
+    wt_ps_src dropped water only where the scene was nearer by 0.02 * w + 0.15 (1.0-1.5 at this camera); the floe top is
+    0.97 over the water, about 1.3 along the ray, and bobs. FIX: slack = 2 * fwidth(w) + 0.003 * w + 0.03. After: floe
+    out of the mask in 6 of 6, no holes in the far water (run i14v). Swamp (D) and Gates lava (F) masks the same as the
+    0.2.18 build (runs r14D/r14F vs r14Do/r14Fo with out/gauntlet_0218dev.exe), 0 FATAL. Not run: Valley, Tower, MSAA 1,
+    FSR upscaling (the reporter's GT_FSR=11 GT_MSAA=1), Linux.
+  - New test aid: GT_FXLOG=2 = "[fx] lamp" line for every lamp draw over energy 50 (texture key, size, view position);
+    out/lamp14.py tabulates logs. Backup before: out/gpu_d3d11_prevent.c. out/gauntlet.exe = the fixed build.
+  - STILL OPEN on #14: flicker after reflections off and on (never looked at).
+  - 2026-12-17 evening: reply posted on GitHub #14 (out/reply14_1217.md): both fixed, RELEASE HELD BACK A FEW DAYS (user:
+    in case more is found). Do not release v0.2.19 before the user says so. Fixes still uncommitted.

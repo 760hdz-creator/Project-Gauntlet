@@ -1180,7 +1180,7 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
  * scene per pixel (pass 5). Energy is smoothed against last frame's nearest light so particle flames do not strobe.
  * In the composite the light is compressed above 1.5 (limit 3.2): an effect on the floor must not bleach it.
  * GT_FXLIGHT = strength in percent (default 100, 0 = off). */
-static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean) {
+static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean, const char *tkey, int *layer) {
     if (!g_fx.on || g_fx.light <= 0 || g_fx.applied || !g_fx.have_cam || !nv) return;
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return;
     if (!(KREG(K_BLEND_EN) & 1) || KREG(K_BLEND_DFACTOR) != 1 || !(KREG(K_DEPTH_TEST_EN) & 1)) return;
@@ -1204,8 +1204,13 @@ static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean) {
      * a shine over its ice: 37 additive quads of one texture in a Docks frame, 33 of them over 8 units, energy 70 to 220
      * each (a lantern has 4). As lamps they lit Docks 30 percent (Enhanced) to 65 percent (Ray traced) brighter than the
      * game. Counted per texture and frame; 12 or more big ones in the last frame = none of its draws is a lamp.
-     * GT_FXFLATLIGHT=1: lamps again (to compare). */
+     * GT_FXFLATLIGHT=1: lamps again (to compare).
+     * GITHUB #14: the count is of what is on screen. Docks has an ice crystal of 10 additive faces of that same texture
+     * beside a floe: with fewer than 12 big faces in view they were lamps again, one light of energy 1000 (the lanterns
+     * there have 5) that bleached the water and the ice around it, and it came and went as the camera moved. A texture
+     * found to be a layer once stays one (*layer, in its cache entry). */
     static int flat_ok = -1; if (flat_ok < 0) flat_ok = getenv("GT_FXFLATLIGHT") != NULL;
+    if (!flat_ok && layer && *layer) return;
     if (!flat_ok && mean) {
         static struct { const float *key; int now, prev; } lay[24]; static int nlay; static uint32_t lay_frame;
         if (lay_frame != frame_no) {
@@ -1220,6 +1225,7 @@ static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean) {
         if (li < nlay) {
             if (ext > 8.0f) lay[li].now++;
             if (lay[li].prev >= 12) {
+                if (layer) *layer = 1;
                 static uint32_t lf; if (g_fx.log && lf != frame_no && frame_no % 300 == 149) { lf = frame_no; LOG("[fx] f%u: a texture with %d big additive shapes a frame is no lamp\n", frame_no, lay[li].prev); }
                 return;
             }
@@ -1229,6 +1235,7 @@ static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean) {
     for (int k = 0; k < 3; k++) { c[k] = col[k] / n * 2 * (mean ? mean[k] : 0.3f); lum += c[k]; }
     if (lum < 0.02f) return;
     float e = lum * lum * ext * ext, pos[3] = { (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2 };
+    if (g_fx.log == 2 && e > 50) LOG("[fx] lamp f%u %s energy %.0f size %.1f verts %u view %.1f %.1f %.1f box %.1f %.1f %.1f\n", frame_no, tkey, e, ext, nv, pos[0], pos[1], pos[2], hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);   /* GT_FXLOG=2 */
     int best = -1; float bd = 81.0f;
     for (int i = 0; i < g_fx.nl; i++) {
         float dx = g_fx.lights[i].p[0] - pos[0], dy = g_fx.lights[i].p[1] - pos[1], dz = g_fx.lights[i].p[2] - pos[2];
@@ -1610,7 +1617,11 @@ static const char *wt_ps_src =
     "cbuffer F : register(b0) { float4 cam; float4 zp; float4 sz; float4 par; float4 dir; };\n"
     "float4 main(float4 pos:SV_Position, float4 n:NORMAL, float w:DEPTH) : SV_Target {\n"
     "  float d = D(clamp(int2(pos.xy * par.w), int2(0, 0), int2(sz.zw) - 1));\n"
-    "  if (d < 0.99999 && w > zp.y / (d - zp.x) + 0.02 * w + 0.15) discard;\n"      /* something stands in front of the water */
+    /* GITHUB #14: the slack was 0.02 * w + 0.15: over a unit of depth at the camera's distance. A floe of the ice realm
+     * (Docks) lies 0.97 above the water, about 1.3 along the view ray: as it bobbed it fell in and out of the slack, and
+     * the water's mirror showed on the ice under the player and went again (worse with the camera zoomed out). The slack
+     * now follows how much the water's own depth changes from one pixel to the next. */
+    "  if (d < 0.99999 && w > zp.y / (d - zp.x) + 2 * fwidth(w) + 0.003 * w + 0.03) discard;\n"      /* something stands in front of the water */
     "  return float4(normalize(n.xyz) * n.w, w); }\n";
 
 /* The water of this frame into wt.s, and its mirrored rays to the ray tracer. c: the constants of the effect passes. */
@@ -2096,7 +2107,7 @@ static int fx_on_draw(const KVertex *v, uint32_t nv) {
     if (!g_fx.env) {
         g_fx.env = 1;
         fx_mode();
-        g_fx.log = getenv("GT_FXLOG") != NULL;
+        g_fx.log = getenv("GT_FXLOG") ? (atoi(getenv("GT_FXLOG")) == 2 ? 2 : 1) : 0;
         g_fx.ao = getenv("GT_FXAO") ? (float)atof(getenv("GT_FXAO")) / 100 : 1.0f;
         g_fx.haze = getenv("GT_FOGHAZE") ? (float)atof(getenv("GT_FOGHAZE")) / 100 : 1.0f;
         g_fx.mist = getenv("GT_FOGMIST") ? (float)atof(getenv("GT_FOGMIST")) / 100 : 1.0f;
@@ -3277,6 +3288,7 @@ typedef struct {
     uint32_t mask[128];    /* then: 64x64 bits, 1 = solid (ray tracing) */
     uint32_t base;         /* mean colour of its solid texels, 0xRRGGBB | 1 << 24 (ray tracing: what a hit looks like); 0 = not known */
     float mean[3]; int has_mean;   /* mean colour * alpha (palettized textures): the colour of the light it emits */
+    int add_layer;         /* 1 = drawn as an additive layer of the level (fx_light_draw): none of its draws is a lamp */
     uint64_t kh[4];        /* hashes of its pack keys (hdtex_keys), 0 = none: the built-in materials table is keyed by them */
     int mat_i;             /* line of the materials file for it (pbr_mat_find), -1 none, -2 not looked up yet */
     int anim; void *an_prev;   /* 3 = one frame of a texture animation (water, lava): see tex_anim_note */
@@ -3694,7 +3706,7 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
     v->addr = addr; v->fmt = fmtw; v->pitch = pitch; v->w = w; v->h = h; v->pal_addr = pal_addr; v->pal_len = pal_len;
     v->hash = hsh; v->last_frame = frame_no; v->hd = -1; v->hd_id = -1; v->key[0] = 0; v->made_frame = frame_no; v->mat_i = -2; v->run0 = frame_no; v->runs = 1; v->steady = 0; v->shorts = 0; v->loop = 0;
     memset(v->kh, 0, sizeof v->kh);
-    v->has_mean = 0; v->cut = 0; v->base = 0; memset(v->mask, 0, sizeof v->mask);
+    v->has_mean = 0; v->add_layer = 0; v->cut = 0; v->base = 0; memset(v->mask, 0, sizeof v->mask);
     if (f.kind == TF_I8 && pal_len && addr + (uint32_t)w * h <= RAM_SIZE) {   /* texel order does not matter for a mean */
         uint32_t hist[256] = {0};
         for (uint32_t k = 0; k < (uint32_t)w * h; k++) hist[g_mem[addr + k]]++;
@@ -4437,7 +4449,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
                srvs[0] && tex_last[0] ? tex_last[0]->base : srvs[0] ? 0 : 0xFFFFFF, srvs[0] && tex_last[0] && tex_last[0]->anim >= 3);
     mv_rec_draw(topo, v, nv, idx, ni, srvs[0] ? tex_last[0] : NULL, srvs[0], key.stage[0] == 2 ? (int)(1 / pc.tsz[0][0] + 0.5f) : 1,
                 key.stage[0] == 2 ? (int)(1 / pc.tsz[0][1] + 0.5f) : 1);
-    fx_light_draw(v, nv, srvs[0] && tex_last[0] && tex_last[0]->has_mean ? tex_last[0]->mean : NULL);
+    fx_light_draw(v, nv, srvs[0] && tex_last[0] && tex_last[0]->has_mean ? tex_last[0]->mean : NULL, srvs[0] && tex_last[0] ? tex_last[0]->key : "-", srvs[0] && tex_last[0] ? &tex_last[0]->add_layer : NULL);
     {   /* GT_SKIPTEX=prefix,prefix (debug): skip draws whose pack key starts with one of them */
         static char list[256]; static int init;
         if (!init) { init = 1; const char *e = getenv("GT_SKIPTEX"); if (e) snprintf(list, sizeof list, "%s", e); }

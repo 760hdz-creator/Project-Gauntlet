@@ -3037,3 +3037,4 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   there still has another session's uncommitted card edits, already live: left alone). NO replies posted on #14, #17,
   #18 and the issues are open. NOT TESTED as a package: no setup / update run on the install, so the player-side icon
   build (gt_build.icon_res with <install>\gauntlet.ico) has not run; no Linux game run.
+  - 2026-12-18 about 9:45 PM: replies posted on GitHub #17, #18, #14 (out/reply17_1218.md, reply18_1218.md, reply14_1218.md), all link v0.2.19; issues left OPEN.

@@ -129,6 +129,15 @@ static DWORD WINAPI window_thread(LPVOID ev) {
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    /* the window's icon (title bar, taskbar, Alt+Tab): resource 1 of the exe (tools/gt_build.py icon_res); an exe built
+       without it reads gauntlet.ico, which the installer writes next to the exe. Neither: Windows' plain icon. */
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
+    if (!wc.hIcon) {
+        WCHAR ip[MAX_PATH + 16]; DWORD n = GetModuleFileNameW(NULL, ip, MAX_PATH);
+        while (n && ip[n - 1] != L'\\' && ip[n - 1] != L'/') n--;
+        lstrcpyW(ip + n, L"gauntlet.ico");
+        wc.hIcon = (HICON)LoadImageW(NULL, ip, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
+    }
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = L"GauntletRecomp";
     RegisterClassW(&wc);

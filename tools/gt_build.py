@@ -123,6 +123,24 @@ def run(cmd, env=None, cwd=None):
     return r.returncode, r.stdout
 
 
+def icon_res(bin_dir, ico, build):
+    """gauntlet.exe's icon as a COFF resource to link in (id 1: gpu_d3d11.c loads it for the window, Explorer and the
+    taskbar read it from the exe). Returns [] without the icon file or when windres fails: the build goes on, the
+    window then reads gauntlet.ico next to the exe."""
+    if not os.path.exists(ico):
+        return []
+    rc, res = os.path.join(build, "icon.rc"), os.path.join(build, "icon.res")
+    with open(rc, "w") as f:
+        f.write('1 ICON "%s"\n' % os.path.basename(ico))
+    # cwd = the icon's folder: the .rc holds the bare file name (no escapes, no spaces in the path)
+    code, out = run([os.path.join(bin_dir, "x86_64-w64-mingw32-windres.exe"), "-O", "coff", "-i", rc, "-o", res],
+                    cwd=os.path.dirname(ico))
+    if code or not os.path.exists(res):
+        print("icon resource not built (the game runs without it):\n" + out[-500:], flush=True)
+        return []
+    return [res]
+
+
 def linux_cc():
     """clang preferred (what the Windows build uses), gcc as fallback; CC overrides."""
     for cc in [os.environ.get("CC"), "clang", "gcc", "cc"]:
@@ -294,7 +312,8 @@ def main():
     step("Linking gauntlet.exe")
     exe = os.path.join(root, "gauntlet.exe")
     # -static: only system DLLs are imported; -mwindows: no console window
-    code, out = run([cc, "-static", "-g", "-mwindows", "-o", exe + ".new"] + [it[1] for it in items] + LIBS)
+    icon = icon_res(os.path.dirname(cc), os.path.join(root, "gauntlet.ico"), build)   # the installer wrote gauntlet.ico
+    code, out = run([cc, "-static", "-g", "-mwindows", "-o", exe + ".new"] + [it[1] for it in items] + icon + LIBS)
     if code:
         fail("link failed:\n" + out[-3000:])
     retry("Could not replace gauntlet.exe. Close the game and try again", lambda: os.replace(exe + ".new", exe))

@@ -60,7 +60,8 @@ def main():
         gt_build.compile_all(a.jobs, cc, [(f, o, flags + [INC, "-I" + SRC] + (gt_build.CXXFLAGS if f.endswith(".cpp") else []))
                                           for f, o in zip(srcs, rt_objs)])
         exe = os.path.join(OUT, "gauntlet.exe")
-        link(cc, ["-static", "-g", "-o", exe] + rt_objs + objs("lifted") + gt_build.LIBS)
+        icon = gt_build.icon_res(bin_dir, os.path.join(ROOT, "installer", "res", "app.ico"), rt)
+        link(cc, ["-static", "-g", "-o", exe] + rt_objs + objs("lifted") + icon + gt_build.LIBS)
         code, out = gt_build.run([os.path.join(bin_dir, "llvm-nm.exe"), "--numeric-sort", exe])
         with open(os.path.join(OUT, "gauntlet.map"), "w") as f:
             f.write(out)

@@ -3030,3 +3030,10 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     run timing differs by 2+ units of position: compare inside ONE run (cycle a setting by frame number), not between
     runs. tools/build.py prints compile errors but a "| tail -1" hides them and the old exe runs: grep for ERROR.
     GT_LIFT_FNCOUNT=1 lift + GT_FNCOUNT=t1,t2 worked for call counts. out/gauntlet_pre17.exe = build before these fixes.
+- RELEASED v0.2.19 (2026-12-18 about 9:35 PM, GitLab + forge + GitHub, tag v0.2.19 = 2bf4e32; the user lifted the hold
+  of 12-17): GitHub #17 Tower slab pop-in, #18 game icon, #14 ice crystal lamp + floe mirror (c441157). Notes
+  out/notes0219.md, hashes out/sha0219.txt, all 9 downloads match. Linux + Android kit via G:\gt-old\wsl_rel0219.sh
+  (old kit: dist/_cache/android-kit-0218). Homepage card v0.2.19 deployed (forge-infra 4f7ca34; landing/index.html
+  there still has another session's uncommitted card edits, already live: left alone). NO replies posted on #14, #17,
+  #18 and the issues are open. NOT TESTED as a package: no setup / update run on the install, so the player-side icon
+  build (gt_build.icon_res with <install>\gauntlet.ico) has not run; no Linux game run.

@@ -295,6 +295,8 @@ uint32_t gt_frame_need(void) {
 float g_cull_x = 1.0f, g_cull_far = 1.0f;
 int g_item_boss_x1;   /* cheat GT_BOSSTIMER (hle.c, lift.py SOURCE_PATCHES_ANY) */
 float g_cam_live[3] = {1.0f, 0.0f, 0.0f};   /* live camera (hle.c fill_state): zoom factor on top of GT_ZOOM, picture shift x and y in half screens */
+float g_cull_pad = 4.0f;   /* world units added to an object's radius at the top and bottom planes (GitHub #17: slabs of the Tower's
+                             * runestone circle vanished half on screen; 3 was enough there). A constant: netplay needs the same value on all sides. */
 float g_cull_zoom = 1.0f;   /* 1 / camera zoom (GT_ZOOM, set each frame by gpu_d3d11.c): wider side, top and bottom planes, longer far distance */
 
 /* The in-game "Quit Game?" confirmation: exit the program (the original returns to the title screen, GT_QUIT=title). */

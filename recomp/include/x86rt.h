@@ -55,6 +55,7 @@ int invui_hud_hide_quad(uint32_t quad);   /* 1 = MBDrawBlits skips this flat qua
 int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str);   /* 1 = MBDrawText drops the HUD name */
 void gt_prefs_restore(void);  /* init_prefs (lift.py SOURCE_PATCHES): options the host saved (runtime hle.c) */
 extern float g_cull_x;        /* culling: horizontal scale (1 / widescreen factor), set by the renderer */
+extern float g_cull_pad;      /* culling: world units added to an object's radius at the top and bottom planes */
 extern float g_cull_zoom;       /* culling: 1 / camera zoom (GT_ZOOM), set by the renderer each frame */
 extern int g_item_boss_x1;    /* cheat GT_BOSSTIMER=1: items run down at the normal rate in boss fights (game: 3 times as fast) */
 extern float g_cull_far;      /* culling: far distance multiplier (GT_DRAWDIST percent / 100) */

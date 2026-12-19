@@ -3012,3 +3012,21 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   - STILL OPEN on #14: flicker after reflections off and on (never looked at).
   - 2026-12-17 evening: reply posted on GitHub #14 (out/reply14_1217.md): both fixed, RELEASE HELD BACK A FEW DAYS (user:
     in case more is found). Do not release v0.2.19 before the user says so. Fixes still uncommitted.
+- 2026-12-18 GITHUB #17 + #18 (2 local commits, NOT pushed, NOT released, NO replies posted; release still held, see 12-17):
+  - #18 "taskbar icon not showing for game": gauntlet.exe had no icon resource and its window class no icon. FIX:
+    gt_build.icon_res() (windres, <install>\gauntlet.ico -> build\icon.res, linked in; dev build: installer/res/app.ico);
+    gpu_d3d11.c window_thread loads resource 1, else gauntlet.ico next to the exe. Build goes on without the icon file.
+    CHECKED: llvm-readobj shows ICON 1..7 + group in out/gauntlet.exe; the running window's class icon handle is set.
+    NOT checked: the player's build path (gt_build.py on an install), the taskbar by eye.
+  - #17 "runestone geometry pop-in in hub" (levelL1 Tower, slabs of the runestone circle appear one by one at the screen
+    bottom). CAUSE: MBWorldSphereClip (94A80) top/bottom planes (codes 3/4) with the objects' own radius, which is far
+    smaller than the slab model. Proof: one standing run that switched each plane off in turn (near, far, sides: no
+    change; top/bottom: slabs there). NOT the cause (all tested): ItemVisible's 50 unit rule, node flags, sort list limits,
+    the renderer. FIX: lift.py patch on 94A80: g_cull_pad (main.c, 4.0 world units, a constant for netplay) added to the
+    radius at the top/bottom planes; 3.0 already matched "plane off" at z -20.7. After: slabs slide in from the bottom
+    edge as one band (run fin17). Not run: other levels, draw count change, Linux / Android (same lifted patch).
+  - Test notes: GT_TELEPORT does not move the player in the Tower. Hub routes: out/input_hub17.txt (walk over the
+    circle; the crystal message stops it after the first loop), out/hub17.sh, out/hub17s.sh (walk and stand). Run to
+    run timing differs by 2+ units of position: compare inside ONE run (cycle a setting by frame number), not between
+    runs. tools/build.py prints compile errors but a "| tail -1" hides them and the old exe runs: grep for ERROR.
+    GT_LIFT_FNCOUNT=1 lift + GT_FNCOUNT=t1,t2 worked for call counts. out/gauntlet_pre17.exe = build before these fixes.

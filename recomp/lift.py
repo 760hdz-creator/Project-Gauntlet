@@ -1242,6 +1242,11 @@ SOURCE_PATCHES = [
     # lengthens the far distance.
     (0x94A80, "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x6Cu)));",
      "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x6Cu)) * g_cull_zoom);", 1),
+    # Top and bottom planes: the test is y * [+0x6C] >= z * [+0x68] + radius. Some objects have a radius far smaller
+    # than their model (the stone slabs of the Tower's runestone circle): they vanished while half of them was still
+    # on screen (GitHub #17). g_cull_pad (world units) is added to the radius for these two planes.
+    (0x94A80, "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x68u)));",
+     "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x68u))) + g_cull_pad;", 1),
     # Frame-counted timers: the game decrements these once per frame, i.e. at 30 Hz on the Xbox. At 60 fps they ran out
     # twice as fast (enemies attacked twice as often; the player's timers halved). gt_dec30 (x86rt.h) subtracts the
     # 30 Hz ticks crossed this frame instead: exactly 1 per frame at 30 fps (unchanged), 0 or 1 at 60 fps.

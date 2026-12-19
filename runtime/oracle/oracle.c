@@ -19,7 +19,7 @@ void gt_floor_step(int phase, uint32_t esp) { (void)phase; (void)esp; }
 void gt_item_step(int phase, uint32_t esp) { (void)phase; (void)esp; }
 void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) { (void)phase; (void)esp; (void)ret; }
 void gt_walls_dbg(int phase, uint32_t mv, uint32_t pos, uint32_t player, uint32_t ret) { (void)phase; (void)mv; (void)pos; (void)player; (void)ret; }
-float g_cull_x = 1, g_cull_far = 1, g_cull_zoom = 1;
+float g_cull_x = 1, g_cull_far = 1, g_cull_zoom = 1, g_cull_pad = 4;
 int g_item_boss_x1;
 int invui_enabled(void) { return 0; }
 int invui_hud_hide_blit(uint32_t blit) { (void)blit; return 0; }

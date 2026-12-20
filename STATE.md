@@ -3221,4 +3221,6 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - PROOF: runtime/src/hdstatus.c counts the HD movies shown and HD sounds and tunes started, writes out/hdstatus.ini (launcher: "Last
   play"), and the game's Recomp Settings rows show it live.
   TESTED: launcher with good, damaged, missing and wrong folders (out/launch_shot.py), check boxes and settings.ini
-  (out/launch_toggle.py), game runs hd1 and hd3, mixtest.py. NOT TESTED: Linux, Android, the zip and download buttons.
+  (out/launch_toggle.py), every pick button, a damaged zip and a copy laid out like an install (out/launch_drive.py, launch_drive2.py),
+  game runs hd1, hd3, hd4 and chk, mixtest.py. NOT TESTED: Linux, Android, the 4.5 GB download.
+- The pack progress and results went only to the main page's status line, so the HD page looked dead while a zip was unpacked: HdWork().

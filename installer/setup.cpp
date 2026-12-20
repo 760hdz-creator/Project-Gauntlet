@@ -46,7 +46,7 @@ static const wchar_t kUninstKey[] = L"Software\\Microsoft\\Windows\\CurrentVersi
 static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
-       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, ID_HDA_STATUS, ID_HD_LAST, ID_HD_SUM, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
+       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, ID_HDA_STATUS, ID_HD_LAST, ID_HD_SUM, ID_HD_WORK, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
        ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
@@ -61,7 +61,7 @@ enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAME
 #define WM_APP_NVGET (WM_APP + 8)    // launcher: NVIDIA's DLSS files came (wp 1 = ok; g_error)
 #define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download / zip unpack finished (wp 1 = ok; g_error; lp bit 0 = the textures came, bit 1 = the movies)
 
-static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus, g_hdAud, g_hdAudStatus, g_hdLast, g_hdSum;
+static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus, g_hdAud, g_hdAudStatus, g_hdLast, g_hdSum, g_hdWork;
 static bool g_updAvail, g_updBusy;   // launcher: a newer version exists / it is downloading (the UPDATE menu item)
 static bool g_updating, g_running, g_ok, g_launcher;
 static bool g_portable;   // started by RecompLauncher: everything stays in its data folder (no registry, shortcuts or updates)
@@ -78,6 +78,13 @@ static std::wstring g_error, g_doneDir;
 static std::thread g_worker;
 
 // ---- small helpers ----
+// The status line is on the main page: what concerns the HD packs also goes to the HD page, where its buttons are.
+static void HdWork(const std::wstring& s) {
+    SetWindowTextW(g_status, s.c_str());
+    if (!g_hdWork) return;
+    SetWindowTextW(g_hdWork, s.c_str());
+    InvalidateRect(g_hdWork, nullptr, TRUE);
+}
 static void PostStatus(const std::wstring& s) { if (g_wnd) PostMessageW(g_wnd, WM_APP_STATUS, 0, (LPARAM) new std::wstring(s)); }
 static void PostProgress(int pct) { if (g_wnd) PostMessageW(g_wnd, WM_APP_PROGRESS, pct, 0); }
 static std::wstring Widen(const std::string& s) {
@@ -1665,7 +1672,7 @@ static void BrowseHdAud() {
 }
 // Zip... : a pack zip from the disk, unpacked into the game's folder by a worker (the result comes as WM_APP_HDGET).
 static void PickHdZip(bool movies) {
-    if (g_worker.joinable()) return;
+    if (g_worker.joinable()) { HdWork(L"Please wait: the launcher is still busy."); return; }
     wchar_t file[MAX_PATH] = L"";
     OPENFILENAMEW of = {sizeof of};
     of.hwndOwner = g_wnd;
@@ -1675,7 +1682,7 @@ static void PickHdZip(bool movies) {
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
     if (!GetOpenFileNameW(&of)) return;
     EnableWindow(g_hdGetBtn, FALSE);
-    SetWindowTextW(g_status, L"HD pack: checking the zip...");
+    HdWork(L"HD pack: checking the zip...");
     g_worker = std::thread(UnpackHdZip, std::wstring(file), movies);
 }
 
@@ -1842,7 +1849,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
         g_worker = std::thread(BuildAndroid);
         return true;
     case ID_HD_GET: {
-        if (g_worker.joinable()) return true;
+        if (g_worker.joinable()) { HdWork(L"Please wait: the launcher is still busy."); return true; }
         int r = MessageBoxW(h, L"Download the HD pack for Project Gauntlet?\n\n"
                                L"Yes: HD textures and HD movies (4.5 GB to download, 4.5 GB on the disk).\n"
                                L"No: HD textures only (2.7 GB).\n\n"
@@ -1851,7 +1858,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
                             kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
         if (r != IDYES && r != IDNO) return true;
         EnableWindow(g_hdGetBtn, FALSE);
-        SetWindowTextW(g_status, L"HD pack: starting...");
+        HdWork(L"HD pack: starting...");
         g_worker = std::thread(GetHdPack, r == IDYES);
         return true;
     }
@@ -2051,7 +2058,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP_STATUS: {
         auto* s = (std::wstring*)lp;
-        SetWindowTextW(g_status, s->c_str());
+        if (!s->compare(0, 7, L"HD pack")) HdWork(*s);
+        else SetWindowTextW(g_status, s->c_str());
         delete s;
         return 0;
     }
@@ -2095,9 +2103,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             SaveSettings();
             UpdateHdStatus();
             UpdateHdMovStatus();
-            SetWindowTextW(g_status, lp == 2 ? L"HD movies ready." : lp == 1 ? L"HD textures ready." : L"HD pack ready.");
+            HdWork(lp == 2 ? L"HD movies ready." : lp == 1 ? L"HD textures ready." : L"HD pack ready.");
         } else {
-            SetWindowTextW(g_status, L"The HD pack could not be set up.");
+            HdWork(L"The HD pack could not be set up.");
             MessageBoxW(h, g_error.c_str(), kAppName, MB_OK | MB_ICONERROR);
         }
         return 0;
@@ -2246,7 +2254,8 @@ static void CreateLauncherControls() {
     Make(L"BUTTON", L"Pick file", BS_PUSHBUTTON | WS_TABSTOP, ID_HDA_BROWSE, x + fw - 125, t + 418, 125, 44, g_smallFont);
     g_hdAudStatus = Make(L"STATIC", L"", SS_LEFT, ID_HDA_STATUS, x, t + 466, fw, 32, g_smallFont);
     g_hdLast = Make(L"STATIC", L"", SS_LEFT, ID_HD_LAST, x, t + 520, fw, 84, g_smallFont);   // runtime hdstatus.c
-    g_hdGetBtn = Make(L"BUTTON", L"No pack yet? Download it...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 640, 360, 52, g_smallFont);
+    g_hdGetBtn = Make(L"BUTTON", L"No pack yet? Download it...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 640, 270, 52, g_smallFont);
+    g_hdWork = Make(L"STATIC", L"", SS_LEFT, ID_HD_WORK, x + 290, t + 644, fw - 290, 60, g_smallFont);
     back(PG_HD);
     // Play Online (runtime net.c: GT_NET=host / join:<code or address>)
     {

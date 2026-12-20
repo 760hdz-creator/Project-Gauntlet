@@ -21,7 +21,7 @@ void hds_movie(int what, const char *name) {
     case HDS_MOVIE_NONE: mov.on = 1; mov.orig++; break;
     case HDS_MOVIE_OPEN: mov.on = 1; break;
     case HDS_MOVIE_SHOWN: mov.hd++; snprintf(mov.last, sizeof mov.last, "%s", name); break;
-    case HDS_MOVIE_PICTURE: mov.pictures++; break;
+    case HDS_MOVIE_PICTURE: mov.pictures++; return;   /* every picture: no write for it */
     case HDS_MOVIE_BAD: mov.bad++; snprintf(mov.broken, sizeof mov.broken, "%s", name); break;
     }
     dirty = 1;
@@ -34,8 +34,8 @@ void hds_tick(void) {
     static DWORD next; static LONG s0, t0; static int on0 = -1;
     DWORD now = GetTickCount();
     LONG s = n_sound, t = n_tune; int on = hda_on();
-    if ((int32_t)(now - next) < 0 || (!dirty && s == s0 && t == t0 && on == on0)) return;
-    next = now + 2000; dirty = 0; s0 = s; t0 = t; on0 = on;
+    if ((!dirty && (int32_t)(now - next) < 0) || (!dirty && s == s0 && t == t0 && on == on0)) return;
+    next = now + 10000; dirty = 0; s0 = s; t0 = t; on0 = on;
     FILE *f = fopen("out/hdstatus.ini", "wb");
     if (!f) return;
     char when[40] = ""; time_t tt = time(NULL); struct tm *tm = localtime(&tt);

@@ -46,7 +46,7 @@ static const wchar_t kUninstKey[] = L"Software\\Microsoft\\Windows\\CurrentVersi
 static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
-       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
+       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, ID_HDA_STATUS, ID_HD_LAST, ID_HD_SUM, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
        ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
@@ -61,7 +61,7 @@ enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAME
 #define WM_APP_NVGET (WM_APP + 8)    // launcher: NVIDIA's DLSS files came (wp 1 = ok; g_error)
 #define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download / zip unpack finished (wp 1 = ok; g_error; lp bit 0 = the textures came, bit 1 = the movies)
 
-static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus;
+static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus, g_hdAud, g_hdAudStatus, g_hdLast, g_hdSum;
 static bool g_updAvail, g_updBusy;   // launcher: a newer version exists / it is downloading (the UPDATE menu item)
 static bool g_updating, g_running, g_ok, g_launcher;
 static bool g_portable;   // started by RecompLauncher: everything stays in its data folder (no registry, shortcuts or updates)
@@ -745,30 +745,174 @@ static const Cheat kCheats[] = {
 };
 static const int kNumCheats = sizeof kCheats / sizeof kCheats[0];
 
+// ---- HD content: is it on, is it in the right place, are the files good, and did the last game really use it ----
+// A status line's colour: 0 off / nothing there, 1 on and good, 2 on but it will not work.
+static int g_hdState[3] = {0, 0, 0};   // textures, movies, audio
+static void HdLine(HWND w, int which, int state, const std::wstring& t) {
+    g_hdState[which] = state;
+    SetWindowTextW(w, t.c_str());
+    InvalidateRect(w, nullptr, TRUE);
+}
+static void UpdateHdSummary() {   // main page: one line for all three
+    if (!g_hdSum) return;
+    static const wchar_t* const names[3] = {L"HD textures", L"HD movies", L"HD audio"};
+    std::wstring t;
+    for (int i = 0; i < 3; i++)
+        t += std::wstring(i ? L"      " : L"") + names[i] + (g_hdState[i] == 1 ? L": on" : g_hdState[i] == 2 ? L": PROBLEM" : L": off");
+    SetWindowTextW(g_hdSum, t.c_str());
+    InvalidateRect(g_hdSum, nullptr, TRUE);
+}
+// One .gtm (runtime hdmovie.c): the header, the whole picture table against the file's size, the first and last picture.
+static bool GoodGtm(const std::wstring& p) {
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return false;
+    uint32_t h[5] = {};
+    bool ok = fread(h, 4, 5, f) == 5 && !memcmp(h, "GTMV", 4) && h[1] == 1 && h[2] && h[3] && h[2] <= 4096 && h[3] <= 4096 && h[4] && h[4] < 1000000;
+    if (ok) {
+        std::vector<uint32_t> t((size_t)h[4] * 2);
+        ok = fread(t.data(), 8, h[4], f) == h[4];
+        _fseeki64(f, 0, SEEK_END);
+        long long size = _ftelli64(f);
+        for (uint32_t i = 0; ok && i < h[4]; i++) ok = t[i * 2 + 1] && (long long)t[i * 2] + t[i * 2 + 1] <= size;
+        for (uint32_t i : {0u, h[4] - 1}) {
+            unsigned char b[2] = {};
+            ok = ok && !_fseeki64(f, t[(size_t)i * 2], SEEK_SET) && fread(b, 1, 2, f) == 2 && b[0] == 0xFF && b[1] == 0xD8;
+        }
+    }
+    fclose(f);
+    return ok;
+}
+struct HdMovCheck { int good = 0, bad = 0, game = 0, missing = 0; std::wstring badName; };
+static HdMovCheck CheckGtms(const std::wstring& d) {
+    HdMovCheck c;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((d + L"\\*.gtm").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (GoodGtm(d + L"\\" + fd.cFileName)) c.good++;
+            else { c.bad++; if (c.badName.empty()) c.badName = fd.cFileName; }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    h = FindFirstFileW((g_instDir + L"\\game\\MOVIES\\*.wmv").c_str(), &fd);   // the game's own movies: which have an HD file
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            std::wstring n = fd.cFileName;
+            c.game++;
+            c.missing += !Exists(d + L"\\" + n.substr(0, n.size() - 4) + L".gtm");
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return c;
+}
+// hdaudio.pak (runtime hdaudio.c Head, Snd, Tune): 0 not there, 1 good, 2 damaged or not finished copying.
+static int CheckHdAudio(const std::wstring& p, uint32_t& sounds, uint32_t& tunes) {
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return 0;
+    uint8_t h[64] = {};
+    auto u32 = [](const uint8_t* b) { uint32_t v; memcpy(&v, b, 4); return v; };
+    auto u64 = [](const uint8_t* b) { uint64_t v; memcpy(&v, b, 8); return v; };
+    bool ok = fread(h, 1, 64, f) == 64 && !memcmp(h, "GTHDAU01", 8);
+    sounds = u32(h + 8); tunes = u32(h + 12);
+    ok = ok && sounds && sounds < 100000 && tunes < 10000;
+    if (ok) {
+        uint64_t need = u64(h + 48), data = u64(h + 56);
+        std::vector<uint8_t> snd((size_t)sounds * 40), tun((size_t)tunes * 32);
+        ok = fread(snd.data(), 1, snd.size(), f) == snd.size() && fread(tun.data(), 1, tun.size(), f) == tun.size();
+        for (uint32_t i = 0; ok && i < tunes; i++) {
+            const uint8_t* t = &tun[(size_t)i * 32];
+            need = std::max(need, u64(t + 24) + (uint64_t)u32(t + 12) * u32(t + 8) * 2);   // at + frames * channels * 2 bytes
+        }
+        _fseeki64(f, 0, SEEK_END);
+        ok = ok && (uint64_t)_ftelli64(f) >= data + need;
+    }
+    fclose(f);
+    return ok ? 1 : 2;
+}
 static void UpdateHdStatus() {
     if (!g_hdStatus) return;
     std::wstring d = GetText(g_hd);
+    bool on = !g_launcher || IsOn(ID_HD_USE);
+    if (d.empty() && g_launcher && Exists(g_instDir + L"\\textures")) d = g_instDir + L"\\textures";   // what the game uses then
     if (d.empty()) {
-        SetWindowTextW(g_hdStatus, L"Pick the pack's replacements folder.");
+        HdLine(g_hdStatus, 0, 0, L"No pack yet: pick its folder or zip, or download it.");
+        UpdateHdSummary();
         return;
     }
     int n = CountPngs(d);
-    SetWindowTextW(g_hdStatus, n ? (std::to_wstring(n) + L" HD textures found.").c_str()
-                                 : CountGtms(d) || CountGtms(d + L"\\movies") ? L"This folder holds HD movies, not textures: pick it in the HD movies row."
-                                 : L"No PNG files in this folder.");
+    HdLine(g_hdStatus, 0, !on ? 0 : n ? 1 : 2,
+           n ? (on ? L"On: " : L"Off. ") + std::to_wstring(n) + (on ? L" HD textures found." : L" HD textures are ready to use.")
+           : !on ? std::wstring(L"Off.")
+           : CountGtms(d) || CountGtms(d + L"\\movies") ? std::wstring(L"Not working: this folder holds HD movies. Pick it in the HD movies row.")
+           : !Exists(d) ? std::wstring(L"Not working: this folder does not exist.") : std::wstring(L"Not working: no PNG files in this folder."));
+    UpdateHdSummary();
 }
 // The HD movies row: empty = the movies folder next to the game.
 static void UpdateHdMovStatus() {
     if (!g_hdMovStatus) return;
     std::wstring d = GetText(g_hdMov);
-    bool def = d.empty();
-    if (def) d = g_instDir + L"\\movies";
-    int n = CountGtms(d);
-    SetWindowTextW(g_hdMovStatus, n ? (std::to_wstring(n) + (def ? L" HD movies found in the movies folder next to the game." : L" HD movies found.")).c_str()
-                                  : def ? L"No HD movies yet: pick their folder or zip, or download the pack."
-                                  : CountPngs(d) ? L"This folder holds HD textures, not movies: pick it in the HD textures row."
-                                  : L"No HD movie files (.gtm) in this folder.");
+    if (d.empty()) d = g_instDir + L"\\movies";
+    bool on = IsOn(ID_HD_MOVIES);
+    HdMovCheck c = CheckGtms(d);
+    std::wstring t;
+    int state = !on ? 0 : 1;
+    if (c.bad) {
+        state = on ? 2 : 0;
+        t = std::to_wstring(c.bad) + L" of " + std::to_wstring(c.good + c.bad) + L" movie files are damaged (" + c.badName + L"): get the pack again.";
+    } else if (c.good) {
+        t = on ? L"On: " + std::to_wstring(c.good) + L" HD movies checked, all files good." : L"Off. " + std::to_wstring(c.good) + L" HD movies are ready to use.";
+        if (c.game && c.missing == c.game) { state = on ? 2 : 0; t = L"Not working: none of these files belong to this game's movies."; }
+        else if (c.missing) t += L" Originals without an HD version: " + std::to_wstring(c.missing) + L".";
+    } else {
+        state = on && !GetText(g_hdMov).empty() ? 2 : 0;
+        t = !Exists(d) && state ? L"Not working: this folder does not exist."
+          : CountPngs(d) ? L"Not working: this folder holds HD textures. Pick it in the HD textures row."
+          : state ? L"Not working: no HD movie files (.gtm) in this folder." : L"No HD movies yet: pick their folder or zip, or download the pack.";
+    }
+    HdLine(g_hdMovStatus, 1, state, t);
+    UpdateHdSummary();
 }
+// The HD audio row: empty = hdaudio.pak next to the game.
+static void UpdateHdAudStatus() {
+    if (!g_hdAudStatus) return;
+    std::wstring p = GetText(g_hdAud);
+    bool own = !p.empty(), on = IsOn(ID_HDA_USE);
+    if (!own) p = g_instDir + L"\\hdaudio.pak";
+    uint32_t snd = 0, tun = 0;
+    int r = CheckHdAudio(p, snd, tun);
+    std::wstring what = std::to_wstring(snd) + L" sounds and " + std::to_wstring(tun) + L" tunes", mode = IniGet(g_instDir, L"settings", L"GT_HDAUDIO");
+    HdLine(g_hdAudStatus, 2, !on ? 0 : r == 1 ? 1 : r == 2 || own ? 2 : 0,
+           r == 1 ? (on ? L"On" + std::wstring(mode == L"music" ? L" (music only)" : mode == L"sounds" ? L" (sounds only)" : L"") + L": " + what + L" checked, the file is complete."
+                        : L"Off. " + what + L" are ready to use.")
+           : r == 2 ? std::wstring(L"Not working: this file is damaged or not fully copied.")
+           : own ? std::wstring(L"Not working: this file does not exist.") : std::wstring(L"No HD audio yet: hdaudio.pak is not next to the game."));
+    UpdateHdSummary();
+}
+// What the game wrote in its last run (runtime hdstatus.c): the proof that the packs were really used.
+static void UpdateHdLast() {
+    if (!g_hdLast) return;
+    auto get = [](const wchar_t* k) {
+        wchar_t b[128];
+        GetPrivateProfileStringW(L"last", k, L"", b, 128, (g_instDir + L"\\out\\hdstatus.ini").c_str());
+        return std::wstring(b);
+    };
+    std::wstring when = get(L"time"), t;
+    if (when.empty()) t = L"Last play: nothing yet. Play once, and this shows what really ran in HD.";
+    else {
+        int hd = _wtoi(get(L"movies_hd").c_str()), orig = _wtoi(get(L"movies_original").c_str()), bad = _wtoi(get(L"movies_bad").c_str());
+        t = L"Last play (" + when + L")\nMovies: ";
+        t += hd ? std::to_wstring(hd) + L" shown in HD, last one " + get(L"movies_last") : std::wstring(L"none shown in HD");
+        if (orig) t += L"; " + std::to_wstring(orig) + L" original";
+        if (bad) t += L"; damaged: " + get(L"movies_broken");
+        std::wstring pack = get(L"audio_pack"), snd = get(L"audio_sounds"), tun = get(L"audio_tunes");
+        t += L"\nAudio: " + (pack == L"1" && (snd != L"0" || tun != L"0") ? snd + L" HD sounds and " + tun + L" HD tunes played"
+                             : pack == L"0" ? std::wstring(L"hdaudio.pak was not found") : pack == L"2" ? std::wstring(L"hdaudio.pak is damaged")
+                             : std::wstring(L"none played in HD"));
+    }
+    SetWindowTextW(g_hdLast, t.c_str());
+}
+static void UpdateHdAll() { UpdateHdStatus(); UpdateHdMovStatus(); UpdateHdAudStatus(); UpdateHdLast(); }
 // Quality: the choice each preset makes in these lists (the same table as the game's, runtime invui.c kRsPresets).
 static const int kPresetIds[6] = {ID_FSR, ID_SCALE, ID_MSAA, ID_ANISO, ID_LIGHTING, ID_FOG};
 static const int kPresets[4][6] = {{3, 0, 1, 2, 0, 0}, {0, 0, 2, 4, 0, 0}, {0, 0, 2, 4, 1, 1}, {4, 0, 2, 4, 2, 1}};
@@ -841,11 +985,15 @@ static void LoadSettings() {
     SetOn(ID_HD_USE, tex != L"0");
     std::wstring mov = IniGet(g_instDir, L"settings", L"GT_HDMOVIES"), movFolder = IniGet(g_instDir, L"launcher", L"HdMovFolder");
     if (movFolder.empty() && mov != L"0") movFolder = mov;
+    if ((movFolder.empty() || movFolder == L"movies") && Exists(g_instDir + L"\\movies")) movFolder = g_instDir + L"\\movies";   // the default: shown, so the box is never blank
+    SetOn(ID_HDA_USE, IniGet(g_instDir, L"settings", L"GT_HDAUDIO") != L"0");
+    std::wstring pak = IniGet(g_instDir, L"settings", L"GT_HDAPAK");
+    if (pak.empty() && Exists(g_instDir + L"\\hdaudio.pak")) pak = g_instDir + L"\\hdaudio.pak";
+    SetWindowTextW(g_hdAud, pak.c_str());
     SetOn(ID_HD_MOVIES, mov != L"0");   // on by default: used when the folder (default <install>\movies) holds them
     SetWindowTextW(g_hdMov, movFolder.c_str());
     SetWindowTextW(g_hd, folder.c_str());
-    UpdateHdStatus();
-    UpdateHdMovStatus();
+    UpdateHdAll();
 }
 static void SaveSettings() {
     for (auto& cs : kCombos) {
@@ -875,6 +1023,11 @@ static void SaveSettings() {
     if (!_wcsicmp(movFolder.c_str(), (g_instDir + L"\\movies").c_str())) movFolder.clear();   // the default folder
     IniSet(g_instDir, L"launcher", L"HdMovFolder", movFolder);
     IniSet(g_instDir, L"settings", L"GT_HDMOVIES", !IsOn(ID_HD_MOVIES) ? L"0" : movFolder);
+    std::wstring pak = GetText(g_hdAud), aud = IniGet(g_instDir, L"settings", L"GT_HDAUDIO");
+    if (!_wcsicmp(pak.c_str(), (g_instDir + L"\\hdaudio.pak").c_str())) pak.clear();   // the default file
+    IniSet(g_instDir, L"settings", L"GT_HDAPAK", pak);
+    if (!IsOn(ID_HDA_USE)) IniSet(g_instDir, L"settings", L"GT_HDAUDIO", L"0");
+    else if (aud == L"0") IniSet(g_instDir, L"settings", L"GT_HDAUDIO", L"");   // "music" and "sounds" (the game's own page) stay
 }
 // Starts the game in dir and waits for it, also when it starts itself again (a first start does, as the Xbox reboots).
 static int RunGame(const std::wstring& dir) {
@@ -1120,6 +1273,7 @@ static void CaptureKey(int vk) {
 static void RebuildArt();
 static void ShowPage(int page) {
     if (page == g_page) return;
+    if (page == PG_HD || page == PG_MAIN) UpdateHdAll();   // the files and the last play may have changed
     for (HWND c : g_pageCtl[g_page]) ShowWindow(c, SW_HIDE);
     for (HWND c : g_pageCtl[page]) ShowWindow(c, SW_SHOW);
     g_page = page;
@@ -1151,7 +1305,7 @@ struct MItem { const wchar_t* text; int id; };
 static std::vector<MItem> MenuItems() {
     if (g_page == PG_HUB)
         return {{L"DISPLAY", ID_PG_DISPLAY}, {L"GRAPHICS", ID_PG_GRAPHICS}, {L"EFFECTS", ID_PG_EFFECTS}, {L"GAMEPLAY", ID_PG_GAMEPLAY},
-                {L"HD TEXTURES", ID_PG_HD}, {L"CONTROLS", ID_CONTROLS}, {L"CHEATS", ID_CHEATS}, {L"TOOLS", ID_PG_TOOLS},
+                {L"HD CONTENT", ID_PG_HD}, {L"CONTROLS", ID_CONTROLS}, {L"CHEATS", ID_CHEATS}, {L"TOOLS", ID_PG_TOOLS},
                 {L"BACK", ID_HUB_BACK}};
     // LOGS and BUG REPORTS are on the front page: a player with a problem finds them without a search
     std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"PLAY ONLINE", ID_PG_ONLINE}, {L"RECOMP SETTINGS", ID_SETTINGS},
@@ -1312,8 +1466,8 @@ static void BuildArt(int w, int h) {
         return;
     }
     if (g_launcher && g_page == PG_HD) {
-        text(x, t + 24, g_titleFont, kAccent, L"HD Textures and Movies");
-        text(x, t + 84, g_smallFont, kDim, L"Already have a pack? Pick its zip: the launcher unpacks it into the right folder.");
+        text(x, t + 24, g_titleFont, kAccent, L"HD Content");
+        text(x, t + 84, g_smallFont, kDim, L"Green: on, and the files were checked. Red: on, but it will not work.");
         return;
     }
     if (g_launcher && g_page == PG_ONLINE) {
@@ -1473,6 +1627,7 @@ static void BrowseHd() {
     if (g_launcher) {
         SetOn(ID_HD_USE, true);
         SaveSettings();
+        UpdateHdStatus();
     }
 }
 static void BrowseHdMov() {
@@ -1485,9 +1640,28 @@ static void BrowseHdMov() {
         return;
     }
     SetWindowTextW(g_hdMov, s.c_str());
-    UpdateHdMovStatus();
     SetOn(ID_HD_MOVIES, true);
     SaveSettings();
+    UpdateHdMovStatus();
+}
+static void BrowseHdAud() {
+    wchar_t file[MAX_PATH] = L"";
+    OPENFILENAMEW o = {sizeof o};
+    o.hwndOwner = g_wnd;
+    o.lpstrFilter = L"HD audio (hdaudio.pak)\0*.pak\0";
+    o.lpstrFile = file;
+    o.nMaxFile = MAX_PATH;
+    o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&o)) return;
+    uint32_t a, b;
+    if (CheckHdAudio(file, a, b) != 1) {
+        MessageBoxW(g_wnd, L"This is not a complete HD audio file.", kAppName, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    SetWindowTextW(g_hdAud, file);
+    SetOn(ID_HDA_USE, true);
+    SaveSettings();
+    UpdateHdAudStatus();
 }
 // Zip... : a pack zip from the disk, unpacked into the game's folder by a worker (the result comes as WM_APP_HDGET).
 static void PickHdZip(bool movies) {
@@ -1684,6 +1858,13 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_HD_BROWSE: BrowseHd(); return true;
     case ID_HD_ZIP: PickHdZip(false); return true;
     case ID_HDM_BROWSE: BrowseHdMov(); return true;
+    case ID_HDA_BROWSE: BrowseHdAud(); return true;
+    case ID_HDA_EDIT:
+        if (code == EN_KILLFOCUS) { UpdateHdAudStatus(); SaveSettings(); }
+        return true;
+    case ID_HD_USE: case ID_HD_MOVIES: case ID_HDA_USE:
+        if (code == BN_CLICKED) { SaveSettings(); UpdateHdAll(); }
+        return true;
     case ID_HDM_ZIP: PickHdZip(true); return true;
     case ID_HD_EDIT:
         if (code == EN_KILLFOCUS) { UpdateHdStatus(); SaveSettings(); }
@@ -1691,7 +1872,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_HDM_EDIT:
         if (code == EN_KILLFOCUS) { UpdateHdMovStatus(); SaveSettings(); }
         return true;
-    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_HD_USE: case ID_HD_MOVIES: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE: case ID_RADAR: case ID_HUDSTYLE: case ID_LETTERBOX:
+    case ID_FULLSCREEN: case ID_WIDESCREEN: case ID_FXAA: case ID_CRT: case ID_FPS60: case ID_CLASSICINV: case ID_GORE: case ID_RADAR: case ID_HUDSTYLE: case ID_LETTERBOX:
     case ID_CH0: case ID_CH0 + 1: case ID_CH0 + 2: case ID_CH0 + 3: case ID_CH0 + 4:
         if (code == BN_CLICKED) SaveSettings();
         return true;
@@ -1841,7 +2022,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return (LRESULT)g_fieldBrush;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
-        SetTextColor((HDC)wp, (HWND)lp == g_status || (HWND)lp == g_hdStatus || (HWND)lp == g_hdMovStatus ? kDim : kText);
+        {
+            HWND w = (HWND)lp;
+            int hd = w == g_hdStatus ? g_hdState[0] : w == g_hdMovStatus ? g_hdState[1] : w == g_hdAudStatus ? g_hdState[2] : -1;
+            if (w == g_hdSum) hd = std::max({g_hdState[0], g_hdState[1], g_hdState[2]});
+            SetTextColor((HDC)wp, hd == 1 ? RGB(132, 214, 112) : hd == 2 ? RGB(255, 120, 96) : hd == 0 || w == g_status || w == g_hdLast ? kDim : kText);
+        }
         SetBkMode((HDC)wp, TRANSPARENT);
         return (LRESULT)ArtBrushFor((HDC)wp, (HWND)lp);
     case WM_DRAWITEM: DrawButton((const DRAWITEMSTRUCT*)lp); return TRUE;
@@ -1903,7 +2089,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 SetOn(ID_HD_USE, true);
             }
             if (lp & 2) {
-                SetWindowTextW(g_hdMov, L"");                                    // the movies folder next to the game
+                SetWindowTextW(g_hdMov, (g_instDir + L"\\movies").c_str());                                    // the movies folder next to the game
                 SetOn(ID_HD_MOVIES, true);
             }
             SaveSettings();
@@ -1998,6 +2184,7 @@ static void CreateLauncherControls() {
     };
     // main page: the painted menu (PLAY GAME, RECOMP SETTINGS, UPDATE when there is one, EXIT) and the status line
     g_status = Make(L"STATIC", L"Checking for updates...", SS_CENTER, ID_STATUS, (int)kMenuCX - 320, 704, 640, 60, g_smallFont);
+    g_hdSum = Make(L"STATIC", L"", SS_CENTER, ID_HD_SUM, (int)kMenuCX - 320, 768, 640, 30, g_smallFont);
     page(PG_MAIN);
     // Display
     MakeCheck(L"Fullscreen", ID_FULLSCREEN, x, t + 130, 200);   // F11 toggles it in game
@@ -2054,7 +2241,12 @@ static void CreateLauncherControls() {
     Make(L"BUTTON", L"Pick folder", BS_PUSHBUTTON | WS_TABSTOP, ID_HDM_BROWSE, x + fw - 260, t + 290, 125, 44, g_smallFont);
     Make(L"BUTTON", L"Pick zip", BS_PUSHBUTTON | WS_TABSTOP, ID_HDM_ZIP, x + fw - 125, t + 290, 125, 44, g_smallFont);
     g_hdMovStatus = Make(L"STATIC", L"", SS_LEFT, ID_HDM_STATUS, x, t + 338, fw, 32, g_smallFont);
-    g_hdGetBtn = Make(L"BUTTON", L"No pack yet? Download it...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 384, 360, 52, g_smallFont);
+    MakeCheck(L"Use the HD audio", ID_HDA_USE, x, t + 380, 400);
+    g_hdAud = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HDA_EDIT, x, t + 422, fw - 135, 36);
+    Make(L"BUTTON", L"Pick file", BS_PUSHBUTTON | WS_TABSTOP, ID_HDA_BROWSE, x + fw - 125, t + 418, 125, 44, g_smallFont);
+    g_hdAudStatus = Make(L"STATIC", L"", SS_LEFT, ID_HDA_STATUS, x, t + 466, fw, 32, g_smallFont);
+    g_hdLast = Make(L"STATIC", L"", SS_LEFT, ID_HD_LAST, x, t + 520, fw, 84, g_smallFont);   // runtime hdstatus.c
+    g_hdGetBtn = Make(L"BUTTON", L"No pack yet? Download it...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 640, 360, 52, g_smallFont);
     back(PG_HD);
     // Play Online (runtime net.c: GT_NET=host / join:<code or address>)
     {

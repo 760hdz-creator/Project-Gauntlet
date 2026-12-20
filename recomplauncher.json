@@ -338,6 +338,26 @@
       "defaults": { "settings/GT_HITFLASH": "35" }
     },
     {
+      "id": "hdmovies", "label": "HD movies", "group": "Graphics",
+      "help": "Uses the HD movie files in the movies folder next to the game. Without them the original movies play. The game's Recomp Settings page shows how many were really shown in HD.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_HDMOVIES": "0" } },
+        { "label": "On", "set": { "settings/GT_HDMOVIES": "movies" } }
+      ],
+      "defaults": { "settings/GT_HDMOVIES": "movies" }
+    },
+    {
+      "id": "hdaudio", "label": "HD audio", "group": "Audio",
+      "help": "Uses hdaudio.pak next to the game. Without it the original sound plays. The game's Recomp Settings page shows how many HD sounds and tunes were really played.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_HDAUDIO": "0" } },
+        { "label": "Music only", "set": { "settings/GT_HDAUDIO": "music" } },
+        { "label": "Sounds only", "set": { "settings/GT_HDAUDIO": "sounds" } },
+        { "label": "On", "set": { "settings/GT_HDAUDIO": "all" } }
+      ],
+      "defaults": { "settings/GT_HDAUDIO": "all" }
+    },
+    {
       "id": "gore", "label": "Gore", "group": "Graphics",
       "help": "Drops of blood fly when an enemy is hit or killed, and pools stay on the floor until the level ends. Skeletons, ghosts and other bloodless enemies do not bleed.",
       "choices": [

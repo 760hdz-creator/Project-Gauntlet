@@ -28,6 +28,7 @@
 #include "mvec.h"
 #include "invui.h"
 #include "hdmovie.h"
+#include "hdstatus.h"
 #ifdef _WIN32
 #include "vk_up.h"
 #endif
@@ -6101,6 +6102,7 @@ static void flip_impl(uint32_t addr) {
     if (!ready()) return;
     frame_no++;
     cycle_tick();
+    hds_tick();
     gore_tick();
     stain_test();
     { static uint32_t md; uint32_t m = RD32(0xBD4D60u); if (m != md) { md = m; LOG("[mode] f%u game mode %04X\n", frame_no, m); } }
@@ -6273,6 +6275,7 @@ static void vblank_impl(void) {
     /* HD movie (hdmovie.c): picture N of the upscaled file in place of the game's picture N */
     uint32_t hd_w = 0, hd_h = 0, hd_i = 0;
     const uint8_t *hd = hdmovie_frame(o.frames, &hd_w, &hd_h, &hd_i);
+    hds_tick();
     uint32_t tw = hd ? hd_w : o.w, th = hd ? hd_h : o.h;
     if (hd) hdmovie_check(hd_i, g_mem + o.addr, o.w, o.h, o.pitch);
     if (!ov_tex || ov_w != tw || ov_h != th) {

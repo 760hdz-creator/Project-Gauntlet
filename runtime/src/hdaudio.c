@@ -20,6 +20,7 @@
 #include <math.h>
 #include "rt.h"
 #include "hdaudio.h"
+#include "hdstatus.h"
 
 #ifndef _WIN32
 #define MemoryBarrier() __sync_synchronize()
@@ -108,7 +109,7 @@ static void room_init(const float *ir, int n);
 
 static void open_pack(void) {
     FILE *f = fopen(g_path, "rb");
-    if (!f) { if (g_log) LOG("[hdaudio] no pack at %s\n", g_path); return; }
+    if (!f) { LOG("[hdaudio] no pack at %s\n", g_path); hds_audio_pack(0, 0, 0); return; }
     Head h;
     int ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "GTHDAU01", 8) && h.nsnd < 100000 && h.ntune < 10000 &&
              h.nanchor < 10000000 && h.nhash < 100000000 && h.nir <= MAXPART * PART && h.snd_bytes < (1ull << 31);
@@ -127,13 +128,14 @@ static void open_pack(void) {
         ok = g_tune[i].ch >= 1 && g_tune[i].ch <= 2 && g_tune[i].blocks && g_tune[i].frames && g_tune[i].rate && (uint64_t)g_tune[i].hashes + (uint64_t)g_tune[i].blocks * g_tune[i].ch <= h.nhash;
     for (uint32_t i = 0; ok && i < h.nanchor; i++)
         ok = g_anchor[i].tune / 2 < h.ntune && (g_anchor[i].tune & 1) < g_tune[g_anchor[i].tune / 2].ch && g_anchor[i].block < g_tune[g_anchor[i].tune / 2].blocks;
-    if (!ok) { LOG("[hdaudio] %s is not a good pack: the game's own sound is used\n", g_path); fclose(f); free(ir); return; }
+    if (!ok) { LOG("[hdaudio] %s is not a good pack: the game's own sound is used\n", g_path); hds_audio_pack(2, 0, 0); fclose(f); free(ir); return; }
     g_h = h;
     room_init(ir, (int)h.nir);
     free(ir);
     g_wake = CreateEventA(NULL, FALSE, FALSE, NULL);
     MemoryBarrier();
     g_ready = 1;
+    hds_audio_pack(1, h.nsnd, h.ntune);
     LOG("[hdaudio] %s: %u sounds, %u tunes\n", g_path, h.nsnd, h.ntune);
     CreateThread(NULL, 0, loader, f, 0, NULL);
 }
@@ -197,7 +199,7 @@ void hda_play(HdVoice *h, const uint8_t *data, uint32_t bytes) {
     int lo = 0, hi = (int)g_h.nsnd - 1;
     while (lo <= hi) {
         int m = (lo + hi) / 2;
-        if (g_snd[m].hash == s) { if (g_snd[m].bytes / 36 == bytes / 36 && g_sndpcm) h->snd = m; break; }
+        if (g_snd[m].hash == s) { if (g_snd[m].bytes / 36 == bytes / 36 && g_sndpcm) { h->snd = m; if (g_part & 2) hds_audio_sound(); } break; }
         if (g_snd[m].hash < s) lo = m + 1; else hi = m - 1;
     }
     if (g_log) LOG("[hdaudio] sound %016llx %u bytes: %s\n", (unsigned long long)s, bytes, h->snd >= 0 ? "HD" : g_sndpcm ? "not in the pack" : "not loaded yet");
@@ -229,6 +231,7 @@ static void follow_ring(HdVoice *h, const uint8_t *data, uint32_t blocks, int32_
             else {
                 int t = (int)(g_anchor[m].tune >> 1), c = (int)(g_anchor[m].tune & 1);
                 if (g_anchor[m].block >= (uint32_t)j && tune_has(t, c, g_anchor[m].block - j, x)) {
+                    if (!c && (g_part & 1)) hds_audio_tune();
                     h->tune = t; h->chan = c; h->tblock = g_anchor[m].block - j;
                     h->tpos = (h->tblock * 64.0 + part) * RATE / g_tune[t].rate;
                     if (g_log) LOG("[hdaudio] ring %p: tune %d channel %d block %u (%.2f s)\n", (const void *)data, t, c, h->tblock, h->tpos / RATE);

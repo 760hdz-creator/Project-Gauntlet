@@ -41,6 +41,7 @@
  * Runtime integration header
  * Point this include at whichever header defines RD8/RD16/RD32/RDF32 & LOG.
  * ========================================================================= */
+#include "hdstatus.h"
 #include "rt.h"   /* RD8/RD16/RD32/RDF32 (guest memory), LOG */
 #include "invui.h"
 #include "rsettings.h"   /* live settings (RECOMP SETTINGS page) */
@@ -4353,6 +4354,7 @@ static void draw_rs_page(float dt) {
         const RsRow *r = &m->rows[sel];
         char help[160];
         snprintf(help, sizeof help, "%s%s", r->help, r->flags & RS_RESTART ? "  (next start)" : "");
+        if (r->key && (!strcmp(r->key, "GT_HDMOVIES") || !strcmp(r->key, "GT_HDAUDIO"))) snprintf(help, sizeof help, "%s", hds_text(!strcmp(r->key, "GT_HDAUDIO")));   /* what really runs */
         draw_text_fit(help, 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
     } else {
         draw_text_fit("Saved for next time too. Mouse: click a row, right click goes back. Pad: L3 + R3 opens this page", 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);

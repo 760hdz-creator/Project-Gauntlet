@@ -23,6 +23,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "hdmovie.h"
+#include "hdstatus.h"
 #include "kelvin.h"
 #include "rt.h"
 
@@ -35,6 +36,7 @@ static char g_name[64];
 static uint8_t *g_jpg; static uint32_t g_jpg_cap;
 static uint8_t *g_rgba;              /* the decoded picture, g_w x g_h */
 static int g_have = -1;              /* index of the picture in g_rgba */
+static int g_shown;                  /* a picture of this movie was shown */
 static int g_log = -1;
 
 static void close_locked(void) {
@@ -48,7 +50,7 @@ void hdmovie_open(const char *guest_path) {
     size_t n = strlen(guest_path);
     if (n < 5 || _stricmp(guest_path + n - 4, ".wmv")) return;
     const char *env = getenv("GT_HDMOVIES");
-    if (env && !strcmp(env, "0")) return;
+    if (env && !strcmp(env, "0")) { hds_movie(HDS_MOVIE_OFF, ""); return; }
     const char *base = guest_path + n - 4;
     while (base > guest_path && base[-1] != '\\' && base[-1] != '/') base--;
     char name[64], path[MAX_PATH];
@@ -61,6 +63,7 @@ void hdmovie_open(const char *guest_path) {
     AcquireSRWLockExclusive(&lock);
     close_locked();
     g_base = nv2a_overlay_count();
+    g_shown = 0;
     FILE *f = fopen(path, "rb");
     uint32_t hd[5];
     if (f && fread(hd, 4, 5, f) == 5 && !memcmp(hd, "GTMV", 4) && hd[1] == 1 && hd[2] && hd[3] && hd[2] <= 4096 &&
@@ -77,6 +80,8 @@ void hdmovie_open(const char *guest_path) {
         if (px) g_rgba = px;
         free(t);
     }
+    if (!g_f) LOG("[hdmovie] %s: %s\n", path, f ? "not a good HD movie file" : "no such file, the original movie is shown");
+    hds_movie(g_f ? HDS_MOVIE_OPEN : f ? HDS_MOVIE_BAD : HDS_MOVIE_NONE, name);
     if (f) fclose(f);
     ReleaseSRWLockExclusive(&lock);
 }
@@ -139,10 +144,14 @@ const uint8_t *hdmovie_frame(uint32_t ov_frames, uint32_t *w, uint32_t *h, uint3
                     if (p) { g_jpg = p; g_jpg_cap = size + 65536; }
                 }
                 if (size && size <= g_jpg_cap && !fseek(g_f, (long)off, SEEK_SET) && fread(g_jpg, 1, size, g_f) == size &&
-                    decode(g_jpg, size))
+                    decode(g_jpg, size)) {
                     g_have = (int)i;
+                    if (!g_shown) { g_shown = 1; hds_movie(HDS_MOVIE_SHOWN, g_name); }
+                    hds_movie(HDS_MOVIE_PICTURE, g_name);
+                }
                 else {
                     LOG("[hdmovie] %s: picture %u unreadable, back to the game's own pictures\n", g_name, i);
+                    hds_movie(HDS_MOVIE_BAD, g_name);
                     close_locked();
                 }
             }

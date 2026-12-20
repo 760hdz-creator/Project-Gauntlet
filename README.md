@@ -377,6 +377,7 @@ character in the Tower first). Everything is saved in `settings.ini` in the game
 | HDR, HDR paper white, HDR highlights | Brighter highlights on an HDR screen. See [HDR](#hdr) |
 | Hit flash | How bright characters flash when hit (Soft, Full, Off) |
 | Gore | Blood drops from hits and kills, pools on the floor |
+| HD Content | Textures, movies and audio: checks the files, shows green (on and good) or red (why not), and what the last play really showed and played in HD |
 | Radar | A small radar in the middle of the HUD bar (off by default) |
 | HUD in your colour | Your HUD panel takes your hero's colour |
 | HUD style, size, opacity | Gothic corner panels or the Classic bar, and more. See [HUD](#hud) |

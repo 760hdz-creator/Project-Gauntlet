@@ -3208,7 +3208,7 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - Python setup: %USERPROFILE%\Projects\gt-hdaudio (.venv, .venv-asr, AP-BWE, models).
 - Next: owner's play test; then the chain in C for players (no Python; magic, pickups and menu as Remastered instead of AI), launcher page, release.
 
-## 2026-12-20 GORE, HD CONTENT PAGE (on main, local, NOT pushed; not in the installed game yet)
+## 2026-12-20 GORE, HD CONTENT PAGE (on main, local, NOT pushed; installed on this PC 2026-12-20, old files: *.exe.bak-2026-12-20)
 - Branch `audio` is merged into main, so one build has gore, HD audio and the new launcher page.
 - GORE (own code): drops and floor spots from hits and kills, pools that spread and dry (gpu_d3d11.c gpu_gore_*; hle.c gt_gore_poll
   watches the enemy slots, read only). Green: insects, acid. Old dark blood: mummy, zombie. No blood: skeleton, ghost, golem, knight,
@@ -3229,5 +3229,5 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   files open in `files/` (no archive inside the program; setup.rc GT_OPEN_FILES, setup.cpp Unpack). The single-file setup is as before.
   installer/build.py --out <folder> makes test builds without touching dist.
   TESTED: --prepare from both (same files, game built, about 85 s each), missing `files` folder gives a clear error, local Defender clean
-  (it also calls the flagged file clean, so that proves nothing). NOT TESTED: VirusTotal (upload needs the owner's OK), inside
+  (it also calls the flagged file clean, so that proves nothing). NOT TESTED: VirusTotal (the owner said yes to the upload; not uploaded yet), inside
   RecompLauncher. Next: scan ProjectGauntlet.exe from out/avtest; still flagged = false-positive report to Microsoft (owner's sign-in).

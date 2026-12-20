@@ -3229,5 +3229,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   files open in `files/` (no archive inside the program; setup.rc GT_OPEN_FILES, setup.cpp Unpack). The single-file setup is as before.
   installer/build.py --out <folder> makes test builds without touching dist.
   TESTED: --prepare from both (same files, game built, about 85 s each), missing `files` folder gives a clear error, local Defender clean
-  (it also calls the flagged file clean, so that proves nothing). NOT TESTED: VirusTotal (the owner said yes to the upload; not uploaded yet), inside
+  (it also calls the flagged file clean, so that proves nothing). NOT TESTED: inside
   RecompLauncher. Next: scan ProjectGauntlet.exe from out/avtest; still flagged = false-positive report to Microsoft (owner's sign-in).
+- VIRUSTOTAL of that 2 MB program (34fe75fd..., 2026-12-20): 2/69 = Microsoft Trojan:Win32/Wacatac.C!ml, SecureAge "Malicious". Trapmine
+  and the "obfuscated" tag are gone, Microsoft is NOT: the archive inside was not its (only) reason. Next: false-positive report to
+  Microsoft (https://www.microsoft.com/wdsi/filesubmission, owner's sign-in) for the file that is really released; long term: code signing.

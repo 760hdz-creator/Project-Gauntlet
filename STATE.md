@@ -3241,6 +3241,13 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     The recolour leaves texture rows above 490 alone (her eyes, lips, earring stay; the shoulder gem takes the colour).
     INSTALLED (user: "yes install them"): the seven into <install>\textures (old in <install>\textures_bak_portrait) and
     out/gauntlet.exe (stairs blood) as <install>\gauntlet.exe (old one gauntlet.exe.bak-2026-12-20b).
+    REPLACED AGAIN (user: blue/green jesters must keep their default costumes; medusa still missing her arm; jester
+    missing part of a foot; "redraw using the images i provided as a refrence use chat gpt"): blue (13) / green (63)
+    jesters back to the original art (install and out/hdpack_sel). The user made the final ChatGPT pictures themself
+    (out/portrait/gpt/user2/medusa.png, jester.png, full body on solid magenta). out/portrait/gpt_place.py keys the
+    magenta, uses make.py's layout, and recolours Medusa's yellow leggings + bodysuit trim for green/blue/red (face,
+    gold armour, bracers, belt keep theirs). Five files in out/hdpack_portrait and out/hdpack_sel. Seen in game
+    (out/portrait/in_game_gpt.png, 0 FATAL). NOT installed yet: waits for the user's approval.
   - POOLS ON STAIRS AND SLOPES FIXED (2026-12-20, user: "fix the blood pools on stairs and slopes"; local, not pushed).
     Each pool / spot takes the level's own triangles under it from the frame's draws (gore_cap_draw, called next to
     fx_rt_draw), converts view -> world with camera 0 (R transposed, T), cuts them to the mark's square (gore_fit) and

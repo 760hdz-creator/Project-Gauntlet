@@ -339,7 +339,7 @@
     },
     {
       "id": "gore", "label": "Gore", "group": "Graphics",
-      "help": "More blood when an enemy dies, and pools of blood that stay on the floor for a while.",
+      "help": "Drops of blood fly when an enemy is hit or killed, and pools stay on the floor until the level ends. Skeletons, ghosts and other bloodless enemies do not bleed.",
       "choices": [
         { "label": "Off", "set": { "settings/GT_GORE": "0" } },
         { "label": "On", "set": { "settings/GT_GORE": "3" } }

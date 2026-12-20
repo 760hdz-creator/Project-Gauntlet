@@ -1934,12 +1934,32 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
  * before the effects pass: the stains are lit and shaded like the floor). The splat itself is drawn in code (our
  * art): a ragged blob with a darker core and a few drops, seeded per stain. Depth-tested, no depth write,
  * alpha-blended. A pool stays until the level changes (Gore promises pools that stay; user 2026-12-14: "blood isn't
- * showing up on the floor as much anymore": they faded after 20 s); past STAIN_MAX the oldest is replaced. */
+ * showing up on the floor as much anymore": they faded after 20 s); past STAIN_MAX the oldest is replaced.
+ * Drops fly out of a hit or a kill on a closed-form arc, land at the enemy's floor height and leave a small spot there,
+ * which fades after SPOT_LIFE. Spots have their own list, so they never push out a pool. Everything ages on the gore
+ * clock, which stands still while the game is paused. All of this only reads the game's memory. */
 #define STAIN_MAX 128
 static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, float gain, UINT *first, INT *base);
 static float stain_f32(uint32_t a) { uint32_t w = RD32(a); float f; memcpy(&f, &w, 4); return f; }
-static struct { float p[3], size, seed; double t0; } g_stain[STAIN_MAX];
-static int g_stain_n, g_stain_next;
+#define DROP_MAX 160
+#define SPOT_MAX 224
+#define SPOT_LIFE 45.0
+#define GORE_G 34.0f        /* fall of a drop, units / s^2 (a troll is about 6 units tall) */
+#define GORE_DRY 18.0f      /* seconds until blood is dry */
+typedef struct { float p[3], size, seed, dx, dz, len; int fluid; double t0; } GoreMark;   /* dx, dz, len: a spot's direction and stretch */
+static GoreMark g_stain[STAIN_MAX], g_spot[SPOT_MAX];
+static int g_stain_n, g_stain_next, g_spot_n, g_spot_next;
+static struct { float p[3], v[3], floor, size, seed; int fluid; double t0, land; } g_drop[DROP_MAX];   /* land 0: free */
+static int g_drop_next, g_drop_live;
+static double g_gore_t;   /* the gore clock, seconds */
+static uint32_t g_gore_rnd = 0x9E3779B9u;   /* ours alone: the game's random numbers stay as they are */
+/* fresh and dry colour: 0 blood, 1 green (insects, plague, acid), 2 old dark blood (undead) */
+static const float gore_col[3][2][3] = {
+    { {0.36f, 0.012f, 0.016f}, {0.13f, 0.012f, 0.012f} },
+    { {0.20f, 0.34f, 0.03f},   {0.09f, 0.12f, 0.03f} },
+    { {0.19f, 0.018f, 0.022f}, {0.08f, 0.018f, 0.016f} } };
+static int gore_any(void) { return g_stain_n || g_spot_n || g_drop_live; }
+static float gore_rnd(void) { uint32_t x = g_gore_rnd; x ^= x << 13; x ^= x >> 17; x ^= x << 5; g_gore_rnd = x; return (float)(x >> 8) / 16777216.0f; }
 static struct { float M[16], vp[4], zs[4]; Surface *rt; ZSurface *zs_s; int persp, done, best_nv, at, no_early; uint32_t nv2d; uint32_t frame; } g_st;
 static ID3D11PixelShader *stain_ps; static ID3D11BlendState *stain_bs; static ID3D11DepthStencilState *stain_ds;
 static ID3D11RasterizerState *stain_rs; static int stain_failed;
@@ -1947,36 +1967,128 @@ static ID3D11RasterizerState *stain_rs; static int stain_failed;
 /* a new level: the old level's pools are gone (checked when one is added and when they are drawn: one epoch for both) */
 static void stain_epoch_check(void) {
     extern int g_level_epoch; static int epoch = -1;
-    if (epoch != g_level_epoch) { g_stain_n = g_stain_next = 0; epoch = g_level_epoch; }
+    if (epoch != g_level_epoch) {
+        g_stain_n = g_stain_next = g_spot_n = g_spot_next = g_drop_live = 0; memset(g_drop, 0, sizeof g_drop);
+        epoch = g_level_epoch;
+    }
 }
-void gpu_gore_stain(float x, float y, float z, float size) {
+/* once per frame: the clock, and the drops that reached the floor */
+static void gore_tick(void) {
+    static uint64_t last;
+    uint64_t now = sched_now_100ns();
+    double dt = last ? (double)(now - last) / 1e7 : 0;
+    last = now;
+    if (RD32(0xBD4D60u) != 0x4010u || RD32(0x1343A8u)) return;   /* not in a level, or paused */
+    g_gore_t += dt < 0 ? 0 : dt > 0.1 ? 0.1 : dt;
+    stain_epoch_check();
+    if (!g_drop_live) return;
+    g_drop_live = 0;
+    for (int i = 0; i < DROP_MAX; i++) {
+        if (!g_drop[i].land) continue;
+        if (g_gore_t < g_drop[i].land) { g_drop_live++; continue; }
+        int k = g_spot_n < SPOT_MAX ? g_spot_n++ : (g_spot_next++ % SPOT_MAX);
+        GoreMark *m = &g_spot[k];
+        float t = (float)(g_drop[i].land - g_drop[i].t0), vx = g_drop[i].v[0], vz = g_drop[i].v[2], h = sqrtf(vx * vx + vz * vz);
+        m->p[0] = g_drop[i].p[0] + vx * t; m->p[1] = g_drop[i].floor; m->p[2] = g_drop[i].p[2] + vz * t;
+        m->size = g_drop[i].size * 2.6f; m->seed = g_drop[i].seed; m->fluid = g_drop[i].fluid; m->t0 = g_drop[i].land;
+        m->dx = h > 0.01f ? vx / h : 1; m->dz = h > 0.01f ? vz / h : 0; m->len = 1 + (h > 8 ? 8 : h) * 0.11f;   /* stretched the way it flew */
+        g_drop[i].land = 0;
+    }
+}
+void gpu_gore_stain(float x, float y, float z, float size, int fluid) {
     stain_epoch_check();
     int i = g_stain_n < STAIN_MAX ? g_stain_n++ : (g_stain_next++ % STAIN_MAX);
-    g_stain[i].p[0] = x; g_stain[i].p[1] = y; g_stain[i].p[2] = z; g_stain[i].size = size;
-    g_stain[i].seed = (float)((i * 7919 + (int)(x * 13.0f) + (int)(z * 7.0f)) & 1023) / 37.0f;
-    g_stain[i].t0 = sched_now_100ns() / 1e7;
+    GoreMark *m = &g_stain[i];
+    m->p[0] = x; m->p[1] = y; m->p[2] = z; m->size = size;
+    m->seed = (float)((i * 7919 + (int)(x * 13.0f) + (int)(z * 7.0f)) & 1023) / 37.0f;
+    m->dx = cosf(m->seed); m->dz = sinf(m->seed); m->len = 1; m->fluid = fluid;
+    m->t0 = g_gore_t;
+}
+/* n drops out of a wound at p (floor: the height they land on), mostly along dir (x, z, unit length or 0); s = the enemy's size */
+void gpu_gore_drops(const float p[3], float floor_y, const float dir[2], float s, int n, int fluid) {
+    stain_epoch_check();
+    for (int i = 0; i < n; i++) {
+        int k = g_drop_next++ % DROP_MAX;
+        float a = gore_rnd() * 6.2832f, out = (0.5f + 1.3f * gore_rnd()) * s, push = (0.4f + 1.5f * gore_rnd()) * s, up = (1.0f + 2.2f * gore_rnd()) * s;
+        for (int c = 0; c < 3; c++) g_drop[k].p[c] = p[c];
+        g_drop[k].v[0] = cosf(a) * out + dir[0] * push; g_drop[k].v[1] = up; g_drop[k].v[2] = sinf(a) * out + dir[1] * push;
+        g_drop[k].floor = floor_y; g_drop[k].fluid = fluid; g_drop[k].seed = gore_rnd() * 27.0f;
+        g_drop[k].size = (0.022f + 0.04f * gore_rnd() * gore_rnd()) * s;
+        float h = p[1] - floor_y; if (h < 0.05f) h = 0.05f;
+        g_drop[k].t0 = g_gore_t; g_drop[k].land = g_gore_t + (up + sqrtf(up * up + 2 * GORE_G * h)) / GORE_G;
+    }
+    if (n > 0) g_drop_live += n;
 }
 
+/* d = fresh colour + fade, s = dry colour + wetness, t0 = place in the quad, seed, kind (0 pool, 1 spot, 2 drop in the air),
+ * t1 = from the eye to the point, in the world (for the wet shine), t2.xy = the quad's direction on the floor */
 static const char *stain_ps_src =
     "struct VO { float4 pos:SV_Position; float4 d:COLOR0; float4 s:COLOR1; float4 t0:TEXCOORD0; float4 t1:TEXCOORD1;\n"
     "            float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; float fog:FOG; };\n"
     "float h(float n) { return frac(sin(n) * 43758.5453); }\n"
+    "float vn(float2 p) { float2 i = floor(p), f = p - i; f = f * f * (3 - 2 * f); float n = i.x + i.y * 57;\n"
+    "  return lerp(lerp(h(n), h(n + 1), f.x), lerp(h(n + 57), h(n + 58), f.x), f.y); }\n"
+    /* distance to the middle of the puddle, bent by two sizes of soft noise: 1 at its edge */
+    "float puddle(float2 u, float sd, float k) { float2 q = u * 1.7 + sd * 3.7;\n"
+    "  float2 b = float2(vn(q), vn(q + 31.3)) - 0.5, d = float2(vn(q * 3.1 + 7.7), vn(q * 3.1 + 53.1)) - 0.5;\n"
+    "  return max(length(u + (b * 0.62 + d * 0.16) * k) / 0.56, smoothstep(0.80, 1.0, length(u)) * 1.1); }\n"
+    "float thick(float2 u, float sd) { return smoothstep(1, 0.72, puddle(u, sd, 1)) + 0.10 * vn(u * 5 + sd); }\n"
     "float4 main(VO i) : SV_Target {\n"
-    "  float2 u = i.t0.xy * 2 - 1; float sd = i.t0.z, r = length(u), a = atan2(u.y, u.x);\n"
-    "  float edge = 0.52 + 0.13 * sin(a * 3 + sd) + 0.08 * sin(a * 7 + sd * 2.3) + 0.05 * sin(a * 13 + sd * 4.1);\n"
-    "  float m = smoothstep(edge, edge - 0.06, r);\n"
-    "  for (int k = 0; k < 7; k++) {\n"                                  /* drops thrown out of the pool */
-    "    float an = h(sd + k * 3.1) * 6.2832, dr = 0.55 + 0.35 * h(sd + k * 5.7), rad = 0.035 + 0.06 * h(sd + k * 9.3);\n"
+    "  float2 u = i.t0.xy * 2 - 1; float sd = i.t0.z, wet = i.s.a;\n"
+    "  if (i.t0.w > 1.5) {\n"                                               /* in the air: round in front, thin behind */
+    "    float w = u.x > 0.35 ? sqrt(saturate(1 - pow((u.x - 0.35) / 0.65, 2))) : smoothstep(-1, 0.35, u.x);\n"
+    "    float m = smoothstep(w, w * 0.55, abs(u.y)) * step(0.02, w);\n"
+    "    float g = smoothstep(0.22, 0, length(u - float2(0.40, -0.30)));\n"
+    "    return float4(i.d.rgb * (0.75 + 0.5 * w) + 0.22 * g, m * i.d.a * 0.95); }\n"
+    "  bool spot = i.t0.w > 0.5; float r = puddle(u, sd, spot ? 0.7 : 1), m = smoothstep(1, spot ? 0.75 : 0.92, r);\n"
+    "  int nd = spot ? 1 : 6;\n"
+    "  for (int k = 0; k < nd; k++) {\n"                                     /* drops thrown out of the pool */
+    "    float an = h(sd + k * 3.1) * 6.2832, dr = 0.72 + 0.18 * h(sd + k * 5.7), rad = 0.025 + 0.05 * h(sd + k * 9.3);\n"
     "    m = max(m, smoothstep(rad, rad * 0.6, length(u - float2(cos(an), sin(an)) * dr))); }\n"
-    "  float core = smoothstep(edge * 0.9, 0, r);\n"
-    "  float3 c = lerp(float3(0.34, 0.015, 0.02), float3(0.16, 0.0, 0.01), core);\n"
-    "  c *= 0.85 + 0.3 * h(floor(u.x * 23) + floor(u.y * 23) * 57 + sd);\n"   /* a little grain */
+    "  float core = smoothstep(0.95, 0.1, r);\n"
+    "  float3 fresh = i.d.rgb * lerp(1, 0.55, core), dry = i.s.rgb * lerp(0.75, 1.1, core);\n"   /* dries darkest at the rim */
+    "  float3 c = lerp(dry, fresh, wet) * (0.85 + 0.3 * h(floor(u.x * 23) + floor(u.y * 23) * 57 + sd) * (1 - 0.7 * wet));\n"
+    "  if (wet > 0.02 && i.t0.w < 0.5) {\n"                                  /* the shine of a wet pool */
+    "    float t = thick(u, sd); float2 g = float2(thick(u + float2(0.02, 0), sd) - t, thick(u + float2(0, 0.02), sd) - t) * 3.0;\n"
+    "    float2 d = normalize(i.t2.xy); float3 n = normalize(float3(-(g.x * d.x - g.y * d.y), 1, -(g.x * d.y + g.y * d.x)));\n"
+    "    float3 hv = normalize(normalize(float3(0.30, 1, 0.20)) - normalize(i.t1.xyz));\n"
+    "    c += pow(saturate(dot(n, hv)), 70) * 0.20 * wet * saturate(t); }\n"
     "  return float4(c, m * i.d.a * 0.88);\n"
     "}\n";
 
+/* a mark on the floor: four corners in the world -> view space */
+typedef struct { KVertex *v; uint32_t *idx; uint32_t nv, ni; const float *R, *T; } GoreBatch;
+static void gore_quad(GoreBatch *b, int fluid, float fade, float wet, float seed, float kind, const float w[4][3], const float view[4][3], float dx, float dz) {
+    static const float cu[4] = {0, 1, 1, 0}, cv[4] = {0, 0, 1, 1};
+    for (int k = 0; k < 4; k++) {
+        KVertex *q = &b->v[b->nv + k];
+        memset(q, 0, sizeof *q);
+        for (int r = 0; r < 3; r++) q->a[0][r] = view ? view[k][r] : b->R[r * 4] * w[k][0] + b->R[r * 4 + 1] * w[k][1] + b->R[r * 4 + 2] * w[k][2];
+        q->a[0][3] = 1;
+        for (int c = 0; c < 3; c++) { q->a[3][c] = gore_col[fluid][0][c]; q->a[4][c] = gore_col[fluid][1][c]; if (w) q->a[10][c] = w[k][c]; }
+        q->a[3][3] = fade; q->a[4][3] = wet;
+        q->a[9][0] = cu[k]; q->a[9][1] = cv[k]; q->a[9][2] = seed; q->a[9][3] = kind;
+        q->a[11][0] = dx; q->a[11][1] = dz;
+    }
+    uint32_t n = b->nv, *x = b->idx + b->ni;
+    x[0] = n; x[1] = n + 1; x[2] = n + 2; x[3] = n; x[4] = n + 2; x[5] = n + 3;
+    b->nv += 4; b->ni += 6;
+}
+static void gore_mark(GoreBatch *b, const GoreMark *m, float size, float fade, float kind, float lift) {
+    float age = (float)(g_gore_t - m->t0), wet = 1 - age / GORE_DRY, c[4][3];
+    static const float cu[4] = {-1, 1, 1, -1}, cv[4] = {-1, -1, 1, 1};
+    for (int k = 0; k < 4; k++) {
+        float lx = cu[k] * size * m->len, lz = cv[k] * size;
+        c[k][0] = m->p[0] + lx * m->dx - lz * m->dz - b->T[0];
+        c[k][1] = m->p[1] + lift - b->T[1];
+        c[k][2] = m->p[2] + lx * m->dz + lz * m->dx - b->T[2];
+    }
+    gore_quad(b, m->fluid, fade, wet < 0 ? 0 : wet * wet * (3 - 2 * wet), m->seed, kind, c, NULL, m->dx, m->dz);
+}
+
 static void gore_draw_stains(void) {
     stain_epoch_check();
-    if (!g_stain_n || !g_st.rt || !g_st.zs_s || stain_failed) return;
+    if (!gore_any() || !g_st.rt || !g_st.zs_s || stain_failed) return;
     if (!stain_ps) {
         ID3DBlob *b = compile(stain_ps_src, "ps_5_0");
         if (!b || FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &stain_ps))) {
@@ -1996,7 +2108,7 @@ static void gore_draw_stains(void) {
         ID3D11Device_CreateDepthStencilState(dev, &dd, &stain_ds);
         D3D11_RASTERIZER_DESC rd = {0};
         rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
-        rd.DepthBias = -64; rd.SlopeScaledDepthBias = -2.0f;   /* sit on the floor without fighting it */
+        rd.DepthBias = -96; rd.SlopeScaledDepthBias = -2.0f;   /* sit on the floor without fighting it */
         ID3D11Device_CreateRasterizerState(dev, &rd, &stain_rs);
     }
     /* render camera 0 (camera structs at 0xBEB5E0 + i * 0x18C, get_cam_wpos 247E0): rows right' +0x04, up +0x14,
@@ -2007,30 +2119,32 @@ static void gore_draw_stains(void) {
     float R[12], T[3];
     static const float sg[3] = { 1, 1, -1 };
     for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) R[i * 4 + k] = sg[i] * stain_f32(0xBEB5E4u + i * 16 + k * 4); T[i] = stain_f32(0xBEB614u + i * 4); }
-    double now = sched_now_100ns() / 1e7;
-    KVertex v[STAIN_MAX * 4];
-    uint32_t idx[STAIN_MAX * 6], nv = 0, ni = 0;
-    memset(v, 0, sizeof v);
-    for (int i = 0; i < g_stain_n; i++) {
-        double age = now - g_stain[i].t0;
-        if (age < 0) continue;
-        float fade = age < 0.4 ? (float)(age / 0.4) : 1.0f;
-        float sz = g_stain[i].size * (age < 0.4 ? 0.5f + 0.5f * (float)(age / 0.4) : 1.0f);   /* spreads as it lands */
-        float rot = g_stain[i].seed, cs = cosf(rot) * sz, sn = sinf(rot) * sz;
-        static const float cu[4] = {0, 1, 1, 0}, cv[4] = {0, 0, 1, 1};
-        for (int k = 0; k < 4; k++) {
-            float lx = cu[k] * 2 - 1, lz = cv[k] * 2 - 1;
-            float w[3] = { g_stain[i].p[0] + lx * cs - lz * sn - T[0], g_stain[i].p[1] + 0.05f - T[1], g_stain[i].p[2] + lx * sn + lz * cs - T[2] };
-            KVertex *q = &v[nv + k];
-            for (int r = 0; r < 3; r++) q->a[0][r] = R[r * 4] * w[0] + R[r * 4 + 1] * w[1] + R[r * 4 + 2] * w[2];
-            q->a[0][3] = 1;
-            q->a[3][0] = q->a[3][1] = q->a[3][2] = 1; q->a[3][3] = fade;
-            q->a[9][0] = cu[k]; q->a[9][1] = cv[k]; q->a[9][2] = g_stain[i].seed; q->a[9][3] = 1;
-        }
-        uint32_t b = nv;
-        idx[ni++] = b; idx[ni++] = b + 1; idx[ni++] = b + 2; idx[ni++] = b; idx[ni++] = b + 2; idx[ni++] = b + 3;
-        nv += 4;
+    enum { QUADS = STAIN_MAX + SPOT_MAX + DROP_MAX };
+    static KVertex v[QUADS * 4]; static uint32_t idx[QUADS * 6];
+    GoreBatch gb = { v, idx, 0, 0, R, T };
+    for (int i = 0; i < g_stain_n; i++) {   /* a pool: there at once, then it spreads slowly */
+        float age = (float)(g_gore_t - g_stain[i].t0), k = age < 0.25f ? age / 0.25f : 1, g = age < 4 ? 1 - age / 4 : 0;
+        gore_mark(&gb, &g_stain[i], g_stain[i].size * (0.35f + 0.65f * (1 - g * g * g)), k, 0, 0.11f);
     }
+    for (int i = 0; i < g_spot_n; i++) {
+        double left = SPOT_LIFE - (g_gore_t - g_spot[i].t0);
+        if (left > 0) gore_mark(&gb, &g_spot[i], g_spot[i].size, left < 6 ? (float)(left / 6) : 1, 1, 0.14f);
+    }
+    for (int i = 0; i < DROP_MAX; i++) {    /* in the air: a quad that faces the camera, stretched along the flight */
+        if (!g_drop[i].land) continue;
+        float t = (float)(g_gore_t - g_drop[i].t0), w[3], u[3], c[3], d[3], q[4][3];
+        for (int k = 0; k < 3; k++) { w[k] = g_drop[i].p[k] + g_drop[i].v[k] * t - T[k]; u[k] = g_drop[i].v[k]; }
+        w[1] -= 0.5f * GORE_G * t * t; u[1] -= GORE_G * t;
+        for (int r = 0; r < 3; r++) { c[r] = R[r * 4] * w[0] + R[r * 4 + 1] * w[1] + R[r * 4 + 2] * w[2]; d[r] = R[r * 4] * u[0] + R[r * 4 + 1] * u[1] + R[r * 4 + 2] * u[2]; }
+        float sp = sqrtf(d[0] * d[0] + d[1] * d[1]), rd = g_drop[i].size, ln = rd * (1.2f + (sp > 12 ? 12 : sp) * 0.10f);
+        float ax = sp > 0.01f ? d[0] / sp : 0, ay = sp > 0.01f ? d[1] / sp : 1;
+        for (int k = 0; k < 4; k++) {
+            float lu = (k == 1 || k == 2) ? ln : -ln, lv = k >= 2 ? rd : -rd;
+            q[k][0] = c[0] + ax * lu - ay * lv; q[k][1] = c[1] + ay * lu + ax * lv; q[k][2] = c[2];
+        }
+        gore_quad(&gb, g_drop[i].fluid, 1, 1, g_drop[i].seed, 2, NULL, q, 1, 0);
+    }
+    uint32_t nv = gb.nv, ni = gb.ni;
     if (!ni) return;
     VSConst vc; memset(&vc, 0, sizeof vc);
     memcpy(vc.M, g_st.M, sizeof vc.M); memcpy(vc.vp, g_st.vp, sizeof vc.vp); memcpy(vc.zs, g_st.zs, sizeof vc.zs);
@@ -2068,14 +2182,14 @@ static void stain_test(void) {
     if (on < 0) { const char *e = getenv("GT_STAINTEST"); on = e && sscanf(e, "%f,%f,%f", &p[0], &p[1], &p[2]) == 3; }
     if (!on || epoch == g_level_epoch || RD32(0xBD4D60u) != 0x4010u) return;
     epoch = g_level_epoch;
-    for (int i = 0; i < 25; i++) gpu_gore_stain(p[0] + (i % 5 - 2) * 6.0f, p[1], p[2] + (i / 5 - 2) * 6.0f, 2.5f);
+    for (int i = 0; i < 25; i++) gpu_gore_stain(p[0] + (i % 5 - 2) * 6.0f, p[1], p[2] + (i / 5 - 2) * 6.0f, 2.5f, i % 3);
     LOG("[gore] test stains around %.1f %.1f %.1f, frame %u\n", p[0], p[1], p[2], frame_no);
 }
 
 /* per draw (before the effects pass hook): keep the projection of the frame's biggest depth-writing 3D draw; at the first 2D draw after the 3D
  * scene, draw the stains. Returns 1 when the render targets were changed (the caller binds its own again). */
 static int gore_on_draw(uint32_t nv) {
-    if (!g_stain_n) return 0;
+    if (!gore_any()) return 0;
     if (g_st.frame != frame_no) { g_st.frame = frame_no; g_st.persp = 0; g_st.done = 0; g_st.best_nv = 0; }
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return 0;
     float M[16];
@@ -5987,6 +6101,7 @@ static void flip_impl(uint32_t addr) {
     if (!ready()) return;
     frame_no++;
     cycle_tick();
+    gore_tick();
     stain_test();
     { static uint32_t md; uint32_t m = RD32(0xBD4D60u); if (m != md) { md = m; LOG("[mode] f%u game mode %04X\n", frame_no, m); } }
 #ifdef _WIN32
@@ -6024,9 +6139,9 @@ static void flip_impl(uint32_t addr) {
     zoom_frame();
     Surface *scene = g_up.on && s == g_up.full ? &g_up.lo : s;
     { static int lg3 = -1; if (lg3 < 0) lg3 = getenv("GT_GORELOG") != NULL;
-      if (lg3 && frame_no % 10 == 0 && g_stain_n) LOG("[gore] f%u: %d stains, done %d after %d of %d 3D draws (2D draw of %u vertices), biggest %d, same target %d, eye %.1f %.1f %.1f\n", frame_no, g_stain_n,
+      if (lg3 && frame_no % 10 == 0 && gore_any()) LOG("[gore] f%u: %d stains, %d spots, %d drops, done %d after %d of %d 3D draws (2D draw of %u vertices), biggest %d, same target %d, eye %.1f %.1f %.1f\n", frame_no, g_stain_n, g_spot_n, g_drop_live,
           g_st.done, g_st.at, g_st.persp, g_st.nv2d, g_st.best_nv, scene == g_st.rt, stain_f32(0xBEB614u), stain_f32(0xBEB618u), stain_f32(0xBEB61Cu)); }
-    if (g_stain_n && !g_st.done && g_st.frame + 1 == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
+    if (gore_any() && !g_st.done && g_st.frame + 1 == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
     fx_on_flip(scene);
     up_on_flip();
     mv_on_flip(s);

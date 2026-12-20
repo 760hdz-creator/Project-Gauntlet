@@ -93,7 +93,8 @@ Everything here is optional or can be switched off in the launcher.
 - **HDR (optional).** On a screen with Windows HDR on, fire, magic and lights shine brighter than white. [More](#hdr)
 - **Item wheel.** Pick your items with the right stick. [More](#item-wheel)
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
-- **Gore (optional).** More blood, and the pools stay on the floor until the level ends.
+- **Gore (optional).** Drops of blood fly when an enemy is hit or killed, and the pools spread, dry and stay on the floor
+  until the level ends. Insects bleed green; skeletons, ghosts and other bloodless enemies do not bleed.
 - **Cheats (optional).** God mode, max level, all characters, and normal item timers in boss fights (the game runs them 2 to 3 times faster there). See [Settings](#settings).
 - **HD texture pack (optional).** Our own free pack: 21,959 textures, 4 times sharper. The launcher downloads it for you. [More](#hd-textures-optional)
 - **HD movies (optional).** 36 of the game's movies, 4 times sharper. They come with our HD pack. [More](#hd-textures-optional)
@@ -375,7 +376,7 @@ character in the Tower first). Everything is saved in `settings.ini` in the game
 | NVIDIA Reflex | Less input delay on NVIDIA cards (GTX 900 and newer) when the card cannot hold 60 fps, for example with path traced lighting. On, or On + Boost. Windows; uses NVIDIA's own files, which the launcher downloads from NVIDIA when you first pick it |
 | HDR, HDR paper white, HDR highlights | Brighter highlights on an HDR screen. See [HDR](#hdr) |
 | Hit flash | How bright characters flash when hit (Soft, Full, Off) |
-| Gore | More blood, stains on the floor |
+| Gore | Blood drops from hits and kills, pools on the floor |
 | Radar | A small radar in the middle of the HUD bar (off by default) |
 | HUD in your colour | Your HUD panel takes your hero's colour |
 | HUD style, size, opacity | Gothic corner panels or the Classic bar, and more. See [HUD](#hud) |

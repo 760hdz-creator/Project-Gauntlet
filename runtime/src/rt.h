@@ -69,7 +69,8 @@ void gt_sched_yield(void);
 void sched_maybe_yield(void);                        /* yield if the current slice exceeded 1 ms */                              /* let other threads run */
 _Noreturn void sched_exit_thread(uint32_t status);
 void sched_run(void);                                 /* main loop; returns when all threads exit */
-void gpu_gore_stain(float x, float y, float z, float size);   /* GT_GORE: a blood stain on the floor (gpu_d3d11.c) */
+void gpu_gore_stain(float x, float y, float z, float size, int fluid);   /* GT_GORE: a pool on the floor (gpu_d3d11.c) */
+void gpu_gore_drops(const float p[3], float floor_y, const float dir[2], float s, int n, int fluid);   /* GT_GORE: drops in the air */
 uint64_t sched_now_100ns(void);                       /* guest time (100 ns units since boot) */
 uint64_t sched_wall_100ns(void);                      /* host time (100 ns units since boot): pacing, never guest-visible */
 void sched_time_read(void);                           /* a guest clock read (deterministic mode: polling loops yield) */

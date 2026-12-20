@@ -425,58 +425,67 @@ static void gt_cloud9_poll(X86Context *c) {
     LOG("[cheat] Cloud9 skipped: %d coins given (level needs %d), completed %d\n", k, n, r);
 }
 
-/* GT_GORE=N (option, default 0 = off): more blood when an enemy dies, with the game's own blood effects.
- * enemy_dies (3DA90; ecx = enemy slot, 0xBD4D80 + i * 0x394) sets slot + 0xB4 = 8; this poll (game thread, pad
- * read) sees that change and calls AddEnemyHitCol (7B150) N more times, as damage_enemy (3E389) does once:
- * (pos *, attach (0 = free), damage kind 0 (physical: blood), 1 = death, enemy type [slot], scale). For a death the
- * game takes BLOODFX2 (effect slots 8 / 9 at BAE840) unless the enemy type does not bleed (5, 0x1D: other tables;
- * 0xB, 0x15: their own) or the low-violence flag [BD4C2C] is set. The scale (written to the effect node +0x40..+0x48)
- * is the enemy's own (+0x23C) times GT_GORESCALE percent (default 180); the extra sprays sit up to 1.2 units apart.
- * Position = slot + 0x34 (enemy_death_fx 3DB10 measures the player distance from it). */
+/* GT_GORE (option, default 0 = off; any other number = on): blood when an enemy is hit or dies. This poll (game thread,
+ * pad read) watches the enemy slots (0xBD4D80 + i * 0x394) and only reads them: health is the float +0x200 (damage_enemy
+ * 3DD70 takes it down), enemy_dies (3DA90) sets +0xB4 = 8, the feet are at +0x34, the size is +0x23C. A hit throws a few
+ * drops, a kill more of them and a pool; gpu_d3d11.c flies and draws them.
+ * A kill also gets the game's own burst (AddEnemyHitCol 7B150, as at 3E389: pos, attach 0, kind 0, death 1, type, scale)
+ * once more, GT_GORESCALE percent of the enemy's size (default 180); only where the game itself uses BLOODFX2 (not types
+ * 5, 0xB, 0x15, 0x1D), and only for red blood. The low-violence flag [BD4C2C] turns everything off. */
+/* what an enemy type bleeds: 0 blood, 1 green, 2 old dark blood, -1 nothing (armour, bones, wood, stone, spirits).
+ * Types: the name table at 0x11CAD0. */
+static int gore_fluid(uint32_t type) {
+    switch (type) {
+    case 0: case 9: case 12: case 14: case 0x15: return 1;                 /* scorpion, spider, maggot, plague, acid */
+    case 8: case 13: return 2;                                             /* mummy, zombie */
+    case 5: case 0xB: case 19: case 20: case 26: case 0x1D: case 30: return -1;   /* knight, treefolk, skeleton, ghost, whirlwind, golem, death */
+    default: return 0;
+    }
+}
 static void gt_gore_poll(X86Context *c) {
-    static int n = -1, logon, gen; static float k; static uint8_t was[64];
+    static int n = -1, logon, gen; static float k;
+    static struct { uint32_t type; float hp; int dying, seen; uint64_t hit; } was[64];
     extern int g_rs_gen;   /* rsettings.c: Gore can change in game (RECOMP SETTINGS) */
     if (n < 0 || gen != g_rs_gen) {
         gen = g_rs_gen;
-        const char *e = getenv("GT_GORE"); n = e ? atoi(e) : 0; if (n > 8) n = 8;
+        const char *e = getenv("GT_GORE"); n = e ? atoi(e) : 0;
         e = getenv("GT_GORESCALE"); k = (e ? (float)atof(e) : 180.0f) / 100.0f;
         logon = getenv("GT_GORELOG") != NULL;
     }
-    if (n <= 0) return;
-    if (RD32(0xBD4D60u) != 0x4010u) { memset(was, 0, sizeof was); return; }
+    if (n <= 0 || RD32(0xBD4D60u) != 0x4010u) { memset(was, 0, sizeof was); return; }
+    uint64_t now = sched_now_100ns();
     for (int i = 0; i < 64; i++) {
-        uint32_t en = 0xBD4D80u + (uint32_t)i * 0x394u;
-        int dying = RD32(en + 0xB4u) == 8;
-        if (dying && !was[i]) {
-            float sc; uint32_t w = RD32(en + 0x23Cu); memcpy(&sc, &w, 4);
-            {   /* a stain on the floor where it fell (gpu_d3d11.c draws and fades it); bleeding enemies only: the
-                 * types AddEnemyHitCol keeps off the blood tables (5, 0x1D, 0xB, 0x15) and the low-violence flag */
-                uint32_t ty = RD32(en);
-                if (ty != 5 && ty != 0x1D && ty != 0xB && ty != 0x15 && !RD32(0xBD4C2Cu)) {
-                    float p[3]; memcpy(p, g_mem + en + 0x34u, 12);
-                    float ss = (sc > 0.05f && sc < 20.0f ? sc : 1.0f) * 0.9f * k / 1.8f;
-                    gpu_gore_stain(p[0], p[1], p[2], ss);
-                    if (logon) LOG("[gore] stain at %.1f %.1f %.1f size %.2f\n", p[0], p[1], p[2], ss);
-                }
-            }
-            if (!(sc > 0.05f && sc < 20.0f)) sc = 1.0f;
-            float s2 = sc * k; uint32_t sw; memcpy(&sw, &s2, 4);
-            /* scratch position between the caller's stack and the sub-call stack (which starts 0x400 lower) */
-            uint32_t pos = c->esp - 0x100u;
-            for (int j = 0; j < n; j++) {
-                float p[3]; memcpy(p, g_mem + en + 0x34u, 12);
-                float a = (float)j * 2.39996f + (float)i;
-                if (j) { p[0] += 1.2f * (float)gt_cos(a); p[2] += 1.2f * (float)gt_sin(a); }   /* gt_*: same bits on every host (netplay) */
-                memcpy(g_mem + pos, p, 12);
-                uint32_t args[6] = { pos, 0, 0, 1, RD32(en), sw };
-                X86Context sub = *c;
-                sub.esp = c->esp - 0x400u;
-                guest_call(&sub, 0x7B150, 6, args);
-                if (logon) LOG("[gore] enemy %d type %u at %.1f %.1f %.1f scale %.2f -> fx %d\n", i, RD32(en), p[0], p[1], p[2],
-                               s2, (int)sub.eax);
-            }
+        uint32_t en = 0xBD4D80u + (uint32_t)i * 0x394u, ty = RD32(en);
+        float hp, sc, p[3];
+        int dying = RD32(en + 0xB4u) == 8, seen = was[i].seen && was[i].type == ty, fluid = gore_fluid(ty);
+        memcpy(&hp, g_mem + en + 0x200u, 4); memcpy(&sc, g_mem + en + 0x23Cu, 4); memcpy(p, g_mem + en + 0x34u, 12);
+        int died = dying && !was[i].dying, hit = seen && !dying && !was[i].dying && hp < was[i].hp && now - was[i].hit > 1000000;
+        was[i].type = ty; was[i].hp = hp; was[i].dying = dying; was[i].seen = 1;
+        if (logon && died && fluid < 0) LOG("[gore] enemy %d type %u died: it does not bleed\n", i, ty);
+        if (!(died || hit) || fluid < 0 || RD32(0xBD4C2Cu)) continue;
+        if (hit) was[i].hit = now;
+        if (!(sc > 0.05f && sc < 20.0f)) sc = 1.0f;
+        float dir[2] = {0, 0}, best = 1e9f;   /* away from the nearest player */
+        for (int j = 0; j < 4; j++) {
+            float q[3]; memcpy(q, g_mem + 0xBB4F60u + (uint32_t)j * 0x6140u + 0x44u, 12);
+            float dx = p[0] - q[0], dz = p[2] - q[2], d = sqrtf(dx * dx + dz * dz);
+            if ((q[0] || q[1] || q[2]) && d < best) { best = d; dir[0] = d > 0.01f ? dx / d : 0; dir[1] = d > 0.01f ? dz / d : 0; }
         }
-        was[i] = (uint8_t)dying;
+        float wound[3] = { p[0], p[1] + 1.1f * sc, p[2] };
+        int drops = died ? 9 + i % 4 : 3 + i % 2;
+        gpu_gore_drops(wound, p[1], dir, sc, drops, fluid);
+        if (died) gpu_gore_stain(p[0], p[1], p[2], sc * 0.9f * k / 1.8f, fluid);
+        if (logon) LOG("[gore] %s enemy %d type %u at %.1f %.1f %.1f size %.2f health %.1f: %d drops, fluid %d\n", died ? "stain at kill," : "hit,",
+                       i, ty, p[0], p[1], p[2], sc, hp, drops, fluid);
+        if (died && !fluid) {
+            float s2 = sc * k; uint32_t sw; memcpy(&sw, &s2, 4);
+            uint32_t pos = c->esp - 0x100u;   /* between the caller's stack and the sub-call stack (which starts 0x400 lower) */
+            memcpy(g_mem + pos, p, 12);
+            uint32_t args[6] = { pos, 0, 0, 1, ty, sw };
+            X86Context sub = *c;
+            sub.esp = c->esp - 0x400u;
+            guest_call(&sub, 0x7B150, 6, args);
+        }
     }
 }
 

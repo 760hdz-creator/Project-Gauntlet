@@ -3972,7 +3972,7 @@ static const RsRow kRsGameplay[] = {
       { "Shards", "Runes", "Kills", "Time", "Gold", "Off" }, { "", "runes", "kills", "time", "gold", "off" }, 0 },
     { "Animated liquid", "GT_HUDLIQUID", "The liquid in the health and turbo orbs moves", 2, { "On", "Off" }, { "", "0" }, 0 },
     { "Low health effects", "GT_HUDLOW", "Red pulse, glow and lit skull eyes when health is low", 2, { "On", "Off" }, { "", "0" }, 0 },
-    { "Gore", "GT_GORE", "More blood, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },
+    { "Gore", "GT_GORE", "Blood drops from hits and kills, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },
     { "Classic inventory", "GT_INVUI", "The original inventory and shop instead of the HD ones", 2, { "Off", "On" }, { "", "0" }, 0, RS_RESTART },
     { "Achievements", "GT_ACHV", "Unlock achievements while you play (never with cheats on)", 2, { "On", "Off" }, { "", "0" }, 0 },
     { "Achievement sound", "GT_ACHVSND", "The chime with an achievement's pop-up", 2, { "On", "Off" }, { "", "0" }, 0 },

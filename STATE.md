@@ -3173,3 +3173,23 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     hidden behind a "I'm not a robot" box (not solved: the owner must tick it) and no x/67 count was visible, so
     the scan may not have been complete. RECHECK the count; if Microsoft is back: payload without compression,
     then false-positive reports.
+- THREE F12 REPORTS FIXED (2026-12-20, dev build out/gauntlet.exe, committed locally, NOT pushed, NOT released; the
+  installed game still is 0.2.20):
+  (1) Blood pools came and went: flip_impl compared g_st.frame with frame_no after frame_no++, so the fallback never
+    ran and pools were drawn only in frames with a 2D draw (help sign). Now g_st.frame + 1. Pools are drawn at the first
+    additive draw (before the flames); a level where solid draws come later goes back to the end of the frame.
+  (2) Lava fall (Cliff, levelB3): (a) the ray traced occlusion shaded the lava's triangles = hard edge across it;
+    (b) our bloom on top of lava and smoke = bleached; (c) the smoke took the occlusion of the wall behind it = hard
+    border; (d) the HD pack's smoke sprite 3117b010... had hard streaks. Fix: lava_fall() marks two textures by pack key
+    (levelB3, levelB5) in the material buffer, whose alpha now holds how much shows through smoke (blended draws
+    without depth no longer change the material); pass 4 takes occlusion and bloom off there (lights too on the lava).
+    GT_FXVIEW=21 shows it (red lava, blue smoke). Sprite: tools/hdtex/smoke_tex.py, written to out/hdpack (old one in
+    out/hdpack_bak_smoke), NOT in the installed pack. The smoke and its changing thickness are the game's own: about the
+    same count at 30 and 60 fps, same brightness with the original texture.
+  (3) Title washed out: fog and bloom ran on the 3D title. fx_menu() (game mode 8009) turns the effects off there.
+  - TESTED (0 FATAL, about 60 fps): the lava spot with each effect alone, title, menus, Tower, Cliff, Gates (effects on and off).
+  - NOT TESTED: the levelB5 fall, pools right under flames by eye, non-PBR and MSAA off / FSR modes, Linux, Android.
+  - OPEN: one run stopped about frame 201 right after "Vulkan ray tracing ready", no FATAL, cause unknown, not seen again
+    in the later runs. The pack's other soft sprites have the same upscaler damage (scan: out/smokescan.png).
+  - TEST AIDS: GT_CYCLE=N:KEY=val,..|KEY=val (changes settings every N frames in one run; with GT_SHOT=N the shots show
+    the end of each set), GT_STAINTEST=x,y,z, GT_TELEPORT2, GT_TEXCOUNT=<key prefix> (draws a frame), GT_GORELOG=1.

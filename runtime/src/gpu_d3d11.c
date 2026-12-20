@@ -830,6 +830,12 @@ static const char *fx_ps_src =
     "  float3 b = t3.SampleLevel(sm, uv, 0).rgb;\n"
     "  float bm = max(b.r, max(b.g, b.b)); if (bm > 1e-4) b *= 0.4 * (1 - exp(-bm / 0.4)) / bm;\n"   /* a halo, never a white-out (boss lightning) */
     "  float3 lt = t4.SampleLevel(sm, uv, 0).rgb * dir.x; float lm = max(lt.r, max(lt.g, lt.b)); if (lm > 1.5) lt *= (1.5 + (lm - 1.5) / (1 + (lm - 1.5) * 0.6)) / lm;\n"
+    /* glowing lava (gen_ps: brightness 1, G 0.3; t9 = material buffer): no occlusion (its triangles showed as hard edges), no
+     * light from others, and no halo on itself, only around it (the lava falls of the Cliff were bleached).
+     * Smoke (mg.a = what shows through it): no halo either, and not shaded by the occlusion of the wall behind it */
+    "  float4 mg = t9.Load(int3(p, 0)); float gw = saturate(2 - abs(mg.g - 0.3) * 12) * smoothstep(0.8, 0.95, mg.r);\n"
+    "  float sk = saturate(1 - mg.a); ao = lerp(ao, 1, max(gw, sk)); lt *= 1 - gw; b *= 1 - max(gw, sk);\n"
+    "  if (dir.z == 21) return float4(gw, mg.g, sk, 1);\n"
     "  if (dir.z == 9) return float4(t8.SampleLevel(sm, uv, 0).rgb * dir.x, 1);\n"
     "  if (dir.z == 13) return float4((1 + t8.SampleLevel(sm, uv, 0).a).xxx * 0.7, 1);\n"   /* PBR highlights alone */
     "  if (dir.z >= 4) return float4(lt, 1);\n"
@@ -1850,7 +1856,9 @@ static void fx_apply(Surface *s, ZSurface *z) {
 compose:
     c[19] = g_fx.t6 ? (float)s->hw / (g_fx.aw / 2) : 0;
     g_fx.t4 = g_fx.view >= 10 ? g_fx.lt.srv : g_fx.lt1.srv; g_fx.t8 = g_fx.spn ? g_fx.sp1.srv : NULL;   /* 10, 11: not blurred */
+    g_fx.t9 = g_fx.lit && g_fx.mat_w == s->hw && g_fx.mat_h == s->hh ? g_fx.mat_srv : NULL;      /* where lava glows */
     fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
+    g_fx.t9 = NULL;
     g_fx.traced = g_fx.t5 != NULL;
     if ((g_fx.late_fog = g_fx.t6 != NULL)) ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &g_fx.t6);
     g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL; g_fx.t8 = NULL; g_fx.t10 = NULL;
@@ -1906,7 +1914,9 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
     c[19] = t6 ? (float)s->hw / (g_fx.aw / 2) : 0;
     g_fx.t4 = g_fx.lt1.srv; g_fx.t8 = g_fx.lit && g_fx.spn ? g_fx.sp1.srv : NULL;
     g_fx.t10 = g_fx.lit && g_wt.on && g_wt.drawn ? g_wt.r.srv : NULL;      /* the real frame's reflections */
+    g_fx.t9 = g_fx.lit && g_fx.mat_w == s->hw && g_fx.mat_h == s->hh ? g_fx.mat_srv : NULL;      /* where lava glows */
     fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
+    g_fx.t9 = NULL;
     if (t6) ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &t6);
     g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL; g_fx.t8 = NULL; g_fx.t10 = NULL;
     s->dirty = 1;
@@ -1928,7 +1938,7 @@ static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_
 static float stain_f32(uint32_t a) { uint32_t w = RD32(a); float f; memcpy(&f, &w, 4); return f; }
 static struct { float p[3], size, seed; double t0; } g_stain[STAIN_MAX];
 static int g_stain_n, g_stain_next;
-static struct { float M[16], vp[4], zs[4]; Surface *rt; ZSurface *zs_s; int persp, done, best_nv; uint32_t frame; } g_st;
+static struct { float M[16], vp[4], zs[4]; Surface *rt; ZSurface *zs_s; int persp, done, best_nv, at, no_early; uint32_t nv2d; uint32_t frame; } g_st;
 static ID3D11PixelShader *stain_ps; static ID3D11BlendState *stain_bs; static ID3D11DepthStencilState *stain_ds;
 static ID3D11RasterizerState *stain_rs; static int stain_failed;
 
@@ -2049,6 +2059,17 @@ static void gore_draw_stains(void) {
         LOG("[gore] f%u %u stains drawn, first view %.1f %.1f %.1f\n", frame_no, ni / 6, v[0].a[0][0], v[0].a[0][1], v[0].a[0][2]);
 }
 
+/* GT_STAINTEST=x,y,z (test aid): 5 x 5 pools, 6 units apart, around that point, once per level; GT_GORELOG then logs every
+ * frame whose stains were drawn another way than the frame before (place in the frame, projection). */
+static void stain_test(void) {
+    extern int g_level_epoch; static int epoch = -1, on = -1; static float p[3];
+    if (on < 0) { const char *e = getenv("GT_STAINTEST"); on = e && sscanf(e, "%f,%f,%f", &p[0], &p[1], &p[2]) == 3; }
+    if (!on || epoch == g_level_epoch || RD32(0xBD4D60u) != 0x4010u) return;
+    epoch = g_level_epoch;
+    for (int i = 0; i < 25; i++) gpu_gore_stain(p[0] + (i % 5 - 2) * 6.0f, p[1], p[2] + (i / 5 - 2) * 6.0f, 2.5f);
+    LOG("[gore] test stains around %.1f %.1f %.1f, frame %u\n", p[0], p[1], p[2], frame_no);
+}
+
 /* per draw (before the effects pass hook): keep the projection of the frame's biggest depth-writing 3D draw; at the first 2D draw after the 3D
  * scene, draw the stains. Returns 1 when the render targets were changed (the caller binds its own again). */
 static int gore_on_draw(uint32_t nv) {
@@ -2058,7 +2079,29 @@ static int gore_on_draw(uint32_t nv) {
     float M[16];
     memcpy(M, g_comp, sizeof M);
     if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] > 1e-12f) {
+        /* Flames, sparks and glows (added light, no depth) come last: the stains go in before the first of them, or they would
+         * cover the fire that stands in a pool. Should the world go on after it (seen in no level yet), the stains would be
+         * painted over: from then on that level gets them at the end of the frame (flip_impl). */
+        {   extern int g_level_epoch; int zw = (KREG(K_DEPTH_TEST_EN) & 1) && (KREG(K_DEPTH_MASK) & 1);
+            if (g_st.done == 2 && zw) g_st.no_early = g_level_epoch + 1;
+            if (!g_st.done && cur_zs && !zw && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1 && g_st.no_early != g_level_epoch + 1 &&
+                g_st.persp >= 8 && g_st.best_nv && cur_rt == g_st.rt) {
+                g_st.done = 2; g_st.at = g_st.persp; g_st.nv2d = 0;
+                gore_draw_stains();
+                g_st.persp++;
+                return 1;
+            }
+        }
         if (cur_zs) g_st.persp++;
+        {   static int lo = -1; static char b[900]; static int bn, run, kind; static uint32_t bf;   /* GT_GORELOG: O solid, W blended + depth write, B blended, A added light */
+            if (lo < 0) lo = getenv("GT_GORELOG") != NULL;
+            if (lo && frame_no % 120 == 0) {
+                int k = !(KREG(K_BLEND_EN) & 1) ? 'O' : KREG(K_BLEND_DFACTOR) == 1 ? 'A' : (KREG(K_DEPTH_MASK) & 1) ? 'W' : 'B';
+                if (bf != frame_no) { bf = frame_no; bn = run = 0; kind = k; }
+                if (k != kind) { if (bn < 860) bn += snprintf(b + bn, sizeof b - bn, "%c%d ", kind, run); kind = k; run = 0; }
+                run++;
+            } else if (lo && bn && bf + 1 == frame_no) { LOG("[gore] f%u order %s%c%d\n", bf, b, kind, run); bn = 0; }
+        }
         /* the projection of the biggest depth-writing draw (world geometry): effects drawn late can use their own */
         if (cur_zs && (KREG(K_DEPTH_TEST_EN) & 1) && (KREG(K_DEPTH_MASK) & 1) && (int)nv > g_st.best_nv) {
             g_st.best_nv = (int)nv;
@@ -2077,7 +2120,12 @@ static int gore_on_draw(uint32_t nv) {
       if (lg && frame_no % 300 == 7 && !g_st.done) LOG("[gore] f%u 2D draw: persp %d best %d rt %p/%p %dx%d lit %d applied %d\n", frame_no, g_st.persp, g_st.best_nv,
                                                      (void *)cur_rt, (void *)g_st.rt, cur_rt ? cur_rt->w : 0, cur_rt ? cur_rt->h : 0, g_fx.lit, g_fx.applied); }
     if (g_st.done || g_st.persp < 8 || !g_st.best_nv || cur_rt != g_st.rt) return 0;
-    g_st.done = 1;
+    g_st.done = 1; g_st.at = g_st.persp; g_st.nv2d = nv;
+    { static int lg2 = -1; static float lm[4]; static uint32_t nl; if (lg2 < 0) lg2 = getenv("GT_GORELOG") != NULL;
+      float m4[4] = { g_st.M[0], g_st.M[5], g_st.M[10], g_st.M[11] };
+      if (lg2 && nl < 4000 && memcmp(lm, m4, sizeof m4)) { nl++; memcpy(lm, m4, sizeof m4);
+          LOG("[gore] f%u stains drawn after %d 3D draws, biggest %d, M %.4g %.4g %.6g %.6g / %.4g %.4g, z first row %.4g %.4g\n", frame_no, g_st.persp, g_st.best_nv,
+              m4[0], m4[1], m4[2], m4[3], g_st.M[14], g_st.M[15], g_st.M[8], g_st.M[9]); } }
     gore_draw_stains();
     return 1;
 }
@@ -2111,6 +2159,10 @@ static void fx_mode(void) {
     { float t = getenv("GT_SMOOTHTRI") ? (float)atof(getenv("GT_SMOOTHTRI")) : 6.0f; g_sm.tri2 = t * t; }
     g_sm.cosc = cosf((ang < 1 ? 1 : ang > 179 ? 179 : ang) * 0.0174532925f);
 }
+
+/* The title screen and its menus (game mode 8009) are flat pictures put together from 3D pieces close to the camera: the beams and
+ * haze of the fog lay over them as grey streaks, and bloom and lights washed the logo out. No scene effects there. */
+static int fx_menu(void) { return RD32(0xBD4D60u) == 0x8009u; }
 
 static int fx_on_draw(const KVertex *v, uint32_t nv) {
     if (!g_fx.env) {
@@ -2159,7 +2211,7 @@ static int fx_on_draw(const KVertex *v, uint32_t nv) {
         g_fx.sun_reach = getenv("GT_RTSUNREACH") ? (float)atof(getenv("GT_RTSUNREACH")) : 30.0f;
         g_fx.lmax = getenv("GT_FXLMAX") ? (float)atof(getenv("GT_FXLMAX")) : 16.0f;
     }
-    if (!g_fx.on || !cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return 0;
+    if (!g_fx.on || !cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || fx_menu()) return 0;
     float M[16];
     memcpy(M, g_comp, sizeof M);
     float s2 = M[12] * M[12] + M[13] * M[13] + M[14] * M[14];
@@ -2216,6 +2268,7 @@ static int fx_on_draw(const KVertex *v, uint32_t nv) {
     return 1;
 }
 
+static int g_cycling;   /* GT_CYCLE (debug) is on: the effect settings are read again at each change */
 static void fx_on_flip(Surface *s) {
     static int gen = -1; extern int g_rs_gen;
     {   /* GT_PBRFLIP=N (test): materials on and off every N frames, as the menu does */
@@ -2233,6 +2286,7 @@ static void fx_on_flip(Surface *s) {
             fx_mode();
             g_fx.applied = g_fx.persp = g_fx.ortho = g_fx.late_fog = 0; g_fx.scene = NULL; g_fx.zs = NULL;
             rt_vk_frame(frame_no + 1);
+            if (g_cycling) g_fx.env = 0;
             gen = g_rs_gen;
             return;
         }
@@ -3342,6 +3396,12 @@ static const struct { uint64_t h; float metal, smooth; } pbr_table[] = {   /* by
 #include "pbr_builtin.h"
 };
 static struct { uint64_t h; float metal, smooth, refl; } *pbr_mat; static int pbr_nmat = -1, pbr_cap, pbr_use_table;
+/* The lava falls: one picture whose coordinates scroll (not an animation, so no rule finds them), by pack key hash. */
+static int lava_fall(const TexEntry *e) {
+    static const uint64_t kh[] = { 0x512F875E64B5551Bull /* levelB3 (Cliff) */, 0x4CFC194C80E7E3AEull /* levelB5 */ };
+    for (int i = 0; i < 2; i++) for (int k = 0; k < 4; k++) if (e->kh[k] == kh[i]) return 1;
+    return 0;
+}
 static int pbr_mat_find(TexEntry *e) {
     if (pbr_nmat < 0) {
         pbr_nmat = 0;
@@ -3973,6 +4033,8 @@ static char *gen_ps(const PsKey *k) {
     /* the level's vertices carry its baked, coloured light; what the game lights itself (heroes, monsters, things that
      * move) has grey ones */
     if (k->chr) sp(&s, "  %sif (max(abs(i.d.r - i.d.g), abs(i.d.g - i.d.b)) < 0.02) po.m.g = 0.6;\n", k->pbr ? "" : "po.m.g = 0.8; ");
+    /* glowing lava falls (mtl.w 1): brightness 1 with G 0.3, read by the last effects pass */
+    sp(&s, "  if (mtl.w == 1) po.m.rg = float2(1, 0.3);\n");
     sp(&s,
            "  float ra = rea.x == 0 ? 1 : rea.x == 2 ? max(o.r, max(o.g, o.b)) * (rea.y ? o.a : 1) : o.a; po.r = float4(rea.zzz * ra, ra);\n"
            "  return po;\n}\n");
@@ -4057,7 +4119,8 @@ static void add_state(StateEntry *t, int *n, int cap, const uint32_t *key, void 
 
 static void apply_states(void) {
     /* blend */
-    uint32_t bk[8] = {KREG(K_BLEND_EN) & 1, KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), KREG(K_BLEND_EQUATION), KREG(K_COLOR_MASK)};
+    uint32_t bk[8] = {KREG(K_BLEND_EN) & 1, KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), KREG(K_BLEND_EQUATION), KREG(K_COLOR_MASK),
+                      (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_SFACTOR) == 0x302 && KREG(K_BLEND_DFACTOR) == 0x303 && !(KREG(K_DEPTH_MASK) & 1)};   /* smoke and the like */
     ID3D11BlendState *bs = find_state(blend_states, n_blend, bk);
     if (!bs) {
         D3D11_BLEND_DESC d = {0};
@@ -4074,6 +4137,11 @@ static void apply_states(void) {
         d.IndependentBlendEnable = TRUE;
         d.RenderTarget[1] = *r;
         d.RenderTarget[1].RenderTargetWriteMask = (bk[0] && bk[2] == 1) || (r->RenderTargetWriteMask & 7) != 7 ? 0 : D3D11_COLOR_WRITE_ENABLE_ALL;
+        /* its alpha = how much of the surface still shows through the smoke in front of it: solid draws set 1, what is
+         * drawn over the scene without depth takes its share away and leaves the surface's material alone */
+        d.RenderTarget[1].SrcBlendAlpha = bk[5] ? D3D11_BLEND_ZERO : D3D11_BLEND_ONE; d.RenderTarget[1].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        d.RenderTarget[1].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        if (bk[5] && d.RenderTarget[1].RenderTargetWriteMask) d.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
         /* target 2 = see-through amount (FSR 3): r over what is there, weighted with its own alpha */
         D3D11_RENDER_TARGET_BLEND_DESC *q = &d.RenderTarget[2];
         q->BlendEnable = TRUE; q->SrcBlend = q->SrcBlendAlpha = D3D11_BLEND_ONE; q->DestBlend = q->DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
@@ -4439,6 +4507,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         if (rf != 0) fx_wat_draw(topo, v, nv, idx, ni, &vc, rf, tex_last[0]->anim >= 3, tex_last[0], tex_last[0]->key,
                                !tex_last[0]->steady && tex_last[0]->loop);
     }
+    if (g_fx.lit && srvs[0] && tex_last[0] && lava_fall(tex_last[0])) pc.mtl[3] = 1;   /* it gives light, so it takes no shade and no light */
     if (key.pbr && tex_last[0]) {
         TexEntry *t = tex_last[0];
         int mi = pbr_mat_find(t);
@@ -4459,6 +4528,12 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     mv_rec_draw(topo, v, nv, idx, ni, srvs[0] ? tex_last[0] : NULL, srvs[0], key.stage[0] == 2 ? (int)(1 / pc.tsz[0][0] + 0.5f) : 1,
                 key.stage[0] == 2 ? (int)(1 / pc.tsz[0][1] + 0.5f) : 1);
     fx_light_draw(v, nv, srvs[0] && tex_last[0] && tex_last[0]->has_mean ? tex_last[0]->mean : NULL, srvs[0] && tex_last[0] ? tex_last[0]->key : "-", srvs[0] && tex_last[0] ? &tex_last[0]->add_layer : NULL);
+    {   /* GT_TEXCOUNT=prefix (debug): how many draws a frame use that texture, mean over 60 frames, with the sum of their opacity */
+        static const char *pf; static int init, cnt; static float sum; static uint32_t f0;
+        if (!init) { init = 1; pf = getenv("GT_TEXCOUNT"); f0 = frame_no; }
+        if (pf && frame_no >= f0 + 60) { if (cnt) LOG("[texcount] f%u t=%.1f: %.1f draws a frame, opacity %.2f\n", frame_no, sched_now_100ns() / 1e7, cnt / (float)(frame_no - f0), sum / (frame_no - f0)); f0 = frame_no; cnt = 0; sum = 0; }
+        if (pf && srvs[0] && tex_last[0] && !strncmp(tex_last[0]->key, pf, strlen(pf))) { cnt++; sum += v[0].a[3][3]; }
+    }
     {   /* GT_SKIPTEX=prefix,prefix (debug): skip draws whose pack key starts with one of them */
         static char list[256]; static int init;
         if (!init) { init = 1; const char *e = getenv("GT_SKIPTEX"); if (e) snprintf(list, sizeof list, "%s", e); }
@@ -5876,9 +5951,42 @@ static void touch_draw(void) {
 static void touch_draw(void) {}
 #endif
 
+/* GT_CYCLE=N:KEY=val,KEY=val|KEY=val|... (test aid): another set of settings every N frames, in turn, the keys of the set before
+ * back to what they were: one run compares them at one place (with GT_SHOT=N each picture is the last frame of its set).
+ * Only settings the menu can change in game follow. An empty set = as started. */
+static void cycle_env(const char *key, const char *val) {
+#ifdef _WIN32
+    _putenv_s(key, val);   /* "" removes it */
+#else
+    if (val[0]) setenv(key, val, 1); else unsetenv(key);
+#endif
+}
+static void cycle_tick(void) {
+    extern int g_rs_gen;
+    static int n = -1, k = -1; static char spec[1024]; static struct { char key[40], old[64]; int had; } was[16]; static int nw;
+    if (n < 0) { const char *e = getenv("GT_CYCLE"); n = e ? atoi(e) : 0; e = e ? strchr(e, ':') : NULL; if (e) snprintf(spec, sizeof spec, "%s", e + 1); else n = 0; }
+    if (n <= 0 || frame_no % n != 1) return;
+    while (nw > 0) { nw--; cycle_env(was[nw].key, was[nw].had ? was[nw].old : ""); }
+    int sets = 1; for (const char *q = spec; *q; q++) sets += *q == '|';
+    k = (k + 1) % sets;
+    const char *q = spec; for (int i = 0; i < k; i++) q = strchr(q, '|') + 1;
+    char one[256]; size_t L = strcspn(q, "|"); if (L >= sizeof one) L = sizeof one - 1; memcpy(one, q, L); one[L] = 0;
+    for (char *t = strtok(one, ","); t && nw < 16; t = strtok(NULL, ",")) {
+        char *v = strchr(t, '='); if (!v) continue; *v++ = 0;
+        const char *o = getenv(t); was[nw].had = o != NULL; snprintf(was[nw].old, sizeof was[nw].old, "%s", o ? o : ""); snprintf(was[nw].key, sizeof was[nw].key, "%s", t); nw++;
+        cycle_env(t, v);
+    }
+    g_cycling = 1;
+    g_rs_gen++;
+    LOG("[cycle] f%u set %d: %.*s\n", frame_no, k, (int)L, q);
+}
+
 static void flip_impl(uint32_t addr) {
     if (!ready()) return;
     frame_no++;
+    cycle_tick();
+    stain_test();
+    { static uint32_t md; uint32_t m = RD32(0xBD4D60u); if (m != md) { md = m; LOG("[mode] f%u game mode %04X\n", frame_no, m); } }
 #ifdef _WIN32
     if (g_sl) up_sl_mark(1);
 #endif
@@ -5913,7 +6021,10 @@ static void flip_impl(uint32_t addr) {
     g_hdr.d3 = gpu_scene_draws >= GT_SCENE_3D_MIN;   /* HDR: highlights only in level frames */
     zoom_frame();
     Surface *scene = g_up.on && s == g_up.full ? &g_up.lo : s;
-    if (g_stain_n && !g_st.done && g_st.frame == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
+    { static int lg3 = -1; if (lg3 < 0) lg3 = getenv("GT_GORELOG") != NULL;
+      if (lg3 && frame_no % 10 == 0 && g_stain_n) LOG("[gore] f%u: %d stains, done %d after %d of %d 3D draws (2D draw of %u vertices), biggest %d, same target %d, eye %.1f %.1f %.1f\n", frame_no, g_stain_n,
+          g_st.done, g_st.at, g_st.persp, g_st.nv2d, g_st.best_nv, scene == g_st.rt, stain_f32(0xBEB614u), stain_f32(0xBEB618u), stain_f32(0xBEB61Cu)); }
+    if (g_stain_n && !g_st.done && g_st.frame + 1 == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
     fx_on_flip(scene);
     up_on_flip();
     mv_on_flip(s);

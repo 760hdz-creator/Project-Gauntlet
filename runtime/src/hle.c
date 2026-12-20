@@ -936,6 +936,7 @@ void gt_prefs_restore(void) {
 static int g_tp_on = -1, g_tp_armed;
 static float g_tp[4] = {0, 0, 0, 12};
 
+static int g_tp_next; static float g_tp2[4];
 static void gt_teleport_poll(void) {
     static uint64_t t0; static int done;
     if (g_tp_on < 0) {
@@ -943,9 +944,17 @@ static void gt_teleport_poll(void) {
         g_tp_on = e && sscanf(e, "%f,%f,%f,%f", &g_tp[0], &g_tp[1], &g_tp[2], &g_tp[3]) >= 3;
     }
     if (!g_tp_on) return;
-    if (RD32(0xBD4D60u) != 0x4010u) { t0 = 0; done = 0; g_tp_armed = 0; return; }
+    extern char g_level_file[16]; extern int g_level_epoch; static int ep = -1;   /* not in the Tower: it only opens a message scroll there */
+    if (RD32(0xBD4D60u) != 0x4010u || ep != g_level_epoch || !strcmp(g_level_file, "levelL1")) { ep = g_level_epoch; t0 = 0; done = 0; g_tp_armed = 0; return; }
     uint64_t now = sched_now_100ns();
     if (!t0) t0 = now;
+    static uint64_t chk; static int tries;   /* the game sometimes puts the player back at once: again, at most 12 times */
+    if (done && !g_tp_armed && !(getenv("GT_TPRING"))) {
+        float *q = (float *)(g_mem + 0xBB4F60u + 0x44), dx = q[0] - g_tp[0], dz = q[2] - g_tp[2];
+        if (!chk) chk = now + 5000000;
+        else if (now > chk && tries < 12) { chk = now + 5000000; if (dx * dx + dz * dz > 64) { tries++; g_tp_armed = 1; return; } tries = 12; }
+    }
+    if (done && g_tp_next && !g_tp_armed) { g_tp_next = 0; done = 0; chk = 0; tries = 0; memcpy(g_tp, g_tp2, sizeof g_tp); }
     if (done || now - t0 < (uint64_t)(g_tp[3] * 1e7)) return;
     /* GT_TPRING=<r> (test aid, floor mapping): instead of one teleport, hop every 3 s to 8 points on a circle of
      * radius r around the target, then 8 more at 2r. The [pos] log shows which points are open floor. */
@@ -962,6 +971,11 @@ static void gt_teleport_poll(void) {
     }
     done = 1;
     g_tp_armed = 1;
+    LOG("[teleport] armed t=%.1f: %.2f %.2f %.2f\n", now / 1e7, g_tp[0], g_tp[1], g_tp[2]);
+    {   /* GT_TELEPORT2=x,y,z,s: a second place, s seconds after the level's start */
+        static int second; const char *e = getenv("GT_TELEPORT2"); float q[4];
+        if (!second && e && sscanf(e, "%f,%f,%f,%f", &q[0], &q[1], &q[2], &q[3]) == 4) { g_tp_next = 1; memcpy(g_tp2, q, sizeof q); second = 1; }
+    }
 }
 
 /* GT_FLOORLOG=1: player 0's PlayerCollideWalls (6BBA0) in the player update, logged when it took back most of the

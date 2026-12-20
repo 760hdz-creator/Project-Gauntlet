@@ -3224,3 +3224,10 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   (out/launch_toggle.py), every pick button, a damaged zip and a copy laid out like an install (out/launch_drive.py, launch_drive2.py),
   game runs hd1, hd3, hd4 and chk, mixtest.py. NOT TESTED: Linux, Android, the 4.5 GB download.
 - The pack progress and results went only to the main page's status line, so the HD page looked dead while a zip was unpacked: HdWork().
+- VIRUS FLAG (2026-12-20): VirusTotal 0.2.20 setup program = 3/67 (Microsoft Wacatac.B!ml, SecureAge, Trapmine low.ml.score), all
+  machine-learning guesses; version details alone did not help. Change: the RecompLauncher zip now holds a 2 MB program and its
+  files open in `files/` (no archive inside the program; setup.rc GT_OPEN_FILES, setup.cpp Unpack). The single-file setup is as before.
+  installer/build.py --out <folder> makes test builds without touching dist.
+  TESTED: --prepare from both (same files, game built, about 85 s each), missing `files` folder gives a clear error, local Defender clean
+  (it also calls the flagged file clean, so that proves nothing). NOT TESTED: VirusTotal (upload needs the owner's OK), inside
+  RecompLauncher. Next: scan ProjectGauntlet.exe from out/avtest; still flagged = false-positive report to Microsoft (owner's sign-in).

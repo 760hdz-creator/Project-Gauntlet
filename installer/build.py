@@ -60,6 +60,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-package", action="store_true", help="reuse dist/payload.zip")
     ap.add_argument("--toolchain")
+    ap.add_argument("--out", help="folder for the results (default dist; test builds: never over the release files there)")
     a = ap.parse_args()
     if not a.toolchain:
         bootstrap.main()
@@ -78,18 +79,33 @@ def main():
     nums = ([int(x) for x in ver.split(".") if x.isdigit()] + [0, 0, 0, 0])[:4]
     with open(os.path.join(HERE, "version.rc"), "w", encoding="ascii", newline="\n") as f:
         f.write(VERSION_RC.format(c=",".join(map(str, nums)), v=ver))
-    run([os.path.join(bin_dir, "x86_64-w64-mingw32-windres.exe"), "-O", "coff", "-i", "setup.rc", "-o", res], HERE)
-    exe = os.path.join(dist, f"ProjectGauntlet-Setup-{ver}.exe")
-    run([os.path.join(bin_dir, "x86_64-w64-mingw32-clang++.exe"), "-O2", "-std=c++20", "-static", "-municode",
-         "-mwindows", "-DUNICODE", "-D_UNICODE", "-D_WIN32_WINNT=0x0A00", f'-DGT_SETUP_VERSION="{ver}"', "-Wall", "-Wno-missing-braces",
-         "setup.cpp", res, "-o", exe, "-s"] + ["-l" + lib for lib in LIBS], HERE)
-    os.remove(res)
+    out = a.out or dist
+    os.makedirs(out, exist_ok=True)
+
+    def program(exe, open_files):
+        run([os.path.join(bin_dir, "x86_64-w64-mingw32-windres.exe"), "-O", "coff"] + (["-DGT_OPEN_FILES"] if open_files else []) +
+            ["-i", "setup.rc", "-o", res], HERE)
+        run([os.path.join(bin_dir, "x86_64-w64-mingw32-clang++.exe"), "-O2", "-std=c++20", "-static", "-municode",
+             "-mwindows", "-DUNICODE", "-D_UNICODE", "-D_WIN32_WINNT=0x0A00", f'-DGT_SETUP_VERSION="{ver}"', "-Wall", "-Wno-missing-braces",
+             "setup.cpp", res, "-o", exe, "-s"] + ["-l" + lib for lib in LIBS], HERE)
+        os.remove(res)
+
+    exe = os.path.join(out, f"ProjectGauntlet-Setup-{ver}.exe")
+    program(exe, False)
+    # The portable zip (RecompLauncher): the program with nothing packed into it, its files open in "files" beside it, and
+    # recomplauncher.json. One program with a 28 MB archive inside is what the guessing rules of antivirus programs take for a
+    # dropper; like this every file can be seen and scanned by itself.
+    small = os.path.join(out, "ProjectGauntlet.exe")
+    program(small, True)
     os.remove(os.path.join(HERE, "version.rc"))
-    # the portable zip (RecompLauncher): the same program and recomplauncher.json
-    zname = os.path.join(dist, f"ProjectGauntlet-{ver}-Windows-x64.zip")
-    with zipfile.ZipFile(zname, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(exe, "ProjectGauntlet.exe")
+    zname = os.path.join(out, f"ProjectGauntlet-{ver}-Windows-x64.zip")
+    with zipfile.ZipFile(zname, "w", zipfile.ZIP_DEFLATED) as z, zipfile.ZipFile(os.path.join(dist, "payload.zip")) as p:
+        z.write(small, "ProjectGauntlet.exe")
         z.write(os.path.join(ROOT, "recomplauncher.json"), "recomplauncher.json")
+        for n in p.namelist():
+            if not n.endswith("/"):
+                z.writestr("files/" + n, p.read(n))
+    os.remove(small)
     print(f"Built {zname} ({os.path.getsize(zname) / 1e6:.1f} MB)")
     print(f"Built {exe} ({os.path.getsize(exe) / 1e6:.1f} MB)")
 

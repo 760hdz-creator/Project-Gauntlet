@@ -1,6 +1,7 @@
 // Project Gauntlet installer. Ships no game code or data: it installs the build kit (our lifter, runtime source,
 // embedded Python) and builds the game on this PC from the player's own Gauntlet: Dark Legacy (Xbox, USA) disc image.
-//   1. unpack the embedded payload.zip (System32\tar.exe) into the install folder
+//   1. copy the "files" folder beside this exe (RecompLauncher zip), or unpack the embedded payload.zip
+//      (System32\tar.exe), into the install folder
 //   2. python\python.exe -I tools\gt_build.py --root <dir> --iso <image> (extract, check, lift, compile;
 //      it downloads the llvm-mingw compiler to <dir>\toolchain once: no administrator rights)
 //   3. shortcuts, per-user record HKCU\Software\ProjectGauntlet, uninstall entry
@@ -29,6 +30,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -302,6 +304,17 @@ static bool Unpack(const std::wstring& dir) {
     int r = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
     if (r != ERROR_SUCCESS && r != ERROR_ALREADY_EXISTS && r != ERROR_FILE_EXISTS)
         return fail(L"Creating the folder failed: " + ErrorText(r));
+    std::wstring open = ExeDir() + L"\\files";
+    if (Exists(open + L"\\VERSION")) {   // the RecompLauncher zip: nothing is packed into the program, the files lie beside it
+        DeleteFileW((dir + L"\\VERSION").c_str());
+        std::error_code e;
+        std::filesystem::copy(open, dir, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, e);
+        if (e) return fail(L"Copying the files failed: " + ErrorText((DWORD)e.value()));
+        WriteResource(IDR_SETUP_ICON, dir + L"\\gauntlet.ico");
+        return true;
+    }
+    if (!FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_PAYLOAD), RT_RCDATA))
+        return fail(L"The \"files\" folder is missing. Unpack the whole zip and keep it next to the program.");
     std::wstring zip = dir + L"\\payload.zip";
     if (!WriteResource(IDR_PAYLOAD, zip)) return fail(L"Writing payload.zip failed: " + ErrorText(GetLastError()));
     DeleteFileW((dir + L"\\VERSION").c_str());   // comes back from this payload: proof the unpack wrote the new kit

@@ -85,6 +85,8 @@ the game is lifted and compiled on the player's PC from their own disc image.
 - `recomplauncher.json` (repo root) ships in the Windows zip (installer/build.py) and the Linux package (package_linux.sh), at
   the top. Guide: https://github.com/elripalda/RecompLauncher, docs/ADD-SUPPORT.md and DEVELOPERS.md; keep it in step with the
   GT_* settings. Every choice writes an explicit value (an empty one would reach atoi as 0); GT_SCALE=0 is the automatic scale.
+- The Windows zip holds the program with nothing packed into it and its files open in `files/` beside it (antivirus programs guess
+  "dropper" for a program with an archive inside). `files/` must stay next to the program.
 - One program, `ProjectGauntlet(.exe)`: `--prepare --game=<image or extracted folder> --data=<folder>` builds there without a
   window (`progress 0.4 Text` lines, log in build/setup.log, build/version.txt last), `--play --data=<folder>` plays and waits.
   Without them: the setup (Linux: setup.sh), or our launcher in RECOMPLAUNCHER_DATA when Easy Setup is skipped (no registry,

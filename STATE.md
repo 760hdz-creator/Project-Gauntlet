@@ -3157,3 +3157,19 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     tests by hand into another folder.
   - If still flagged: next try = payload stored without compression (exe ~81 MB, less "packed" looking), then
     false-positive reports (Microsoft WDSI form needs the owner's Microsoft sign-in).
+- RELEASED v0.2.20 (2026-12-19 about 8:10 PM, GitLab + forge + GitHub, tag v0.2.20 = 7d88260): achievements
+  (entry above) + version details in the setup program (VirusTotal false alarm). Notes out/notes0220.md, hashes
+  out/sha0220.txt, all 9 downloads match. Linux + Android kit via G:\gt-old\wsl_rel0220.sh (old kit:
+  dist/_cache/android-kit-0219). Homepage card v0.2.20 deployed (forge-infra 0f76801, only the Gauntlet lines
+  committed; another session's TTT2 card edit stays uncommitted there, it was already live).
+  - TESTED: pop-up seen in a game run on monitor 2 (GT_ACHVTEST=7,40: Tower hub, top centre, clear of the HUD;
+    README picture docs/images/achievement_popup.jpg comes from it); chime rendered offline (not heard in game: the
+    run had GT_NOAUDIO=1); zip --prepare into out/inst_test/d0220 (76 s, version 0.2.20, exe built; game not started
+    from it); Linux and Android runtime compile (WSL).
+  - NOT TESTED: a real unlock by play (cheats block it in test runs), the ACHIEVEMENTS page by eye, Linux game run.
+  - GT_ACHVTEST=<n>[,<seconds>]: the pop-up at that game time (the opening movie shows no pop-up and no GT_SHOT).
+  - VIRUSTOTAL 0.2.20 setup (d1aa6282...; = ProjectGauntlet.exe in the zip): submitted by its GitHub release link.
+    Page header a minute later: "No security vendors flagged this file as malicious", but the engine list was
+    hidden behind a "I'm not a robot" box (not solved: the owner must tick it) and no x/67 count was visible, so
+    the scan may not have been complete. RECHECK the count; if Microsoft is back: payload without compression,
+    then false-positive reports.

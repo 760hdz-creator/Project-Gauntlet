@@ -3228,6 +3228,16 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     out/hdpack_sel_bak_portrait). Seen in game: route out/input_selsweep.txt (four pads step right once a second),
     GT_PADS=4 GT_ALLCHARS=1 GT_HDTEX="out\hdpack_portrait;<install>\textures"; picture
     out/portrait/in_game_jester_medusa.png. NOT in the install yet (asks the user). THE SHARE ZIP IS STALE.
+    REDRAWN (same day, user: "medusa right arm is missing", "hand on medusa completely green", "you just removed them
+    from the pictures ... fix both of them by redrawing them", "fix blue and green [jesters] to match that new style"):
+    cut.py seeds Medusa's dark-armour arm; make.py alpha now in pack scale (128 = opaque; before 255 = the glow came out
+    too strong). out/portrait/redraw_fig.py: SDXL img2img + tile ControlNet (redraw.py's load) from make.py's layout,
+    strength 0.7, cn 0.45, cfg 7, 32 steps, 832x1664, per-figure prompts; Medusa's hip hand tinted green first.
+    Picked seed 1 of 3 for both (rfig_73_s1, rfig_57_s1). jester_gen.py: blue (13) / green (63) = the redrawn yellow
+    jester's costume recoloured, then redrawn at 0.6 / cn 0.5 (only costume pixels taken; face, grin, bomb stay);
+    green toned to a deep green (sat 0.62, value x0.8). final.py writes the seven to out/hdpack_portrait; Medusa green /
+    blue / red = recolour of the new yellow trim. Red jester (12) keeps its skull art. All seven in out/hdpack_sel
+    (old in out/hdpack_sel_bak_portrait). Seen in game (selsweep, 0 FATAL).
   - POOLS ON STAIRS AND SLOPES FIXED (2026-12-20, user: "fix the blood pools on stairs and slopes"; local, not pushed).
     Each pool / spot takes the level's own triangles under it from the frame's draws (gore_cap_draw, called next to
     fx_rt_draw), converts view -> world with camera 0 (R transposed, T), cuts them to the mark's square (gore_fit) and

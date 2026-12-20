@@ -7,3 +7,4 @@ IDR_SETUP_ICON   RCDATA "res/app.ico"
 IDR_PAYLOAD      RCDATA "../dist/payload.zip"
 
 1 24 "setup.manifest"
+#include "version.rc"   /* written by build.py from VERSION */

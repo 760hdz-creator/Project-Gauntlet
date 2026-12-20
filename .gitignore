@@ -17,3 +17,7 @@ assets/pdb_match.tsv
 dist/
 installer/setup.res
 /toolchain/
+
+# HD character work: derived from the game's art, stays local (tools are in tools/hdchar)
+/Gauntlet_HD/
+installer/version.rc

@@ -44,6 +44,7 @@
 #include "rt.h"   /* RD8/RD16/RD32/RDF32 (guest memory), LOG */
 #include "invui.h"
 #include "rsettings.h"   /* live settings (RECOMP SETTINGS page) */
+#include "achv.h"        /* achievements: pop-up and ACHIEVEMENTS page */
 
 /* =========================================================================
  * Tunable Size & Layout Constants (640x480 logical space -> scaled to bb_w x bb_h)
@@ -3842,7 +3843,7 @@ static void draw_hud(void) {
  * (window, renderer, players): the page says so. While the page is open no player's input reaches the game.
  * Keyboard keys and the HD pack folder are only in the launcher (they need a key capture / a folder picker).
  * ========================================================================= */
-enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET, RS_HDMOV, RS_GPU };
+enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET, RS_HDMOV, RS_GPU, RS_ACHV };
 #define RS_RESTART 1
 typedef struct { const char *label, *key, *help; int n; const char *names[16], *vals[16]; int def, flags, type, idx; } RsRow;
 typedef struct { const char *title; const RsRow *rows; int n; } RsMenu;
@@ -3973,6 +3974,8 @@ static const RsRow kRsGameplay[] = {
     { "Low health effects", "GT_HUDLOW", "Red pulse, glow and lit skull eyes when health is low", 2, { "On", "Off" }, { "", "0" }, 0 },
     { "Gore", "GT_GORE", "More blood, pools that stay on the floor", 2, { "Off", "On" }, { "", "3" }, 0 },
     { "Classic inventory", "GT_INVUI", "The original inventory and shop instead of the HD ones", 2, { "Off", "On" }, { "", "0" }, 0, RS_RESTART },
+    { "Achievements", "GT_ACHV", "Unlock achievements while you play (never with cheats on)", 2, { "On", "Off" }, { "", "0" }, 0 },
+    { "Achievement sound", "GT_ACHVSND", "The chime with an achievement's pop-up", 2, { "On", "Off" }, { "", "0" }, 0 },
 };
 static const RsRow kRsHd[] = {
     { "HD textures", "GT_HDTEX", "The HD texture pack (its folder is set in the launcher)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART, RS_HDTEX },
@@ -4007,11 +4010,23 @@ static const RsRow kRsCheats[] = {
     { "Normal item timers at bosses", "GT_BOSSTIMER", "Items last as long as elsewhere (game: 3 times shorter)", 2, { "Off", "On" }, { "", "1" }, 0 },
 };
 #define RS_N(a) ((int)(sizeof a / sizeof a[0]))
+/* ACHIEVEMENTS (achv.c): one row per achievement, "Unlocked" / "Locked"; A shows its pop-up again. Filled by
+ * rs_achv_rows. */
+static RsRow g_achv_rows[ACHV_COUNT];
+static char g_achv_title[32] = "ACHIEVEMENTS";
+static void rs_achv_rows(void) {
+    for (int i = 0; i < ACHV_COUNT; i++) {
+        g_achv_rows[i].label = kAchv[i].name; g_achv_rows[i].help = kAchv[i].desc; g_achv_rows[i].key = "";
+        g_achv_rows[i].type = RS_ACHV; g_achv_rows[i].idx = i;
+    }
+    snprintf(g_achv_title, sizeof g_achv_title, "ACHIEVEMENTS  %d / %d", achv_unlocked_count(), ACHV_COUNT);
+}
 static const RsMenu kRsMenus[] = {
     { "DISPLAY", kRsDisplay, RS_N(kRsDisplay) }, { "GRAPHICS", kRsGraphics, RS_N(kRsGraphics) },
     { "EFFECTS", kRsEffects, RS_N(kRsEffects) }, { "AUDIO", kRsAudio, RS_N(kRsAudio) },
     { "GAMEPLAY", kRsGameplay, RS_N(kRsGameplay) }, { "HD TEXTURES", kRsHd, RS_N(kRsHd) },
     { "CONTROLS", kRsControls, RS_N(kRsControls) }, { "CHEATS", kRsCheats, RS_N(kRsCheats) },
+    { g_achv_title, g_achv_rows, ACHV_COUNT },
 };
 #define RS_MENUS RS_N(kRsMenus)
 #define RS_VISIBLE 9
@@ -4113,6 +4128,7 @@ static void rs_change(const RsRow *r, int step) {
         for (int k = 0; k < nk; k++) if (strcmp(before[k], rs_get(keys[k]))) g_rs.restart_need = 1;
 }
 static void rs_change_impl(const RsRow *r, int step) {
+    if (r->type == RS_ACHV) { achv_preview(r->idx); return; }
     if (r->type == RS_PADRESET) { rs_set("GT_PADMAP", ""); return; }
     if (r->type == RS_PADMAP) {
         int m[14], k = 0;
@@ -4265,6 +4281,7 @@ static void draw_rs_page(float dt) {
     if (g_rs.anim < 0) g_rs.anim = 0; if (g_rs.anim > 1) g_rs.anim = 1;
     float a = g_rs.anim;
     if (a <= 0.0f) return;
+    rs_achv_rows();
     int menu = g_rs.menu, sel = g_rs.sel, top = g_rs.top, port = g_rs.port;
     const RsMenu *m = menu >= 0 && menu < RS_MENUS ? &kRsMenus[menu] : NULL;
     int n = m ? m->n : RS_MENUS;
@@ -4304,6 +4321,8 @@ static void draw_rs_page(float dt) {
             val = rs_src_name(port, pm[r->idx]); is_def = pm[r->idx] == kPadDef[r->idx];
         } else if (r->type == RS_PADRESET) {
             val = on ? "Press A" : "";
+        } else if (r->type == RS_ACHV) {
+            is_def = !achv_unlocked(r->idx); val = is_def ? "Locked" : "Unlocked";
         } else {
             int ci = rs_index(r); val = r->names[ci]; is_def = ci == r->def;
 #ifdef _WIN32
@@ -4313,7 +4332,7 @@ static void draw_rs_page(float dt) {
             }
 #endif
         }
-        if (r->type == RS_PADRESET) snprintf(v, sizeof v, "%s", val);
+        if (r->type == RS_PADRESET || r->type == RS_ACHV) snprintf(v, sizeof v, "%s", val);
         else snprintf(v, sizeof v, on ? "<  %s  >" : "%s", val);
         draw_text_fit(v, x + w - 26.0f, ry, 15.0f, w * 0.5f - 30.0f, 2, 1.00f, is_def ? 0.88f : 0.98f, is_def ? 0.66f : 0.40f, a);
     }
@@ -4332,7 +4351,7 @@ static void draw_rs_page(float dt) {
     }
     /* button prompts in the style of the pad in use (Xbox / PlayStation / Nintendo / keyboard) */
     static const int gb[3] = { 0, 1, 3 };
-    const char *lb[3] = { m ? "Change" : "Open", m ? "Back" : "Close", "Restart now" };
+    const char *lb[3] = { m ? (m->rows == g_achv_rows ? "Show" : "Change") : "Open", m ? "Back" : "Close", "Restart now" };
 #ifdef _WIN32
     int np = g_rs.restart_need ? 3 : 2;
 #else
@@ -4355,6 +4374,68 @@ static void draw_rs_page(float dt) {
 }
 
 /* =========================================================================
+ * Achievement pop-up (achv.c): a medallion drops in at the top centre, the plate opens out of it to both sides,
+ * the text fades in, and after a few seconds it all slides back up. Drawn over everything, also over RECOMP
+ * SETTINGS (its ACHIEVEMENTS page shows a pop-up again).
+ * ========================================================================= */
+static float achv_ease_out_back(float x) {   /* 0..1, overshoots a little before it settles */
+    if (x <= 0) return 0; if (x >= 1) return 1;
+    const float c1 = 1.70158f, c3 = c1 + 1.0f; float y = x - 1.0f;
+    return 1.0f + c3 * y * y * y + c1 * y * y;
+}
+static float achv_step(float t, float t0, float t1) {   /* smooth 0..1 between t0 and t1 */
+    float x = (t - t0) / (t1 - t0);
+    if (x <= 0) return 0; if (x >= 1) return 1;
+    return x * x * (3.0f - 2.0f * x);
+}
+static void draw_achv_popup(void) {
+    const AchvDef *d; float t, total;
+    if (!achv_popup(&d, &t, &total)) return;
+    const float W = 312.0f, H = 58.0f, MR = 22.0f, top = 22.0f;
+    float out = achv_step(t, total - 0.45f, total);                       /* leaving */
+    float drop = achv_ease_out_back(t / 0.40f);                           /* medallion comes down */
+    float open = achv_step(t, 0.30f, 0.75f) * (1.0f - achv_step(t, total - 0.75f, total - 0.40f));   /* plate width */
+    float txt = achv_step(t, 0.60f, 0.95f) * (1.0f - achv_step(t, total - 0.90f, total - 0.65f));
+    float a = 1.0f - out;
+    float y = top - (1.0f - drop) * (top + H + 12.0f) - out * (top + H + 12.0f);
+    float w = 2.0f * MR + 14.0f + (W - 2.0f * MR - 14.0f) * open, x = 320.0f - w * 0.5f;
+    float mx = x + MR + 7.0f, my = y + H * 0.5f;                          /* medallion centre */
+    float pulse = 0.5f + 0.5f * sinf(t * 5.0f);
+    float flash = 1.0f - achv_step(t, 0.30f, 1.10f);                      /* bright at the moment it lands */
+    /* plate: dark body in the settings page's colours, gold rim that glows with the pulse */
+    goth_glow(320.0f, my, w * 0.5f + 26.0f, 1.00f, 0.74f, 0.26f, (0.10f + 0.10f * pulse + 0.35f * flash) * a);
+    draw_round_rect(x + 2.0f, y + 3.0f, w, H, H * 0.5f, 0.0f, 0.0f, 0.0f, 0.45f * a);
+    draw_round_rect(x, y, w, H, H * 0.5f, 0.07f, 0.05f, 0.09f, 0.96f * a);
+    draw_round_rect(x + 3.0f, y + 3.0f, w - 6.0f, H * 0.42f, H * 0.21f, 0.36f, 0.16f, 0.48f, 0.22f * a);   /* sheen */
+    draw_round_border(x, y, w, H, H * 0.5f, 2.0f, 1.00f, 0.80f + 0.10f * pulse, 0.36f + 0.20f * pulse, a);
+    /* medallion: glow, dark disc, gold ring, a cup made of plain shapes */
+    goth_glow(mx, my, MR * (2.1f + 0.3f * pulse + 1.2f * flash), 1.00f, 0.78f, 0.30f, (0.45f + 0.20f * pulse + 0.35f * flash) * a);
+    draw_disc(mx, my, MR, 0.0f, 0.16f, 0.09f, 0.20f, a);
+    draw_disc(mx, my, MR, 2.5f, 1.00f, 0.84f, 0.42f, a);
+    draw_disc(mx, my, MR - 4.5f, 1.0f, 0.78f, 0.56f, 0.22f, 0.8f * a);
+    const float gr = 1.00f, gg = 0.84f, gb = 0.38f;
+    draw_disc(mx - 8.0f, my - 4.5f, 4.5f, 1.6f, gr, gg, gb, a);                           /* handles */
+    draw_disc(mx + 8.0f, my - 4.5f, 4.5f, 1.6f, gr, gg, gb, a);
+    draw_round_rect(mx - 7.5f, my - 11.0f, 15.0f, 13.0f, 6.0f, gr, gg, gb, a);            /* bowl */
+    draw_round_rect(mx - 7.5f, my - 11.0f, 15.0f, 5.0f, 1.5f, gr, gg, gb, a);             /* flat rim */
+    draw_round_rect(mx - 1.5f, my + 1.0f, 3.0f, 7.0f, 1.0f, gr * 0.9f, gg * 0.9f, gb * 0.9f, a);   /* stem */
+    draw_round_rect(mx - 6.5f, my + 7.5f, 13.0f, 3.5f, 1.5f, gr, gg, gb, a);              /* foot */
+    draw_round_rect(mx - 4.5f, my - 8.5f, 2.2f, 7.0f, 1.1f, 1.0f, 1.0f, 0.92f, 0.75f * a);   /* highlight */
+    for (int k = 0; k < 5; k++) {   /* sparks that fly out of the medallion as it lands */
+        float life = (t - 0.32f) / 0.9f;
+        if (life <= 0 || life >= 1) break;
+        float ang = 0.6f + (float)k * 1.2566f + t * 0.8f, rr = MR + 34.0f * life;
+        draw_disc(mx + cosf(ang) * rr, my + sinf(ang) * rr * 0.8f, 2.2f * (1.0f - life) + 0.6f, 0.0f, 1.0f, 0.92f, 0.60f, (1.0f - life) * a);
+    }
+    if (txt <= 0.01f) return;
+    float tx = x + 2.0f * MR + 16.0f, tw = W - 2.0f * MR - 34.0f, ta = txt * a;
+    draw_text_fit("ACHIEVEMENT UNLOCKED", tx, y + 8.0f, 9.0f, tw, 0, 1.00f, 0.80f, 0.40f, ta);
+    draw_text_fit(d->name, tx, y + 18.0f, 18.0f, tw, 0, 1.00f, 0.96f, 0.88f, ta);
+    draw_text_fit(d->desc, tx, y + 39.0f, 11.0f, tw, 0, 0.86f, 0.80f, 0.70f, ta);
+}
+static int achv_showing(void) { const AchvDef *d; float t, total; return achv_popup(&d, &t, &total); }
+
+/* =========================================================================
  * Public Entry Point (called from flip_impl() in gpu_d3d11.c before Present)
  * ========================================================================= */
 static int g_again;   /* invui_draw_again: the same frame once more, nothing moves on */
@@ -4374,6 +4455,8 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     int ui_on = invui_enabled();   /* off (Classic inventory): only the RECOMP SETTINGS page is drawn */
     extern char g_bugrep_toast[]; extern uint64_t g_bugrep_toast_until;   /* F12 bug report (bugrep.c) */
     int toast = sched_now_100ns() < g_bugrep_toast_until;
+    if (!g_again) achv_tick();
+    if (achv_showing()) toast |= 2;   /* a pop-up is drawn even with everything else off */
     if ((!ui_on && !g_rs.open && g_rs.anim <= 0.0f && !toast) || !dev || !ctx || !bb_rtv || bb_w == 0 || bb_h == 0) {
         g_frame_id++;
         return;
@@ -4439,7 +4522,8 @@ void invui_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     else last_t = now_t;
     if (ui_on) draw_shop(wide_k, dt);
     draw_rs_page(dt);
-    if (toast) draw_text(g_bugrep_toast, INVUI_REF_W * 0.5f, 24.0f, 11.0f, 1, 1.0f, 0.95f, 0.80f, 1.0f);
+    if (toast & 1) draw_text(g_bugrep_toast, INVUI_REF_W * 0.5f, 24.0f, 11.0f, 1, 1.0f, 0.95f, 0.80f, 1.0f);
+    draw_achv_popup();
 
     invui_flush(ctx, bb_rtv, bb_w, bb_h);
     g_frame_id++;

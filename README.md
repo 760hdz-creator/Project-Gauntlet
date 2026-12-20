@@ -62,6 +62,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Lighting](#lighting)
 - [Fog, motion blur and colour](#fog-motion-blur-and-colour)
 - [HUD](#hud)
+- [Achievements](#achievements)
 - [Frame generation](#frame-generation)
 - [HDR](#hdr)
 - [What works](#what-works)
@@ -79,6 +80,7 @@ Everything here is optional or can be switched off in the launcher.
 - **Smooth 60 fps.** The game speed stays the same.
 - **Up to 4 players** on one screen, with almost any controller.
 - **Bug report key.** Press F12 when something looks wrong: the game saves one zip on your Desktop to attach to an issue. [More](#reporting-a-bug)
+- **Achievements.** 23 to unlock, with a pop-up and a chime. [More](#achievements)
 - **Online play (beta).** Up to 4 players on different PCs, Windows and Linux together. Share a join code, no account and no server. [More](#online-play-beta)
 - **New lighting (optional).** Torches and spells light the rooms, with real ray-traced shadows on RTX-class cards. [More](#lighting)
 - **Materials (optional).** Stone floors get a wet sheen and metal catches the light of torches. [More](#materials)
@@ -515,6 +517,32 @@ top right, player 3 bottom left, player 4 bottom right. The middle of the screen
 - **Classic style** is a bar along the bottom in your hero's colour. Its art comes with our HD pack (see
   [HD textures](#hd-textures-optional)); without the pack, Classic and the screens above show the game's original HUD.
 - New in 0.2.13 and tested with one player so far.
+
+## Achievements
+
+<a id="achievements"></a>
+
+New in 0.2.20. The game has 23 achievements of our own. When you unlock one, a gold pop-up drops in at the top of
+the screen with a chime.
+
+![Achievement pop-up](docs/images/achievement_popup.jpg)
+
+| Group | Achievements |
+|---|---|
+| Levels finished | 1, 10, 25 (with one hero) |
+| Hero level | 10, 25, 50, 75, 99 |
+| Gold carried | 10,000 and 99,999 |
+| Enemies defeated | 100, 1,000, 5,000 (all your play added up) |
+| Shards | 1, 4, the eight realm shards, every shard |
+| Runestones | 1, 7, all 13 |
+| Co-op | a level with 2 heroes, a level with 4 |
+| Ending | see the victory ending |
+
+- **The list:** pause, Recomp Settings > Achievements. Press A on a row to see its pop-up again.
+- **Heroes you already have** unlock what they have earned the first time you play them in a level.
+- **Cheats:** with any cheat on, nothing unlocks until you start the game again.
+- **Switches:** Recomp Settings > Gameplay > Achievements (on or off) and Achievement sound (on or off).
+- Your achievements are kept in `achievements.ini` next to `settings.ini`. The game's own saves are not changed.
 
 ## Frame generation
 

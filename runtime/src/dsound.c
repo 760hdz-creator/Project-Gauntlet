@@ -300,6 +300,7 @@ static void mix(int16_t *dst, int n) {
         if (g_voices[i].playing) mix_voice(&g_voices[i], acc, n);
     mix_stream(acc, n);
     LeaveCriticalSection(&g_lock);
+    { void achv_mix(float *out, int n, float gain); achv_mix(acc, n, g_vol_gain[1]); }   /* achievement chime (achv.c) */
     for (int i = 0; i < 2 * n; i++) {
         float x = acc[i] * 32767.0f;
         dst[i] = (int16_t)(x > 32767.0f ? 32767 : x < -32768.0f ? -32768 : x);

@@ -283,6 +283,7 @@ void x86_hook(X86Context *c, uint32_t va) {
     }
     if (va == 0x1BA30) {   /* init_gamemovie(int id), cdecl: id 0x2C = "victory", 0x2B = "garm", else the level's
                             * movie (level data +0x34). Skipped while [136248] != 0, [1349F8] & 0x10 or [BD4C10] != 0. */
+        { void achv_movie(uint32_t id); achv_movie(RD32(c->esp + 4)); }   /* 0x2C: the victory ending (achv.c) */
         LOG("[movie] init_gamemovie(%X) t=%.1f ret=%08X level %X skip %X %X %X\n", RD32(c->esp + 4),
             sched_now_100ns() / 1e7, RD32(c->esp), RD32(0xBED088), RD32(0x136248), RD32(0x1349F8), RD32(0xBD4C10));
         /* the current world record [135638]: level count int16 +0x18, level records at [+0x1C] (stride 0x10C,

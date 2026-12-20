@@ -3039,3 +3039,121 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   build (gt_build.icon_res with <install>\gauntlet.ico) has not run; no Linux game run.
   - 2026-12-18 about 9:45 PM: replies posted on GitHub #17, #18, #14 (out/reply17_1218.md, reply18_1218.md, reply14_1218.md), all link v0.2.19; issues left OPEN.
   - 2026-12-18 about 10:00 PM: #14 reporter confirmed the reflections off/on flicker is gone; thank-you reply posted (out/reply14_1218b.md) and #14 CLOSED (user said so). #17 and #18 still open.
+- 2026-12-18 HD CHARACTER REMASTER, PAUSED by the user (local only, `Gauntlet_HD/` is git-ignored; tools in
+  `tools/hdchar/` and the `.gitignore` line are NOT committed):
+  - Read first: `Gauntlet_HD/Documentation/CHARACTER_REMASTER_AUDIT.md` (findings, pipeline, open work) and
+    `Gauntlet_HD/Characters/Warrior/NOTES.md` (files, defects, patch notes a..e).
+  - Pipeline runs headless end to end. Envs: gt-hd venv (hd_redraw.py, hd_gen.py), 3d-gen venv (hd_shape.py,
+    hd_texture.py), system python without -I (hd_maps.py), Blender only through `tools/hdchar/blender_run.py`.
+  - DONE outside the game: Warrior YEL00 pass e = current (`Characters/Warrior/work_e`, delivery copies in Blend,
+    Master, Exports, Textures, Rig, Validation, Comparisons): 49,250 / 22,000 / 8,000 triangles, quad LOD0, grafted
+    fists, 26 bones equal to the game, 684 animation poses without errors. Axe: `Characters/Warrior/weapon`.
+  - Pass e commands (W = Gauntlet_HD/Characters/Warrior, A = its full path):
+    bl_hd_prepare.py A/master/shape_c.glb A/ref_original/frame.json A/work_e --retopo --lod0 60000
+      --hands A/hand/fist.glb --handfit 1.3 --char "<game>,WAR,YEL00"
+    hd_texture.py W/work_e/lod0_apose.obj W/ref_hd_c W/ref_original/frame.json W/work_e/basecolor.png --size 4096
+      --headz 4.35 --orig W/ref_original --flat="1.50,-0.62,2.72,2.26,0.20,3.42;-2.26,-0.62,2.72,-1.50,0.20,3.42"
+    bl_hd_finish.py <game> WAR YEL00 A/work_e --base A/work_e/basecolor.png --soften L_ELBO,R_ELBO --soften-it 6
+    hd_maps.py W/work_e ; bl_hd_finish.py again with --base A/work_e/basecolor_yel.png --nobake (same --soften)
+    bl_compare.py A/work_e/hd.blend <game> A/compare_e --set all ; bl_export.py A/work_e/hd.blend <game> <out> --anims
+  - OPEN art: finger creases faint, no open grip for the axe, hair is not separate geometry, kilt stretch in
+    ATTCHOPR frame 0 (1,116 edges over 3x).
+  - NOT DONE: anything in the game (no geometry replacement in the runtime; planned hook at pbDrawObject 0xA4AB0),
+    performance, Warrior BLU/RED/GRE and tiers 10..90 (the colours are different characters, not recolours: one run
+    each, 39 runs), the other 7 classes, secret classes. Ask before any game test run.
+- 2026-12-19 HD CHARACTER REMASTER, resumed (local only, still nothing committed, no game run):
+  - ChatGPT asked for a pipeline review through the user's own Chrome (claude-in-chrome; chat "Blender Pipeline
+    Review"). The browser-ai-review MCP could not: "Prompt box not found" (its profile is not signed in, and the
+    page has no #prompt-textarea any more: the box is `div.ProseMirror`, send = button[aria-label*=Send]).
+    Summary, checks and decisions: `Gauntlet_HD/Documentation/CHARACTER_REMASTER_AUDIT.md` section 6.
+  - Warrior pass f (tunic cut out as a rigid shell, `bl_hd_finish.py --rigid TUNIC_FU`) REJECTED: torn edges, stretch
+    19x. Pass e stays current. `work_f`, `compare_f` kept as evidence. New in bl_hd_finish.py: nearest_parts(),
+    split_rigid() (experiment, off by default).
+  - Found: boots and soft kilt bands are as in the original, not a loss. Pass e's crouch is fine in close-up.
+  - DONE later the same day, Warrior pass g = CANDIDATE (pass e still current; nothing committed, no game run):
+    body without the tunic + rigid tunic mesh, `Characters/Warrior/work_g/hd.blend`, 55,926 / 24,700 / 8,960
+    triangles, 684 poses without errors. Hip close-ups better than e, hand close-ups equal (same fists).
+    Boots from the original part REJECTED (wedge). Details and commands: Warrior NOTES "pass g", audit section 6.
+  - Pass g commands (W = Gauntlet_HD/Characters/Warrior, A = its full path, G = game folder):
+    bl_refviews.py G WAR YEL00 A/ref_original_g --hide TUNIC_FU --pelvis ; hd_redraw.py W/ref_original_g W/ref_hd_g
+      --size 1536 --strength 0.8 --cn 0.45 --blur 3 --cfg 7 --correct 0.85 (prompt: bare hips, plain dark brown
+      briefs, yellow leather bands around the thighs; neg adds kilt, skirt, belt, cloth flap)
+    hd_shape.py W/ref_hd_g W/master/shape_g.glb ; bl_hd_prepare.py as pass e with shape_g and work_g
+    hd_texture.py as pass e with ref_hd_g, --orig W/ref_original_g ; bl_hd_finish.py as pass e + --skip TUNIC_FU --pelvis
+    tunic: bl_refviews.py ... A/ref_original_ctx --hide <six arm nodes> ; hd_redraw.py to W/ref_hd_ctx (pass c prompt)
+      bl_refviews.py ... A/ref_mask_TUNIC_FU --nodes TUNIC_FU --fullframe --size 1536
+      hd_partviews.py W/ref_hd_ctx W/ref_mask_TUNIC_FU W/tunic/views ; hd_redraw.py --part to W/tunic/views_hd
+      hd_shape.py, bl_hd_prepare.py --lod0 6000, hd_texture.py --size 2048 (frame = W/tunic/views_hd/frame.json),
+      bl_hd_finish.py ... A/tunic/work --bone TUNIC_FU --tag tunic --size 1024, hd_maps.py, finish again --nobake
+    bl_hd_assemble.py A/work_g/hd_body.blend A/work_g/hd.blend --parts A/tunic/work/hd.blend
+    bl_closeup.py G A/compare_g --blends "e=A/work_e/hd.blend,g=A/work_g/hd.blend"
+  - Then pass h = CURRENT WARRIOR (replaces e; e kept in work_e + `pass_e_delivery/`): pass g + fists as own rigid
+    meshes. `Characters/Warrior/work_g/hd.blend`, 63,922 / 28,296 / 10,236 triangles, 684 poses without errors,
+    hip AND hand close-ups better than e (`compare_h/`). Delivery folders hold pass h.
+    bl_hd_fist.py G WAR YEL00 A/hand/fist.glb A/hand/work
+    bl_hd_assemble.py A/work_g/hd_body.blend A/work_g/hd.blend --parts A/tunic/work/hd.blend,A/hand/work/hd.blend
+      --shrink L_WRIST,R_WRIST --shrink-to 0.35 --shrink-weights 0.3,0.6
+    bl_export.py A/work_g/hd.blend G A/work_g/export --anims ; bl_closeup.py G A/compare_h --blends "e=...,h=..."
+    Rejected: body without melted-in fists (`work_h`, frayed forearm end at a bent wrist).
+  - Sharper tunic texture: 3 repaint tries rejected (Warrior NOTES, last entry); needs an upscaling model or
+    rule-made weave in the normal map.
+  - Then pass i = CURRENT WARRIOR (h kept in `pass_h_delivery/` + `work_g/hd_h.blend`): tunic texture by rule
+    (`hd_partid.py`: cloth ID from the original part's materials, weave from 3D position: sharp, no yellow flap
+    edges), fists without cuff (`bl_hd_fist.py --cut 0.27 --taper 0.72 --taper-len 0.3`). Same triangle counts and
+    validation as h; GLB "2 meshes" was an importer helper (count fixed in `bl_export.py`). Delivery = pass i.
+  - Tiers on the same body, DONE as a test: `tiers/YEL10`, `tiers/YEL20` (`bl_partdump.py`, `hd_tierpaint.py`,
+    `bl_retex.py`): body mesh / weights / face unchanged, only the paint the tier's original texture changes +
+    stretched tunic flap. YEL10 reads right, YEL20 shoulders mottled; tier gear GEOMETRY not built.
+  - REJECTED: open grip (fist pushed out of the handle tears the thumb; generated gripping hand has no palm),
+    hair as rigid piece cut by colour (`bl_hd_hair.py`: ragged). Details: Warrior NOTES "Pass i".
+  - NEXT: body generated bald + hair alone, tier gear geometry as rigid parts, open grip, other colours.
+    Judge with `bl_closeup.py`. Still local only, no game run.
+  - Pass j = CURRENT (2026-12-19, late): bald body + hair as its own rigid part on HEAD. `work_j/hd.blend`,
+    close-ups `compare_j/` (`compare_j/hair2` = final hair). Delivery folders hold pass j; pass i was MOVED to
+    `pass_i_delivery/` (blend also `work_g/hd.blend`), nothing deleted.
+    Fixes the back skin pulled up to the hair (COMBOVAL frame 66) and the hair smear on the shoulder.
+    Hair: ORIGINAL hair polygons (largest piece), subdivided, wrapped onto the pass g generated hair, 0.06 thick
+    (`bl_hd_hairshape.py`), strands painted by rule from the 3D position (`hd_hairpaint.py`, pattern invented),
+    scalp under it painted hair colour (`hd_scalp.py`). First try (hair generated alone from hair pixels,
+    `hair/`, `work_j/hd_j1.blend`) REJECTED: thin ragged sheet, no strands.
+    Validation: 64,266 / 24,778 / 8,938 tris, bones + hierarchy match, 684 frames clean, worst FALLFRNT:20
+    (1482 edges over 3x), 138 animations. Open: small tabs on the hair's lower edge, no fringe (the original
+    has none; pass i had an invented one).
+    New options: `bl_refviews.py --bald / --hair-only`, `bl_hd_prepare.py --noalign`,
+    `bl_hd_assemble.py --drop-hidden / --under / --over / --budget`; new `hd_facepaste.py`.
+  - NEXT (replaces the line above): tier gear geometry as rigid parts, open grip, other colours; hair edge tabs.
+    Tiers in `tiers/` are still built on the pass i body.
+  - Preview film (outside the game): `tools/hdchar/bl_hd_preview.py <game> <hd.blend> <out>` renders original and
+    HD frame by frame on the game's sequences; result `Gauntlet_HD/Characters/Warrior/Renders/WAR_YEL00_preview_j.mp4`
+    (speed assumes 30 keyframes per second, game speed NOT traced). The HD model is NOT in the game: the recomp
+    has no HD mesh loader yet; the user was asked whether to start it (no answer yet, it needs game runs).
+  - SESSION END 2026-12-19: saved here. Resume = this entry + Warrior NOTES "Pass j". Nothing committed.
+- 2026-12-19 (evening) ACHIEVEMENTS, first version (uncommitted; built into out\gauntlet.exe; NO game run yet):
+  - New `runtime/src/achv.c` + `achv.h`: 23 achievements (levels finished 1/10/25, hero level 10/25/50/75/99, gold
+    10,000/99,999, kills 100/1,000/5,000, shards 1/4/8/all, runestones 1/7/13, co-op 2/4 heroes, victory ending).
+    Read-only from game memory once per shown frame (achv_tick, called from invui_draw); addresses in the file's
+    header. Saved in `achievements.ini` next to settings.ini (id=unix time, kills=N).
+  - Cheats: any of GT_GOD/MAXLEVEL/GOLD/CRYSTALS/SHARDS/RUNES/UNLOCK/BOSSHP/POWERUPS/SKIPCLOUD9/INPUT on = no
+    unlocks for the rest of that run (so the usual GT_GOD + GT_MAXLEVEL test runs unlock NOTHING).
+  - Pop-up: invui.c `draw_achv_popup` (top centre: medallion drops in, plate opens, sparks, 5.5 s; 3.5 s while more
+    wait). Sound: made in code (`achv_mix`, bell chord D5 F#5 A5 D6, 2.2 s), added in dsound.c mix() at the sound
+    effects volume. Offline check: peak 0.39, no clipping alone.
+  - RECOMP SETTINGS: new ACHIEVEMENTS page (list, Unlocked/Locked, A = show that pop-up again with sound, nothing
+    saved); GAMEPLAY rows "Achievements" (GT_ACHV=0 off) and "Achievement sound" (GT_ACHVSND=0 off).
+  - Victory = init_gamemovie(0x2C) hook in hle.c.
+  - Test without playing: GT_ACHVTEST=<n> shows achievement n's pop-up ~5 s after start (works with cheats on).
+  - NOT CHECKED: the pop-up by eye (needs a game run: ask first), overlap with the HUD's top centre, whether the
+    Tower hub has game mode 0x4010 (if not, level/gold/shard unlocks appear on entering the next level), Linux and
+    Android builds, launcher has no switch (in-game page only), README not updated.
+- 2026-12-19 (evening) VIRUS FLAG ON RECOMPLAUNCHER (uncommitted, not released):
+  - recomplauncher.com/game/project-gauntlet shows no scan text; the flag is VirusTotal's on the release program.
+    ProjectGauntlet.exe in the zip = the setup exe (same file). VirusTotal 0.2.19 (a329a5ac...): 4/67 = Microsoft
+    Trojan:Win32/Wacatac.B!ml (NEW), SecureAge, Symantec ML.Attribute.HighConfidence, Trapmine; tags "obfuscated".
+    0.2.18 (be196439...): 3/67, the same without Microsoft. All guessing rules. Local Defender (MpCmdRun) = clean.
+  - Change: installer/build.py writes installer/version.rc (VERSIONINFO: 8gram Labs, product, version; ignored by
+    git), setup.rc includes it. The exe had no version details at all.
+  - Test build with it (0.2.19 payload): scratchpad vt\ProjectGauntlet-test-a.exe, sha256 9a633073...; NOT yet
+    scanned on VirusTotal (upload needs the owner's OK). installer/build.py overwrites dist\ release files: build
+    tests by hand into another folder.
+  - If still flagged: next try = payload stored without compression (exe ~81 MB, less "packed" looking), then
+    false-positive reports (Microsoft WDSI form needs the owner's Microsoft sign-in).

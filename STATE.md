@@ -3232,7 +3232,8 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     The Tower hub uses another camera than camera 0 (T never moves there): marks are wrong in the hub, which has no
     fights. Tested: level B stairs (GT_TELEPORT=-4,44.5,55,3, step fronts at -5 44.1 48.8 etc.), Tower stairs, two
     level C fights (36 kills), 0 FATAL, 60 fps. Picture out/stairs_blood_before_after.png. NOT tested: a real fight
-    on stairs or a slope, netplay, split screen.
+    on stairs or a slope, netplay, split screen. Checked: no flicker (blood pixels steady over 104
+    frames, 1 apart); floor work at most 2.3 ms on an ask frame (GT_GORELOG logs each new worst).
 - HD CONTENT (installer/setup.cpp, page PG_HD): checks every .gtm (header, picture table, first and last picture) and hdaudio.pak
   (header, tables, size). Green = on and good, red = on but will not work with the reason. Main page shows all three. HD audio row
   (GT_HDAUDIO, GT_HDAPAK). The movies box used to be blank for the default folder, which looked like a failed load.

@@ -103,7 +103,7 @@ void rs_set(const char *key, const char *val) {
     env_set(key, val);
     ini_write(key, val);
     g_rs_gen++;
-    if (!strncmp(key, "GT_VOL", 6)) dsound_volumes();
+    if (!strncmp(key, "GT_VOL", 6) || !strncmp(key, "GT_HDA", 6)) dsound_volumes();   /* volumes, HD audio */
     LOG("[rs] %s=%s\n", key, val);
 }
 

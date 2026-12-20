@@ -3983,11 +3983,19 @@ static const RsRow kRsHd[] = {
 };
 /* Volume mixer: dsound.c dsound_volumes reads these (rs_set tells it). */
 static const RsRow kRsAudio[] = {
+    { "HD audio", "GT_HDAUDIO", "The remastered sounds and music (needs the HD audio file hdaudio.pak)", 4,
+      { "Off", "Music only", "Sounds only", "On" }, { "0", "music", "sounds", "" }, 3 },
+    { "Dungeon echo", "GT_HDAROOM", "The space around voices, hits and magic (HD audio only)", 4,
+      { "Off", "Light", "Medium", "Full" }, { "0", "35", "65", "" }, 3 },
+    { "Announcer first", "GT_HDADUCK", "Music and effects step back a little while the announcer speaks (HD audio only)", 2,
+      { "Off", "On" }, { "0", "" }, 1 },
+    { "Night mode", "GT_HDANIGHT", "Less difference between quiet and loud (HD audio only)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "Master volume", "GT_VOL", "Everything", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
     { "Music", "GT_VOLMUSIC", "The music of the levels and menus", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
     { "Fade music for tunes", "GT_MUSICFADE", "Near a tune that plays in a level (the Tower's realm entrances), the level music fades down", 2,
       { "On", "Off" }, { "", "0" }, 0 },
     { "Sound effects", "GT_VOLSFX", "Fights, voices, footsteps and ambience", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
+    { "Announcer", "GT_VOLANN", "The announcer alone (HD audio only)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
     { "Movies", "GT_VOLMOVIE", "The sound of the movies", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
 };
 #define PADROW(lbl, i) { lbl, "GT_PADMAP", "The button on your controller for this game button", 0, {0}, {0}, 0, 0, RS_PADMAP, i }

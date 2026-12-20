@@ -3173,3 +3173,12 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     hidden behind a "I'm not a robot" box (not solved: the owner must tick it) and no x/67 count was visible, so
     the scan may not have been complete. RECHECK the count; if Microsoft is back: payload without compression,
     then false-positive reports.
+
+## 2026-12-19 HD AUDIO (branch `audio`, worktree G:\gt-audio, not pushed) - IN THE GAME, WAITS FOR THE OWNER'S PLAY TEST
+- Owner approved all 25 listening samples; choices are in tools/hdaudio/pack.py (CHOICE, PICK). Details: docs/PROJECT_GAUNTLET_AUDIO_AUDIT.md.
+- The installed game has the HD build as gauntlet.exe (old one: gauntlet.exe.bak-0.2.20) and hdaudio.pak beside it.
+- Runtime: runtime/src/hdaudio.c + hdaudio.h, hooks in dsound.c, AUDIO rows in invui.c. Without hdaudio.pak nothing changes.
+- Pack: `G:\Project Gauntlet\out\hdaudio\lib\hdaudio.pak` (1.97 GB, game audio: local only, never publish).
+- Tests: tools/hdaudio/test/mixtest.py (no game needed, about 20 s), all pass.
+- Python setup: %USERPROFILE%\Projects\gt-hdaudio (.venv, .venv-asr, AP-BWE, models).
+- Next: owner's play test; then the chain in C for players (no Python; magic, pickups and menu as Remastered instead of AI), launcher page, release.

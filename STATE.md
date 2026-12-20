@@ -3215,6 +3215,19 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   treefolk, whirlwind, Death. Owner approved the pictures.
   TESTED: two levels with fights (go2, go4), 0 FATAL. NOT TESTED: green and dark blood in a fight, netplay, split screen, Linux, Android.
   No body pieces.
+  - JESTER + MEDUSA SELECT FIGURES FROM THE USER'S MOCKUPS (2026-12-20, user sent two card mockups: "what I want the
+    character portraits of jester and medusa should look like"; copies out/portrait/ref_medusa.png, ref_jester.png).
+    The game draws the card frame, PLAYER text, stats and the night-sky background itself: only the figure is a
+    texture. out/portrait/cut.py: card text inpainted, figure cut with OpenCV GrabCut (seeds: saturated colours = figure,
+    purple sky / frame edges = background; jester: bomb and mask seeded by hand, leg wraps kept from the fog rule),
+    feet faded (the card shows head to waist). out/portrait/make.py: laid out like the original (same top / bottom /
+    centre as out/hdsrc), soft glow, 1024x2048 -> out/hdpack_portrait. Medusa's four colours (73 yellow = the mockup,
+    35 green, 33 blue, 79 red) = the yellow parts recoloured (as the originals differ only there). Jester: only yellow
+    (57); blue / red / green jesters are other costumes in the original art, kept as they were; recoloured tries of the
+    new design for the user to judge: out/portrait/jester_try_{12,13,63}.png. Copied into out/hdpack_sel (old five in
+    out/hdpack_sel_bak_portrait). Seen in game: route out/input_selsweep.txt (four pads step right once a second),
+    GT_PADS=4 GT_ALLCHARS=1 GT_HDTEX="out\hdpack_portrait;<install>\textures"; picture
+    out/portrait/in_game_jester_medusa.png. NOT in the install yet (asks the user). THE SHARE ZIP IS STALE.
   - POOLS ON STAIRS AND SLOPES FIXED (2026-12-20, user: "fix the blood pools on stairs and slopes"; local, not pushed).
     Each pool / spot takes the level's own triangles under it from the frame's draws (gore_cap_draw, called next to
     fx_rt_draw), converts view -> world with camera 0 (R transposed, T), cuts them to the mark's square (gore_fit) and

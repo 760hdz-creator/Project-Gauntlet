@@ -3238,6 +3238,7 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     green toned to a deep green (sat 0.62, value x0.8). final.py writes the seven to out/hdpack_portrait; Medusa green /
     blue / red = recolour of the new yellow trim. Red jester (12) keeps its skull art. All seven in out/hdpack_sel
     (old in out/hdpack_sel_bak_portrait). Seen in game (selsweep, 0 FATAL).
+    The recolour leaves texture rows above 490 alone (her eyes, lips, earring stay; the shoulder gem takes the colour).
   - POOLS ON STAIRS AND SLOPES FIXED (2026-12-20, user: "fix the blood pools on stairs and slopes"; local, not pushed).
     Each pool / spot takes the level's own triangles under it from the frame's draws (gore_cap_draw, called next to
     fx_rt_draw), converts view -> world with camera 0 (R transposed, T), cuts them to the mark's square (gore_fit) and

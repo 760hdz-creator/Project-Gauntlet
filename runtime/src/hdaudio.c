@@ -177,6 +177,7 @@ void hda_settings(void) {
 }
 
 int hda_on(void) { return g_ready && g_part; }
+float hda_level(void) { return powf(10, g_h.trim / 20); }
 
 /* ------------------------------------------------------------------ finding sounds */
 
@@ -377,7 +378,7 @@ void hda_end(float *out, int n, float sfx_gain) {
     static float env, level; static int tick, hold;
     static float acc;
     const float up = 1 - expf(-1 / (.012f * RATE)), down = 1 - expf(-1 / (.25f * RATE));
-    float trim = powf(10, g_h.trim / 20), th = .01f * (sfx_gain * g_ann > 0 ? sfx_gain * g_ann : 1);
+    float trim = hda_level(), th = .01f * (sfx_gain * g_ann > 0 ? sfx_gain * g_ann : 1);
     (void)level;
     for (int i = 0; i < n; i++) {
         float l = g_bus[2][2 * i], r = g_bus[2][2 * i + 1], dm = 1, df = 1;
@@ -426,6 +427,11 @@ void hda_limit(float *out, int n) {
         if (m < rel) rel = m;
         sum += rel - box[at]; box[at] = rel;
         float g = (float)(sum / LOOK);
+        if (g_log) {                                            /* how much the limiter does, every 10 s */
+            static int k, busy, hard; static float low = 1;
+            busy += g < .891f; hard += g < .708f; if (g < low) low = g;
+            if (++k == 10 * RATE) { LOG("[hdaudio] limiter: over 1 dB %.1f%% of the time, over 3 dB %.1f%%, most %.1f dB\n", busy / (float)k * 100, hard / (float)k * 100, -20 * log10f(low)); k = busy = hard = 0; low = 1; }
+        }
         out[2 * i] = line[2 * at] * g; out[2 * i + 1] = line[2 * at + 1] * g;
         line[2 * at] = l; line[2 * at + 1] = r;
         at = (at + 1) % LOOK;

@@ -26,8 +26,12 @@ SR = 48000
 CHOICE = dict(magic="ai_master", pickup="ai_master", ui="ai_master", ambience="faithful")      # all others: cinematic
 PICK = dict(hammer="remastered", suprshot="ai")
 BUS = dict(music=0, announcer=2)                                                                # all others: 1 = effects
+# After the first play test (too loud and distorted; chests, magic and teleports worst): these sounds go down, and so does their
+# AI band, which had made 5 to 16 kHz 6 to 11 dB stronger. TRIM_DB leaves room for peaks, so the limiter has little to do.
+LEVEL = dict(magic=-3.0, pickup=-3.0, ui=-2.0, boss_attack=-1.5)
+AI_BAND_DB = -5.0
 STORE_DB = -8.0                                 # peaks of the finished sounds pass full scale; the game takes this back
-ROOM_S, DUCK_MUSIC, DUCK_FX, TRIM_DB = 1.3, 3.0, 2.5, -1.5
+ROOM_S, DUCK_MUSIC, DUCK_FX, TRIM_DB = 1.3, 3.0, 2.5, -6.0
 
 
 def ident(it):
@@ -92,7 +96,7 @@ def render(job):
                 if it["rate"] > 24000 or not os.path.exists(ai_path):
                     log.append("%s: no AI band" % v)
                     continue
-                hf = ai_band(it, low, ai_path)
+                hf = ai_band(it, low, ai_path) * rm.lin(AI_BAND_DB)
             else:
                 hf = rm.hf_dsp(low, it["rate"], it["category"])
             if v == "ai":
@@ -112,6 +116,7 @@ def render(job):
     else:
         v = "original"
     if v != "original":
+        x = x * rm.lin(LEVEL.get(it["category"], 0))
         pcm = np.clip(np.rint(x * rm.lin(STORE_DB) * 32767), -32768, 32767).astype("<i2")
         with open(base + ".s16", "wb") as f:
             f.write(pcm.tobytes())

@@ -159,7 +159,8 @@ The real `dsound.c` and `hdaudio.c` run against the version from before HD audio
 ### Tests in the game (muted, second monitor, the mixed sound written to a file)
 
 - Four players in a level, 157 s: 86 sounds started, all in HD, 60 fps, 0 clipped samples, no crash.
-- An earlier pair of runs on the same route: 4,973 clipped samples without HD audio, 0 with it. HD was about 1 to 2 dB quieter; the mix was then raised by 1.5 dB.
+- An earlier pair of runs on the same route: 4,973 clipped samples without HD audio, 0 with it. HD was about 1 to 2 dB quieter; the mix was then raised by 1.5 dB. That was a mistake.
+- First play test by the owner: too loud and distorted, chests, magic and teleports worst. Cause: single HD sounds peak 3 to 5 dB over the originals, so with that level the limiter worked all the time, and the AI band made 5 to 16 kHz 6 to 11 dB stronger in those sounds. Now the mix is 6 dB down as in the approved battle scene, movies with it; magic and pickups are 3 dB lower, menu 2, boss attacks 1.5, the AI band 5 dB.
 - ASSUMPTION: while a level loads, the game stops refilling the music rings, so the last 0.3 s repeats, mostly with the volume down. HD audio follows the rings there. 0.8 s of repeats was measured in the HD run; the original was not compared at the same place.
 - HD audio switched through the settings page while playing: the sound changes at once (HD, original, HD).
 - NOT TESTED: listening in the game, netplay with HD audio, the Linux and Android builds (the two files compile on Linux).

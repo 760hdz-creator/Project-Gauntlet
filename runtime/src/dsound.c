@@ -320,12 +320,19 @@ static void mix(int16_t *dst, int n) {
     EnterCriticalSection(&g_lock);
     music_duck_update(n);
     int hd = hda_on();
-    if (hd) mix_hd(acc, n);
-    else for (int i = 0; i < g_nvoices; i++)
-        if (g_voices[i].playing) mix_voice(&g_voices[i], acc, n);
-    mix_stream(acc, n);
+    float level = 1;
+    if (hd) {
+        level = hda_level();
+        mix_stream(acc, n);
+        for (int i = 0; i < 2 * n; i++) acc[i] *= level;
+        mix_hd(acc, n);
+    } else {
+        for (int i = 0; i < g_nvoices; i++)
+            if (g_voices[i].playing) mix_voice(&g_voices[i], acc, n);
+        mix_stream(acc, n);
+    }
     LeaveCriticalSection(&g_lock);
-    { void achv_mix(float *out, int n, float gain); achv_mix(acc, n, g_vol_gain[1]); }   /* achievement chime (achv.c) */
+    { void achv_mix(float *out, int n, float gain); achv_mix(acc, n, g_vol_gain[1] * level); }   /* achievement chime (achv.c) */
     if (hd) hda_limit(acc, n);
     for (int i = 0; i < 2 * n; i++) {
         float x = acc[i] * 32767.0f;

@@ -14,6 +14,7 @@ typedef struct {                /* beside each DSOUND voice (dsound.c g_hd) */
 
 void hda_settings(void);        /* reads the GT_HDAUDIO... settings; the first call opens the pack */
 int  hda_on(void);              /* the HD mix is in use */
+float hda_level(void);          /* its level: movies and the achievement chime go down with it */
 void hda_reset(HdVoice *h);
 void hda_play(HdVoice *h, const uint8_t *data, uint32_t bytes);                       /* a bank sound starts: look it up */
 void hda_begin(int n);

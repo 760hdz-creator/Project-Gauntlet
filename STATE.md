@@ -3248,6 +3248,18 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     magenta, uses make.py's layout, and recolours Medusa's yellow leggings + bodysuit trim for green/blue/red (face,
     gold armour, bracers, belt keep theirs). Five files in out/hdpack_portrait and out/hdpack_sel. Seen in game
     (out/portrait/in_game_gpt.png, 0 FATAL). NOT installed yet: waits for the user's approval.
+    JESTERS ALL FOUR (user: "we are still missing the green and blue jester ... keep the jesters original clothing",
+    "also do red jester with his cool skull face"): ChatGPT, picture 1 = user's yellow jester (style, pose, body),
+    picture 2 = that colour's original (costume). gpt/jesters/blue.png, green.png; red.png = the USER'S OWN half-skull
+    version (they rejected my full skeleton, kept as red_first_rejected.png). gpt_jesters.py places each like its own
+    original. 57 13 12 63 in out/hdpack_portrait + out/hdpack_sel. Not seen in game yet, not installed.
+    WHOLE ROSTER (user: "do the whole roster of characters except the ones we did already"): manifest
+    out/portrait/roster.tsv (57 rows: index, group, key, reference, status, output), refs out/avtest/t/ref/roster/
+    orig_NN.png (from out/hdsrc = original art). Groups found by silhouette match (15). Workflow per group: first
+    colour = style picture (yellow jester, style only) + its original; other colours = the group's first new picture
+    (pose/body) + their own original (costume). Never recolour one into four. Check alpha holes after keying
+    (magenta vs pink/purple costumes). Install nothing until the user approves. Non-figures (weapons, piles, scroll,
+    backgrounds, frame, locked silhouettes) stay; the silhouettes will not match new poses (open question).
   - POOLS ON STAIRS AND SLOPES FIXED (2026-12-20, user: "fix the blood pools on stairs and slopes"; local, not pushed).
     Each pool / spot takes the level's own triangles under it from the frame's draws (gore_cap_draw, called next to
     fx_rt_draw), converts view -> world with camera 0 (R transposed, T), cuts them to the mark's square (gore_fit) and

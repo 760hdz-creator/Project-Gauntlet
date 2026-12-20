@@ -1,0 +1,34 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Gauntlet: Dark Legacy",
+  "wikidata": "Q2084001",
+  "system": "Xbox",
+  "type": "recomp",
+  "original": {
+    "region": "USA"
+  },
+  "project": "Project Gauntlet",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "Linux",
+    "Android"
+  ],
+  "approach": "Original x86 code translated to C by our own recompiler, native renderer",
+  "maintainers": [
+    {
+      "name": "8gram Labs",
+      "link": "https://8gramlabs.com"
+    }
+  ],
+  "mirrors": [
+    "https://git.8gramlabs.com/8gramlabs/Project-Gauntlet",
+    "https://gitlab.com/octagram-labs-group/Project-Gauntlet"
+  ],
+  "launchers": [
+    {
+      "path": "recomplauncher.json"
+    }
+  ],
+  "notes": "Needs your own disc image. Up to 4 players; online play is in beta on Windows and Linux."
+}

@@ -3185,7 +3185,7 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     without depth no longer change the material); pass 4 takes occlusion, bloom and fog off there (lights too on the lava).
     Measured at the spot with effects and fog on: washed-out lava pixels 92% before, 1% after; brightness 177, the game's own 175.
     GT_FXVIEW=21 shows it (red lava, blue smoke). Sprite: tools/hdtex/smoke_tex.py, written to out/hdpack (old one in
-    out/hdpack_bak_smoke), NOT in the installed pack. The smoke and its changing thickness are the game's own: about the
+    out/hdpack_bak_smoke) and, with the owner's OK, to the installed pack (old one in textures_backup next to it). The smoke and its changing thickness are the game's own: about the
     same count at 30 and 60 fps, same brightness with the original texture.
   (3) Title washed out: fog and bloom ran on the 3D title. fx_menu() (game mode 8009) turns the effects off there.
   - TESTED (0 FATAL, about 60 fps): the lava spot with each effect alone, title, menus, Tower, Cliff, Gates (effects on and off).

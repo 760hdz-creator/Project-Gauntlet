@@ -3182,14 +3182,18 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
     (b) our bloom on top of lava and smoke = bleached; (c) the smoke took the occlusion of the wall behind it = hard
     border; (d) the HD pack's smoke sprite 3117b010... had hard streaks. Fix: lava_fall() marks two textures by pack key
     (levelB3, levelB5) in the material buffer, whose alpha now holds how much shows through smoke (blended draws
-    without depth no longer change the material); pass 4 takes occlusion and bloom off there (lights too on the lava).
+    without depth no longer change the material); pass 4 takes occlusion, bloom and fog off there (lights too on the lava).
+    Measured at the spot with effects and fog on: washed-out lava pixels 92% before, 1% after; brightness 177, the game's own 175.
     GT_FXVIEW=21 shows it (red lava, blue smoke). Sprite: tools/hdtex/smoke_tex.py, written to out/hdpack (old one in
     out/hdpack_bak_smoke), NOT in the installed pack. The smoke and its changing thickness are the game's own: about the
     same count at 30 and 60 fps, same brightness with the original texture.
   (3) Title washed out: fog and bloom ran on the 3D title. fx_menu() (game mode 8009) turns the effects off there.
   - TESTED (0 FATAL, about 60 fps): the lava spot with each effect alone, title, menus, Tower, Cliff, Gates (effects on and off).
   - NOT TESTED: the levelB5 fall, pools right under flames by eye, non-PBR and MSAA off / FSR modes, Linux, Android.
-  - OPEN: one run stopped about frame 201 right after "Vulkan ray tracing ready", no FATAL, cause unknown, not seen again
-    in the later runs. The pack's other soft sprites have the same upscaler damage (scan: out/smokescan.png).
+  - OPEN: FREEZE when Lighting goes from off to ray traced while the game runs, in the frame ray tracing starts (f201 of the
+    GT_CYCLE runs that did this, about every second try; never without the switch). Main thread stuck in fg_present (vk_fg.c:239) <-
+    vkp_present <- bb_present: frame generation's present. Not checked: with frame generation off, in 0.2.20, through the
+    in-game menu. Repeat: GT_WATCHDOG=14 GT_FG=1 GT_FX=3 with the five-set GT_CYCLE of out/cr6.log.
+    The pack's other soft sprites have the same upscaler damage (scan: out/smokescan.png).
   - TEST AIDS: GT_CYCLE=N:KEY=val,..|KEY=val (changes settings every N frames in one run; with GT_SHOT=N the shots show
     the end of each set), GT_STAINTEST=x,y,z, GT_TELEPORT2, GT_TEXCOUNT=<key prefix> (draws a frame), GT_GORELOG=1.

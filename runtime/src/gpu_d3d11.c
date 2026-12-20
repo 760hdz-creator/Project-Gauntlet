@@ -832,9 +832,11 @@ static const char *fx_ps_src =
     "  float3 lt = t4.SampleLevel(sm, uv, 0).rgb * dir.x; float lm = max(lt.r, max(lt.g, lt.b)); if (lm > 1.5) lt *= (1.5 + (lm - 1.5) / (1 + (lm - 1.5) * 0.6)) / lm;\n"
     /* glowing lava (gen_ps: brightness 1, G 0.3; t9 = material buffer): no occlusion (its triangles showed as hard edges), no
      * light from others, and no halo on itself, only around it (the lava falls of the Cliff were bleached).
-     * Smoke (mg.a = what shows through it): no halo either, and not shaded by the occlusion of the wall behind it */
-    "  float4 mg = t9.Load(int3(p, 0)); float gw = saturate(2 - abs(mg.g - 0.3) * 12) * smoothstep(0.8, 0.95, mg.r);\n"
-    "  float sk = saturate(1 - mg.a); ao = lerp(ao, 1, max(gw, sk)); lt *= 1 - gw; b *= 1 - max(gw, sk);\n"
+     * Smoke (mg.a = what shows through it): no halo either, and not shaded by the occlusion of the wall behind it.
+     * The fog, lit by the same lava, bleached both as well: they shine through it. Nothing bound = no lava, no smoke;
+     * dark = the shadow under a character, not smoke */
+    "  uint2 mz; t9.GetDimensions(mz.x, mz.y); float4 mg = mz.x ? t9.Load(int3(p, 0)) : float4(0, 0, 0, 1); float gw = saturate(2 - abs(mg.g - 0.3) * 12) * smoothstep(0.8, 0.95, mg.r);\n"
+    "  float sk = saturate(1 - mg.a) * smoothstep(0.1, 0.35, max(c.r, max(c.g, c.b))); ao = lerp(ao, 1, max(gw, sk)); lt *= 1 - gw; b *= 1 - max(gw, sk);\n"
     "  if (dir.z == 21) return float4(gw, mg.g, sk, 1);\n"
     "  if (dir.z == 9) return float4(t8.SampleLevel(sm, uv, 0).rgb * dir.x, 1);\n"
     "  if (dir.z == 13) return float4((1 + t8.SampleLevel(sm, uv, 0).a).xxx * 0.7, 1);\n"   /* PBR highlights alone */
@@ -853,7 +855,7 @@ static const char *fx_ps_src =
     "  if (dir.w > 0) { float w0 = Wd(p), ws = 0; uint2 fz; t6.GetDimensions(fz.x, fz.y); float2 q = uv * fz - 0.5, f = frac(q); int2 b0 = int2(floor(q)); fg = 0;\n"
     "    for (int k = 0; k < 4; k++) { int2 o = int2(k & 1, k >> 1), t = clamp(b0 + o, 0, int2(fz) - 1); float2 l = lerp(1 - f, f, o);\n"   /* enlarged along the depth edges */
     "      float g = (l.x * l.y + 0.001) / (0.02 + abs(Wd(int2((t + 0.5) * dir.w)) - w0) / w0); fg += t6.Load(int3(t, 0)) * g; ws += g; }\n"
-    "    fg /= ws; if (dir.z == -1) return float4(fg.rgb, 1); }\n"
+    "    fg /= ws; if (dir.z == -1) return float4(fg.rgb, 1); fg = lerp(fg, float4(0, 0, 0, 1), max(gw, sk)); }\n"
     "  float3 hs = h4.rgb * dir.x; float hm = max(hs.r, max(hs.g, hs.b)); if (hm > 1e-4) hs *= 0.7 * (1 - exp(-hm / 0.7)) / hm;\n"
     "  return float4((bs + ad) * fg.a + fg.rgb + b * par.y + hs * (ao * fg.a), 1);\n"
     "#endif\n"

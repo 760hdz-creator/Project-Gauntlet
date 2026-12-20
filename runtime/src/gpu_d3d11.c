@@ -2172,6 +2172,7 @@ static void gore_seek_end(void) {
 /* All solid draws of the frame are seen: the new drops learn where they land, the marks get their shape. */
 static void gore_cap_end(void) {
     if (!g_cap.nb || g_cap.frame != frame_no) return;
+    LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0);
     if (gore_seek) gore_seek_end();
     for (int i = 0; i < DROP_MAX; i++) {
         if (!g_drop[i].land || g_drop[i].fresh != 2) continue;
@@ -2194,6 +2195,9 @@ static void gore_cap_end(void) {
         gore_fit(m, pool ? g_fit_p[k] : g_fit_s[k], pool ? FIT_P : FIT_S);
     }
     g_cap.nb = 0;
+    {   static int lg = -1; static double worst; if (lg < 0) lg = getenv("GT_GORELOG") != NULL;   /* the floor work's cost */
+        QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf); double ms = (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart;
+        if (lg && ms > worst) { worst = ms; LOG("[gore] f%u floor work %.2f ms (%d triangles), the most so far\n", frame_no, ms, g_cap.nt); } }
 }
 
 /* once per frame: the clock, and the drops that reached the floor */
@@ -2335,7 +2339,7 @@ static void gore_mark(GoreBatch *b, const GoreMark *m, const float (*fit)[10], f
         }
         return;
     }
-    if (m->tries < 6 && gore_fit_on()) return;              /* its floor is still being looked for (a few frames) */
+    if (m->tries < 6 && gore_fit_on()) return;              /* its floor is still being looked for (6 asks: up to 2 s off screen) */
     static const float cu[4] = {-1, 1, 1, -1}, cv[4] = {-1, -1, 1, 1};
     for (int k = 0; k < 4; k++) {
         float lx = cu[k] * size * m->len, lz = cv[k] * size;

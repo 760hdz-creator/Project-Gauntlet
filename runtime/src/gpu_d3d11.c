@@ -1938,7 +1938,9 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
  * showing up on the floor as much anymore": they faded after 20 s); past STAIN_MAX the oldest is replaced.
  * Drops fly out of a hit or a kill on a closed-form arc, land at the enemy's floor height and leave a small spot there,
  * which fades after SPOT_LIFE. Spots have their own list, so they never push out a pool. Everything ages on the gore
- * clock, which stands still while the game is paused. All of this only reads the game's memory. */
+ * clock, which stands still while the game is paused. All of this only reads the game's memory.
+ * A mark is not flat: the level's own triangles under it are taken once from the frame's draws (gore_cap_draw), cut to the
+ * mark's square and kept (gore_fit), so it follows slopes and runs down steps. Drops land on the same triangles. */
 #define STAIN_MAX 128
 static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, float gain, UINT *first, INT *base);
 static float stain_f32(uint32_t a) { uint32_t w = RD32(a); float f; memcpy(&f, &w, 4); return f; }
@@ -1947,12 +1949,16 @@ static float stain_f32(uint32_t a) { uint32_t w = RD32(a); float f; memcpy(&f, &
 #define SPOT_LIFE 45.0
 #define GORE_G 34.0f        /* fall of a drop, units / s^2 (a troll is about 6 units tall) */
 #define GORE_DRY 18.0f      /* seconds until blood is dry */
-typedef struct { float p[3], size, seed, dx, dz, len; int fluid; double t0; } GoreMark;   /* dx, dz, len: a spot's direction and stretch */
+typedef struct { float p[3], size, seed, dx, dz, len; int fluid; double t0, next; int tries, n; float cover; } GoreMark;   /* dx, dz, len: a spot's direction and stretch */
 static GoreMark g_stain[STAIN_MAX], g_spot[SPOT_MAX];
 static int g_stain_n, g_stain_next, g_spot_n, g_spot_next;
-static struct { float p[3], v[3], floor, size, seed; int fluid; double t0, land; } g_drop[DROP_MAX];   /* land 0: free */
+#define FIT_P 128           /* triangles kept for a pool and for a spot */
+#define FIT_S 12
+static float g_fit_p[STAIN_MAX][FIT_P][10], g_fit_s[SPOT_MAX][FIT_S][10];   /* 3 corners, then the top of a step's front (-1e9: a floor) */
+static struct { float p[3], v[3], floor, size, seed; int fluid, fresh, gone; double t0, land; } g_drop[DROP_MAX];   /* land 0: free */
 static int g_drop_next, g_drop_live;
 static double g_gore_t;   /* the gore clock, seconds */
+void gpu_gore_stain(float x, float y, float z, float size, int fluid);
 static uint32_t g_gore_rnd = 0x9E3779B9u;   /* ours alone: the game's random numbers stay as they are */
 /* fresh and dry colour: 0 blood, 1 green (insects, plague, acid), 2 old dark blood (undead) */
 static const float gore_col[3][2][3] = {
@@ -1973,6 +1979,223 @@ static void stain_epoch_check(void) {
         epoch = g_level_epoch;
     }
 }
+/* ---- the floor under the marks ---- */
+#define CAP_BOX 48
+#define CAP_TRI 20000
+typedef struct { float c[3], r; } CapBox;
+static struct { uint32_t frame; int nb, nt, full, nd; CapBox b[CAP_BOX]; float lo[CAP_BOX], (*t)[9]; short dr[CAP_TRI]; } g_cap;   /* t: level triangles in the world */
+static int gore_seek;   /* 1 slope, 2 step: look in this frame */
+static int g_caplog;     /* GT_CAPLOG=1 (debug): why the floor under a mark kept or dropped each triangle */
+static void gore_want(const float *p, float r) {
+    if (g_cap.nb == CAP_BOX) { g_cap.full = 1; return; }
+    memcpy(g_cap.b[g_cap.nb].c, p, 12); g_cap.b[g_cap.nb++].r = r;
+}
+/* Start of a frame: what still needs its floor. A mark that found only part of it (the game leaves out what is off the
+ * screen) asks again, once a second for a while. */
+static int gore_fit_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("GT_GOREFIT"); on = !e || atoi(e) != 0; } return on; }   /* GT_GOREFIT=0: flat marks (before 2026-12-20) */
+static int gore_asks(const GoreMark *m) { return gore_fit_on() && m->cover < 0.97f && m->tries < 40 && g_gore_t >= m->next; }
+static void gore_cap_begin(void) {
+    g_cap.nb = g_cap.nt = g_cap.full = g_cap.nd = 0; g_cap.frame = frame_no;
+    for (int i = 0; i < DROP_MAX; i++) if (g_drop[i].land && g_drop[i].fresh) {
+        int k = 0; while (k < g_cap.nb && memcmp(g_cap.b[k].c, g_drop[i].p, 12)) k++;   /* the drops of one wound share a box */
+        if (k == g_cap.nb) gore_want(g_drop[i].p, 9.0f);
+        g_drop[i].fresh = k < CAP_BOX ? 2 : 1;
+    }
+    for (int i = 0; i < g_stain_n + g_spot_n; i++) {
+        GoreMark *m = i < g_stain_n ? &g_stain[i] : &g_spot[i - g_stain_n];
+        if (m->tries < 0) m->tries = -m->tries - 1;                       /* asked, but the frame drew no blood */
+        if (g_cap.nb < CAP_BOX && gore_asks(m)) { gore_want(m->p, m->size * m->len * 1.5f + 1.0f); m->tries = -m->tries - 1; }   /* < 0: asked in this frame */
+    }
+}
+/* render camera 0: the world -> the view space of the game's vertices (gore_draw_stains) */
+static void gore_camera(float R[12], float T[3]) {
+    static const float sg[3] = { 1, 1, -1 };
+    for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) R[i * 4 + k] = sg[i] * stain_f32(0xBEB5E4u + i * 16 + k * 4); T[i] = stain_f32(0xBEB614u + i * 4); }
+}
+/* Every solid draw of such a frame: keep the level's triangles near a box. Heroes, monsters and corpses come in small pieces
+ * (one draw a body part, under 3 units) with grey vertex light; the level has coloured (baked) light or big pieces. */
+static void gore_cap_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
+    if (!g_cap.nb || g_cap.frame != frame_no || topo != KTOPO_TRIS || !idx || g_cap.nt >= CAP_TRI) return;
+    if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || !cur_zs) return;
+    if (!(KREG(K_DEPTH_TEST_EN) & 1) || !(KREG(K_DEPTH_MASK) & 1) || !(KREG(K_COLOR_MASK) & 0x010101)) return;
+    {   static int lg = -1; if (lg < 0) lg = (g_caplog = getenv("GT_CAPLOG") != NULL) && atoi(getenv("GT_CAPLOG")) > 1;
+        if (lg && gore_seek) { float lo[3] = {1e9f,1e9f,1e9f}, hi[3] = {-1e9f,-1e9f,-1e9f}; for (uint32_t i = 0; i < nv; i++) for (int k = 0; k < 3; k++) { lo[k] = fminf(lo[k], v[i].a[0][k]); hi[k] = fmaxf(hi[k], v[i].a[0][k]); }
+            LOG("[cap] f%u d%d nv %u blend %d %X/%X atest %d func %X ref %X col %.2f %.2f %.2f a %.2f size %.1f %.1f %.1f\n", frame_no, g_cap.nd, nv, (int)(KREG(K_BLEND_EN) & 1), KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), (int)(KREG(K_ALPHA_TEST_EN) & 1), KREG(K_ALPHA_FUNC), KREG(K_ALPHA_REF), v[0].a[3][0], v[0].a[3][1], v[0].a[3][2], v[0].a[3][3], hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2]); } }
+    if ((KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1) return;
+    if (g_comp[12] * g_comp[12] + g_comp[13] * g_comp[13] + g_comp[14] * g_comp[14] < 1e-12f) return;
+    if (!g_cap.t && !(g_cap.t = malloc(CAP_TRI * sizeof *g_cap.t))) return;
+    float R[12], T[3], c[CAP_BOX][3], lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    for (uint32_t i = 0; i < nv; i++) for (int k = 0; k < 3; k++) { float x = v[i].a[0][k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
+    gore_camera(R, T);
+    int any = 0;
+    for (int b = 0; b < g_cap.nb; b++) {
+        const CapBox *q = &g_cap.b[b]; int in = 1;
+        for (int r = 0; r < 3; r++) {
+            c[b][r] = R[r * 4] * (q->c[0] - T[0]) + R[r * 4 + 1] * (q->c[1] - T[1]) + R[r * 4 + 2] * (q->c[2] - T[2]);
+            if (c[b][r] + q->r < lo[r] || c[b][r] - q->r > hi[r]) in = 0;
+        }
+        any |= in;
+    }
+    g_cap.nd++;
+    if (!any) return;
+    int big = hi[0] - lo[0] >= 3 || hi[1] - lo[1] >= 3 || hi[2] - lo[2] >= 3;
+    for (uint32_t i = 0; i + 2 < ni && g_cap.nt < CAP_TRI; i += 3) {
+        if (idx[i] >= nv || idx[i + 1] >= nv || idx[i + 2] >= nv) continue;
+        const KVertex *a[3] = { &v[idx[i]], &v[idx[i + 1]], &v[idx[i + 2]] };
+        int close = 0, level = big;
+        for (int b = 0; b < g_cap.nb && !close; b++) {
+            close = 1;
+            for (int r = 0; r < 3 && close; r++) {
+                float l = fminf(a[0]->a[0][r], fminf(a[1]->a[0][r], a[2]->a[0][r])), h = fmaxf(a[0]->a[0][r], fmaxf(a[1]->a[0][r], a[2]->a[0][r]));
+                if (c[b][r] + g_cap.b[b].r < l || c[b][r] - g_cap.b[b].r > h) close = 0;
+            }
+        }
+        if (!close) continue;
+        for (int k = 0; k < 3; k++) {
+            const float *d = a[k]->a[3], *p0 = a[k]->a[0], *p1 = a[(k + 1) % 3]->a[0]; float e = 0;
+            for (int r = 0; r < 3; r++) e += (p0[r] - p1[r]) * (p0[r] - p1[r]);
+            if (fmaxf(fabsf(d[0] - d[1]), fabsf(d[1] - d[2])) >= 0.02f || e > 36.0f) level = 1;   /* or an edge longer than 6 units */
+        }
+        if (!level) continue;
+        g_cap.dr[g_cap.nt] = (short)g_cap.nd;
+        float *t = g_cap.t[g_cap.nt++];
+        for (int k = 0; k < 3; k++) for (int r = 0; r < 3; r++)      /* R is a rotation (one axis mirrored): its inverse is its transpose */
+            t[k * 3 + r] = R[r] * a[k]->a[0][0] + R[4 + r] * a[k]->a[0][1] + R[8 + r] * a[k]->a[0][2] + T[r];
+    }
+}
+/* how far from the enemy's floor a surface may be and still get its blood: down a 45 degree slope or a step, up only a
+ * gentle slope (blood does not climb onto a ledge or the next step) */
+static int gore_reach(float dy, float dist) { return dy <= 0.3f + dist * 0.6f && -dy <= 1.0f + dist * 1.1f; }
+/* The floor at x, z near height y (as seen from a wound cx, cz): the highest level surface there. 0 = none. */
+static int gore_floor(float x, float z, float cx, float cz, float y, float *out) {
+    float dist = sqrtf((x - cx) * (x - cx) + (z - cz) * (z - cz)), best = -1e9f;
+    for (int i = 0; i < g_cap.nt; i++) {
+        const float *t = g_cap.t[i];
+        float d = (t[5] - t[8]) * (t[0] - t[6]) + (t[6] - t[3]) * (t[2] - t[8]);
+        if (fabsf(d) < 1e-5f) continue;
+        float a = ((t[5] - t[8]) * (x - t[6]) + (t[6] - t[3]) * (z - t[8])) / d, b = ((t[8] - t[2]) * (x - t[6]) + (t[0] - t[6]) * (z - t[8])) / d, g = 1 - a - b;
+        if (a < -1e-3f || b < -1e-3f || g < -1e-3f) continue;
+        float h = a * t[1] + b * t[4] + g * t[7];
+        if (h > best && gore_reach(h - y, dist)) best = h;
+    }
+    if (best < -1e8f) return 0;
+    *out = best;
+    return 1;
+}
+/* Cut the level's triangles to the mark's square. Steep ones count up to the height of a step: the fronts of stairs, not walls. */
+static void gore_fit(GoreMark *m, float (*out)[10], int max) {
+    float sx = m->size * m->len, sz = m->size, cover = 0, rr = sx + sz;
+    static float got[FIT_P][10]; static int src[FIT_P]; int n = 0, over = 0;
+    for (int i = 0; i < g_cap.nt; i++) {
+        const float *t = g_cap.t[i];
+        float lo = fminf(t[1], fminf(t[4], t[7])), hi = fmaxf(t[1], fmaxf(t[4], t[7]));
+        if (fminf(t[0], fminf(t[3], t[6])) > m->p[0] + rr || fmaxf(t[0], fmaxf(t[3], t[6])) < m->p[0] - rr ||
+            fminf(t[2], fminf(t[5], t[8])) > m->p[2] + rr || fmaxf(t[2], fmaxf(t[5], t[8])) < m->p[2] - rr) continue;
+        float u[3] = { t[3] - t[0], t[4] - t[1], t[5] - t[2] }, w[3] = { t[6] - t[0], t[7] - t[1], t[8] - t[2] };
+        float nx = u[1] * w[2] - u[2] * w[1], ny = u[2] * w[0] - u[0] * w[2], nz = u[0] * w[1] - u[1] * w[0], nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        if (nl < 1e-6f) continue;
+        int steep = fabsf(ny) < 0.5f * nl;
+        if (steep && hi - lo > 1.6f) { if (g_caplog && m->tries <= 1 && fabsf(t[0]-m->p[0]) + fabsf(t[2]-m->p[2]) < 3) LOG("[cap] fit %.1f %.1f %.1f: wall %.2f..%.2f\n", m->p[0], m->p[1], m->p[2], lo, hi); continue; }
+        int dup = 0;                                        /* the same triangle drawn twice (a second layer of texture) */
+        for (int k = 0; k < n && !dup; k++) {
+            const float *q = g_cap.t[src[k]]; int eq = 1;
+            for (int a = 0; a < 3 && eq; a++) { int f = 0; for (int b = 0; b < 3; b++) if (fabsf(q[b * 3] - t[a * 3]) + fabsf(q[b * 3 + 1] - t[a * 3 + 1]) + fabsf(q[b * 3 + 2] - t[a * 3 + 2]) < 0.02f) f = 1; eq = f; }
+            dup = eq && src[k] != i;
+        }
+        if (dup) continue;
+        if (!steep) {                                       /* a floor under another one (below stairs, a bridge, a ledge): never seen */
+            float cx = (t[0] + t[3] + t[6]) / 3, cy = (t[1] + t[4] + t[7]) / 3, cz = (t[2] + t[5] + t[8]) / 3, top;
+            if (gore_floor(cx, cz, m->p[0], m->p[2], m->p[1], &top) && top > cy + 0.3f) { if (g_caplog && m->tries <= 1) LOG("[cap] fit %.1f %.1f %.1f: under, y %.2f top %.2f at %.1f %.1f\n", m->p[0], m->p[1], m->p[2], cy, top, cx, cz); continue; }
+        }
+        float pl[2][10][3]; int np = 3, c = 0;              /* across, height, along: the mark's own axes, 1 = its edge */
+        for (int k = 0; k < 3; k++) {
+            float x = t[k * 3] - m->p[0], z = t[k * 3 + 2] - m->p[2];
+            pl[0][k][0] = (x * m->dx + z * m->dz) / sx; pl[0][k][1] = t[k * 3 + 1]; pl[0][k][2] = (z * m->dx - x * m->dz) / sz;
+        }
+        for (int e = 0; e < 4 && np; e++) {
+            int ax = e < 2 ? 0 : 2, o = 0; float sg = e & 1 ? -1.0f : 1.0f;
+            for (int k = 0; k < np; k++) {
+                const float *a = pl[c][k], *b = pl[c][(k + 1) % np]; float da = 1 - sg * a[ax], db = 1 - sg * b[ax];
+                if (da >= 0) memcpy(pl[!c][o++], a, 12);
+                if ((da >= 0) != (db >= 0)) { float f = da / (da - db); for (int r = 0; r < 3; r++) pl[!c][o][r] = a[r] + (b[r] - a[r]) * f; o++; }
+            }
+            np = o; c = !c;
+        }
+        if (np < 3) continue;
+        float mid[3] = {0, 0, 0};
+        for (int k = 0; k < np; k++) for (int r = 0; r < 3; r++) mid[r] += pl[c][k][r] / np;
+        if (!gore_reach(mid[1] - m->p[1], sqrtf(mid[0] * mid[0] * sx * sx + mid[2] * mid[2] * sz * sz))) { if (g_caplog && m->tries <= 1) LOG("[cap] fit %.1f %.1f %.1f: out of reach y %.2f\n", m->p[0], m->p[1], m->p[2], mid[1]); continue; }
+        for (int k = 1; k + 1 < np; k++) {
+            if (n == max) { over = 1; break; }
+            const float *q[3] = { pl[c][0], pl[c][k], pl[c][k + 1] };
+            for (int a = 0; a < 3; a++) {
+                float x = q[a][0] * sx, z = q[a][2] * sz;
+                got[n][a * 3] = m->p[0] + x * m->dx - z * m->dz; got[n][a * 3 + 1] = q[a][1]; got[n][a * 3 + 2] = m->p[2] + x * m->dz + z * m->dx;
+            }
+            got[n][9] = steep ? hi : -1e9f;
+            if (!steep) cover += fabsf((q[1][0] - q[0][0]) * (q[2][2] - q[0][2]) - (q[2][0] - q[0][0]) * (q[1][2] - q[0][2])) / 8;   /* of the square's 4 */
+            if (g_caplog && m->tries <= 1) LOG("[cap] fit %.1f %.1f %.1f: d%d y %.2f..%.2f steep %d\n", m->p[0], m->p[1], m->p[2], g_cap.dr[i], lo, hi, steep);
+            src[n++] = i;
+        }
+    }
+    if (n && cover > m->cover) { memcpy(out, got, (size_t)n * sizeof *got); m->n = n; m->cover = cover; }
+    static int lg = -1; if (lg < 0) lg = getenv("GT_GORELOG") != NULL;
+    if (lg && m->tries <= 1) {
+        float lo = 1e9f, hi = -1e9f; for (int i = 0; i < n; i++) for (int k = 0; k < 3; k++) { lo = fminf(lo, got[i][k * 3 + 1]); hi = fmaxf(hi, got[i][k * 3 + 1]); }
+        LOG("[gore] %s at %.1f %.1f %.1f size %.2f: %d of %d triangles, covered %.2f, heights %.2f to %.2f%s\n", max == FIT_P ? "pool" : "spot", m->p[0], m->p[1], m->p[2], m->size, n, g_cap.nt, cover, n ? lo - m->p[1] : 0, n ? hi - m->p[1] : 0, over ? ", TOO MANY" : "");
+    }
+}
+/* GT_STAINTEST=slope or =step (test aid): every 8 s pools on the nearest slopes / stair fronts around player 1. */
+static void gore_seek_end(void) {
+    float me[3], at[6][3]; int n = 0; memcpy(me, g_mem + 0xBB4F60u + 0x44, 12);
+    int want = gore_seek; gore_seek = 0;
+    while (n < 6) {
+        float best = 1e9f, b[3];
+        for (int i = 0; i < g_cap.nt; i++) {
+            const float *t = g_cap.t[i];
+            float u[3] = { t[3] - t[0], t[4] - t[1], t[5] - t[2] }, w[3] = { t[6] - t[0], t[7] - t[1], t[8] - t[2] };
+            float nx = u[1] * w[2] - u[2] * w[1], ny = u[2] * w[0] - u[0] * w[2], nz = u[0] * w[1] - u[1] * w[0], nl = sqrtf(nx * nx + ny * ny + nz * nz), c = fabsf(ny) / (nl + 1e-9f);
+            float lo = fminf(t[1], fminf(t[4], t[7])), hi = fmaxf(t[1], fmaxf(t[4], t[7]));
+            if (want == 1 ? !(c > 0.6f && c < 0.96f && nl > 8 && hi - lo > 1) : !(c < 0.1f && hi - lo > 0.3f && hi - lo < 1.6f && nl > 1.5f)) continue;
+            float m[3] = { (t[0] + t[3] + t[6]) / 3, (t[1] + t[4] + t[7]) / 3, (t[2] + t[5] + t[8]) / 3 }, d = 0; int old = 0;
+            for (int k = 0; k < 3; k++) d += (m[k] - me[k]) * (m[k] - me[k]);
+            for (int k = 0; k < n; k++) if (fabsf(m[0] - at[k][0]) + fabsf(m[2] - at[k][2]) < 5) old = 1;
+            if (!old && d < best) { best = d; memcpy(b, m, 12); if (want == 2) b[1] = hi; }
+        }
+        if (best > 1e8f) break;
+        memcpy(at[n++], b, 12);
+        LOG("[gore] f%u test %s at %.1f %.1f %.1f, %.1f from player 1 (%.1f %.1f %.1f)\n", frame_no, want == 1 ? "slope" : "step", b[0], b[1], b[2], sqrtf(best), me[0], me[1], me[2]);
+        gpu_gore_stain(b[0], b[1], b[2], 2.5f, n % 3);
+    }
+    if (!n) LOG("[gore] f%u no %s near %.1f %.1f %.1f among %d triangles\n", frame_no, want == 1 ? "slope" : "step", me[0], me[1], me[2], g_cap.nt);
+}
+/* All solid draws of the frame are seen: the new drops learn where they land, the marks get their shape. */
+static void gore_cap_end(void) {
+    if (!g_cap.nb || g_cap.frame != frame_no) return;
+    if (gore_seek) gore_seek_end();
+    for (int i = 0; i < DROP_MAX; i++) {
+        if (!g_drop[i].land || g_drop[i].fresh != 2) continue;
+        g_drop[i].fresh = 0;
+        const float *p = g_drop[i].p, *u = g_drop[i].v; float y0 = g_drop[i].floor, y = y0; int hit = 1;
+        if (!gore_floor(p[0], p[2], p[0], p[2], y0, &y)) continue;       /* no level under the wound: the enemy's height must do */
+        for (int k = 0; k < 4 && hit; k++) {
+            float h = p[1] - y, t = (u[1] + sqrtf(fmaxf(0, u[1] * u[1] + 2 * GORE_G * h))) / GORE_G;
+            hit = gore_floor(p[0] + u[0] * t, p[2] + u[2] * t, p[0], p[2], y0, &y);
+        }
+        if (!hit) { y = y0 - 12; g_drop[i].gone = 1; }                  /* over an edge: it falls on and leaves nothing */
+        g_drop[i].floor = y;
+        g_drop[i].land = g_drop[i].t0 + (u[1] + sqrtf(fmaxf(0, u[1] * u[1] + 2 * GORE_G * (p[1] - y)))) / GORE_G;
+    }
+    for (int i = 0; i < g_stain_n + g_spot_n; i++) {
+        int pool = i < g_stain_n, k = pool ? i : i - g_stain_n; GoreMark *m = pool ? &g_stain[k] : &g_spot[k];
+        if (m->tries >= 0) continue;
+        m->tries = -m->tries;                                             /* asked as -(tries + 1) */
+        m->next = g_gore_t + (m->tries < 4 ? 0.0 : 1.0);
+        gore_fit(m, pool ? g_fit_p[k] : g_fit_s[k], pool ? FIT_P : FIT_S);
+    }
+    g_cap.nb = 0;
+}
+
 /* once per frame: the clock, and the drops that reached the floor */
 static void gore_tick(void) {
     static uint64_t last;
@@ -1982,13 +2205,18 @@ static void gore_tick(void) {
     if (RD32(0xBD4D60u) != 0x4010u || RD32(0x1343A8u)) return;   /* not in a level, or paused */
     g_gore_t += dt < 0 ? 0 : dt > 0.1 ? 0.1 : dt;
     stain_epoch_check();
+    if (gore_any()) gore_cap_begin();
+    {   static int sk = -1; static double nx; if (sk < 0) { const char *e = getenv("GT_STAINTEST"); sk = e && !strcmp(e, "slope") ? 1 : e && !strcmp(e, "step") ? 2 : 0; }
+        if (sk && g_gore_t > nx) { float me[3]; memcpy(me, g_mem + 0xBB4F60u + 0x44, 12); if (!gore_any()) gpu_gore_stain(me[0], me[1], me[2], 1, 0); gore_cap_begin(); gore_want(me, 35); gore_seek = sk; nx = g_gore_t + 8; } }
     if (!g_drop_live) return;
     g_drop_live = 0;
     for (int i = 0; i < DROP_MAX; i++) {
         if (!g_drop[i].land) continue;
         if (g_gore_t < g_drop[i].land) { g_drop_live++; continue; }
+        if (g_drop[i].gone) { g_drop[i].land = 0; continue; }
         int k = g_spot_n < SPOT_MAX ? g_spot_n++ : (g_spot_next++ % SPOT_MAX);
         GoreMark *m = &g_spot[k];
+        m->tries = m->n = 0; m->cover = 0; m->next = 0;
         float t = (float)(g_drop[i].land - g_drop[i].t0), vx = g_drop[i].v[0], vz = g_drop[i].v[2], h = sqrtf(vx * vx + vz * vz);
         m->p[0] = g_drop[i].p[0] + vx * t; m->p[1] = g_drop[i].floor; m->p[2] = g_drop[i].p[2] + vz * t;
         m->size = g_drop[i].size * 2.6f; m->seed = g_drop[i].seed; m->fluid = g_drop[i].fluid; m->t0 = g_drop[i].land;
@@ -2003,7 +2231,7 @@ void gpu_gore_stain(float x, float y, float z, float size, int fluid) {
     m->p[0] = x; m->p[1] = y; m->p[2] = z; m->size = size;
     m->seed = (float)((i * 7919 + (int)(x * 13.0f) + (int)(z * 7.0f)) & 1023) / 37.0f;
     m->dx = cosf(m->seed); m->dz = sinf(m->seed); m->len = 1; m->fluid = fluid;
-    m->t0 = g_gore_t;
+    m->t0 = g_gore_t; m->tries = m->n = 0; m->cover = 0; m->next = 0;
 }
 /* n drops out of a wound at p (floor: the height they land on), mostly along dir (x, z, unit length or 0); s = the enemy's size */
 void gpu_gore_drops(const float p[3], float floor_y, const float dir[2], float s, int n, int fluid) {
@@ -2013,7 +2241,7 @@ void gpu_gore_drops(const float p[3], float floor_y, const float dir[2], float s
         float a = gore_rnd() * 6.2832f, out = (0.5f + 1.3f * gore_rnd()) * s, push = (0.4f + 1.5f * gore_rnd()) * s, up = (1.0f + 2.2f * gore_rnd()) * s;
         for (int c = 0; c < 3; c++) g_drop[k].p[c] = p[c];
         g_drop[k].v[0] = cosf(a) * out + dir[0] * push; g_drop[k].v[1] = up; g_drop[k].v[2] = sinf(a) * out + dir[1] * push;
-        g_drop[k].floor = floor_y; g_drop[k].fluid = fluid; g_drop[k].seed = gore_rnd() * 27.0f;
+        g_drop[k].floor = floor_y; g_drop[k].fresh = 1; g_drop[k].gone = 0; g_drop[k].fluid = fluid; g_drop[k].seed = gore_rnd() * 27.0f;
         g_drop[k].size = (0.022f + 0.04f * gore_rnd() * gore_rnd()) * s;
         float h = p[1] - floor_y; if (h < 0.05f) h = 0.05f;
         g_drop[k].t0 = g_gore_t; g_drop[k].land = g_gore_t + (up + sqrtf(up * up + 2 * GORE_G * h)) / GORE_G;
@@ -2054,6 +2282,10 @@ static const char *stain_ps_src =
     "    float2 d = normalize(i.t2.xy); float3 n = normalize(float3(-(g.x * d.x - g.y * d.y), 1, -(g.x * d.y + g.y * d.x)));\n"
     "    float3 hv = normalize(normalize(float3(0.30, 1, 0.20)) - normalize(i.t1.xyz));\n"
     "    c += pow(saturate(dot(n, hv)), 70) * 0.20 * wet * saturate(t); }\n"
+    "  if (i.t2.z > 0.001) {\n"                                          /* the front of a step: a thin lip at the top and a few drips */
+    "    float x = (u.x + u.y) * 9 + sd, id = floor(x), w = 0.12 + 0.22 * h(id * 1.7 + sd), dl = 0.12 + 0.55 * h(id + sd);\n"
+    "    float drip = step(0.45, h(id * 3.1 + sd)) * smoothstep(w, w * 0.5, abs(frac(x) - 0.5)) * smoothstep(dl, dl * 0.6, i.t2.z);\n"
+    "    m *= max(smoothstep(0.09, 0.03, i.t2.z), drip); c *= 0.85; }\n"
     "  return float4(c, m * i.d.a * 0.88);\n"
     "}\n";
 
@@ -2075,8 +2307,35 @@ static void gore_quad(GoreBatch *b, int fluid, float fade, float wet, float seed
     x[0] = n; x[1] = n + 1; x[2] = n + 2; x[3] = n; x[4] = n + 2; x[5] = n + 3;
     b->nv += 4; b->ni += 6;
 }
-static void gore_mark(GoreBatch *b, const GoreMark *m, float size, float fade, float kind, float lift) {
+#define GORE_MAXV 12000
+static void gore_mark(GoreBatch *b, const GoreMark *m, const float (*fit)[10], float size, float fade, float kind, float lift) {
     float age = (float)(g_gore_t - m->t0), wet = 1 - age / GORE_DRY, c[4][3];
+    wet = wet < 0 ? 0 : wet * wet * (3 - 2 * wet);
+    float e[3] = { m->p[0] - b->T[0], m->p[1] - b->T[1], m->p[2] - b->T[2] };
+    if (b->R[8] * e[0] + b->R[9] * e[1] + b->R[10] * e[2] > m->size * m->len * 2 + 2) return;   /* behind the camera (it looks along -z) */
+    if (b->nv + (m->n ? (uint32_t)m->n * 3 : 4) > GORE_MAXV) return;
+    if (m->n) {                                             /* on the level's own triangles */
+        for (int i = 0; i < m->n; i++) {
+          const float *f = fit[i];   /* lifted off its surface, toward the camera (a step's front too, not only up) */
+          float u1[3] = { f[3] - f[0], f[4] - f[1], f[5] - f[2] }, u2[3] = { f[6] - f[0], f[7] - f[1], f[8] - f[2] };
+          float nn[3] = { u1[1] * u2[2] - u1[2] * u2[1], u1[2] * u2[0] - u1[0] * u2[2], u1[0] * u2[1] - u1[1] * u2[0] };
+          float nl = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]) + 1e-9f, lf = (kind ? 0.07f : 0.05f) / nl;
+          if (nn[0] * (b->T[0] - f[0]) + nn[1] * (b->T[1] - f[1]) + nn[2] * (b->T[2] - f[2]) < 0) lf = -lf;
+          for (int k = 0; k < 3; k++) {
+            KVertex *q = &b->v[b->nv];
+            memset(q, 0, sizeof *q);
+            float x = f[k * 3] - m->p[0], z = f[k * 3 + 2] - m->p[2];
+            float w[3] = { e[0] + x + nn[0] * lf, f[k * 3 + 1] + nn[1] * lf - b->T[1], e[2] + z + nn[2] * lf };
+            for (int r = 0; r < 3; r++) { q->a[0][r] = b->R[r * 4] * w[0] + b->R[r * 4 + 1] * w[1] + b->R[r * 4 + 2] * w[2]; q->a[3][r] = gore_col[m->fluid][0][r]; q->a[4][r] = gore_col[m->fluid][1][r]; q->a[10][r] = w[r]; }
+            q->a[0][3] = 1; q->a[3][3] = fade; q->a[4][3] = wet;
+            q->a[9][0] = 0.5f + 0.5f * (x * m->dx + z * m->dz) / (size * m->len); q->a[9][1] = 0.5f + 0.5f * (z * m->dx - x * m->dz) / size;
+            q->a[9][2] = m->seed; q->a[9][3] = kind; q->a[11][0] = m->dx; q->a[11][1] = m->dz; q->a[11][2] = fit[i][9] > -1e8f ? fit[i][9] - fit[i][k * 3 + 1] : 0;
+            b->idx[b->ni++] = b->nv++;
+          }
+        }
+        return;
+    }
+    if (m->tries < 6 && gore_fit_on()) return;              /* its floor is still being looked for (a few frames) */
     static const float cu[4] = {-1, 1, 1, -1}, cv[4] = {-1, -1, 1, 1};
     for (int k = 0; k < 4; k++) {
         float lx = cu[k] * size * m->len, lz = cv[k] * size;
@@ -2084,11 +2343,12 @@ static void gore_mark(GoreBatch *b, const GoreMark *m, float size, float fade, f
         c[k][1] = m->p[1] + lift - b->T[1];
         c[k][2] = m->p[2] + lx * m->dz + lz * m->dx - b->T[2];
     }
-    gore_quad(b, m->fluid, fade, wet < 0 ? 0 : wet * wet * (3 - 2 * wet), m->seed, kind, c, NULL, m->dx, m->dz);
+    gore_quad(b, m->fluid, fade, wet, m->seed, kind, c, NULL, m->dx, m->dz);
 }
 
 static void gore_draw_stains(void) {
     stain_epoch_check();
+    gore_cap_end();
     if (!gore_any() || !g_st.rt || !g_st.zs_s || stain_failed) return;
     if (!stain_ps) {
         ID3DBlob *b = compile(stain_ps_src, "ps_5_0");
@@ -2109,7 +2369,7 @@ static void gore_draw_stains(void) {
         ID3D11Device_CreateDepthStencilState(dev, &dd, &stain_ds);
         D3D11_RASTERIZER_DESC rd = {0};
         rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
-        rd.DepthBias = -96; rd.SlopeScaledDepthBias = -2.0f;   /* sit on the floor without fighting it */
+        rd.DepthBias = -32; rd.SlopeScaledDepthBias = -0.5f;   /* sit on the floor without fighting it (more pulls the fronts of steps over the heroes) */
         ID3D11Device_CreateRasterizerState(dev, &rd, &stain_rs);
     }
     /* render camera 0 (camera structs at 0xBEB5E0 + i * 0x18C, get_cam_wpos 247E0): rows right' +0x04, up +0x14,
@@ -2118,18 +2378,16 @@ static void gore_draw_stains(void) {
      * and the enemies' world positions land on their meshes (448 vertices within 1.5 units; 34 with x mirrored).
      * (0xBED020.. is another camera with a far eye: wrong depth.) */
     float R[12], T[3];
-    static const float sg[3] = { 1, 1, -1 };
-    for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) R[i * 4 + k] = sg[i] * stain_f32(0xBEB5E4u + i * 16 + k * 4); T[i] = stain_f32(0xBEB614u + i * 4); }
-    enum { QUADS = STAIN_MAX + SPOT_MAX + DROP_MAX };
-    static KVertex v[QUADS * 4]; static uint32_t idx[QUADS * 6];
+    gore_camera(R, T);
+    static KVertex v[GORE_MAXV + DROP_MAX * 4]; static uint32_t idx[(GORE_MAXV + DROP_MAX * 4) * 3 / 2];
     GoreBatch gb = { v, idx, 0, 0, R, T };
     for (int i = 0; i < g_stain_n; i++) {   /* a pool: there at once, then it spreads slowly */
         float age = (float)(g_gore_t - g_stain[i].t0), k = age < 0.25f ? age / 0.25f : 1, g = age < 4 ? 1 - age / 4 : 0;
-        gore_mark(&gb, &g_stain[i], g_stain[i].size * (0.35f + 0.65f * (1 - g * g * g)), k, 0, 0.11f);
+        gore_mark(&gb, &g_stain[i], g_fit_p[i], g_stain[i].size * (0.35f + 0.65f * (1 - g * g * g)), k, 0, 0.11f);
     }
     for (int i = 0; i < g_spot_n; i++) {
         double left = SPOT_LIFE - (g_gore_t - g_spot[i].t0);
-        if (left > 0) gore_mark(&gb, &g_spot[i], g_spot[i].size, left < 6 ? (float)(left / 6) : 1, 1, 0.14f);
+        if (left > 0) gore_mark(&gb, &g_spot[i], g_fit_s[i], g_spot[i].size, left < 6 ? (float)(left / 6) : 1, 1, 0.14f);
     }
     for (int i = 0; i < DROP_MAX; i++) {    /* in the air: a quad that faces the camera, stretched along the flight */
         if (!g_drop[i].land) continue;
@@ -4639,6 +4897,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
                     (int)(KREG(K_TEXMAT_EN) & 1), (int)(KREG(K_BLEND_EN) & 1), KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), (int)(KREG(K_DEPTH_MASK) & 1), (int)(KREG(K_ALPHA_TEST_EN) & 1), nv, t->key); } }
         }
     }
+    gore_cap_draw(topo, v, nv, idx, ni);
     fx_rt_draw(topo, v, nv, idx, ni, srvs[0] && tex_last[0] && tex_last[0]->cut ? tex_last[0]->mask : NULL,
                key.stage[0] == 2 ? (int)(1 / pc.tsz[0][0] + 0.5f) : 1, key.stage[0] == 2 ? (int)(1 / pc.tsz[0][1] + 0.5f) : 1,
                srvs[0] && tex_last[0] ? tex_last[0]->base : srvs[0] ? 0 : 0xFFFFFF, srvs[0] && tex_last[0] && tex_last[0]->anim >= 3);

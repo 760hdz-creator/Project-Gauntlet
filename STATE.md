@@ -3214,7 +3214,25 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   watches the enemy slots, read only). Green: insects, acid. Old dark blood: mummy, zombie. No blood: skeleton, ghost, golem, knight,
   treefolk, whirlwind, Death. Owner approved the pictures.
   TESTED: two levels with fights (go2, go4), 0 FATAL. NOT TESTED: green and dark blood in a fight, netplay, split screen, Linux, Android.
-  KNOWN: pools use the enemy's own floor height, so on stairs and slopes they are partly hidden. No body pieces.
+  No body pieces.
+  - POOLS ON STAIRS AND SLOPES FIXED (2026-12-20, user: "fix the blood pools on stairs and slopes"; local, not pushed).
+    Each pool / spot takes the level's own triangles under it from the frame's draws (gore_cap_draw, called next to
+    fx_rt_draw), converts view -> world with camera 0 (R transposed, T), cuts them to the mark's square (gore_fit) and
+    keeps up to 128 (pool) / 12 (spot) triangles; drawn on them lifted 0.05 toward the camera along each triangle's
+    normal, depth bias -32 / slope -0.5 (was -96 / -2, which pulled step fronts over the heroes). Level vs characters:
+    characters come in small draws (one a body part, < 3 units) with grey vertex light; a triangle counts as level when
+    its draw is >= 3 units, its vertex light is coloured, or an edge is > 6 units. All draws use the same blend state
+    (302/303 + alpha test), so state cannot tell them apart. Dropped: walls (steep and > 1.6 high), floors under another
+    floor, surfaces more than 0.3 + 0.6 x distance above or 1.0 + 1.1 x distance below the enemy's floor. Step fronts get
+    a thin lip and drips (shader, t2.z = height below the front's top). A mark that found part of its floor asks again
+    (4 frames, then once a second, 40 times); until the first answer (6 frames) nothing is drawn, then the old flat quad.
+    Drops land on the true floor (gore_cap_end solves height -> time -> place 4 times); over an edge they leave nothing.
+    Switches: GT_GOREFIT=0 old flat marks; test aids GT_STAINTEST=step / =slope (every 8 s, pools on the 6 nearest step
+    fronts / slopes around player 1); GT_CAPLOG=1 why each triangle is kept or dropped, =2 also every draw's state.
+    The Tower hub uses another camera than camera 0 (T never moves there): marks are wrong in the hub, which has no
+    fights. Tested: level B stairs (GT_TELEPORT=-4,44.5,55,3, step fronts at -5 44.1 48.8 etc.), Tower stairs, two
+    level C fights (36 kills), 0 FATAL, 60 fps. Picture out/stairs_blood_before_after.png. NOT tested: a real fight
+    on stairs or a slope, netplay, split screen.
 - HD CONTENT (installer/setup.cpp, page PG_HD): checks every .gtm (header, picture table, first and last picture) and hdaudio.pak
   (header, tables, size). Green = on and good, red = on but will not work with the reason. Main page shows all three. HD audio row
   (GT_HDAUDIO, GT_HDAPAK). The movies box used to be blank for the default folder, which looked like a failed load.

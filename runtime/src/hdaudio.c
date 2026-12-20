@@ -74,7 +74,7 @@ static int16_t *read_pcm(FILE *f, uint64_t at, uint64_t bytes) {
 static DWORD WINAPI loader(void *arg) {
     FILE *f = arg;
     int16_t *p = read_pcm(f, 0, g_h.snd_bytes);
-    if (!p) LOG("[hdaudio] the sounds could not be read\n");
+    if (!p) { LOG("[hdaudio] the sounds could not be read\n"); hds_audio_pack(2, g_h.nsnd, g_h.ntune); }
     MemoryBarrier();
     g_sndpcm = p;
     if (g_log) LOG("[hdaudio] %u sounds in memory, %.0f MB\n", g_h.nsnd, g_h.snd_bytes / 1e6);

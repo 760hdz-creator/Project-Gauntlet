@@ -42,7 +42,7 @@ open(old_src, "wb").write(subprocess.check_output(["git", "-C", ROOT, "show", RE
 os.environ["GT_HDAUDIO"] = "0"
 os.environ["GT_HDAPAK"] = pak
 old = build("old", old_src, ["-DOLD"])
-new = build("new", os.path.join(SRC, "dsound.c"), [os.path.join(SRC, "hdaudio.c")])
+new = build("new", os.path.join(SRC, "dsound.c"), [os.path.join(SRC, "hdaudio.c"), os.path.join(SRC, "hdstatus.c")])
 items = gaudio.inventory(game)
 by = {}
 for it in items:
@@ -237,7 +237,7 @@ new.t_settings(b"GT_HDANIGHT="); new.t_silence()
 # 5. a fight with everything on: positions as without HD, limiter holds, time per 20 ms
 new.t_settings(b"GT_HDAROOM="); new.t_settings(b"GT_HDADUCK=")
 old2 = build("old2", old_src, ["-DOLD"])
-new2 = build("new2", os.path.join(SRC, "dsound.c"), [os.path.join(SRC, "hdaudio.c")])
+new2 = build("new2", os.path.join(SRC, "dsound.c"), [os.path.join(SRC, "hdaudio.c"), os.path.join(SRC, "hdstatus.c")])
 new2.t_settings(b"GT_HDAUDIO=all"); time.sleep(2)
 outs, pos = scene(Run([old2, new2]), 40, 5)
 ok("HD on: positions identical to the old mixer", np.array_equal(pos[:, 0], pos[:, 1]))
@@ -263,7 +263,7 @@ for name, data in (("missing", None), ("empty", b""), ("cut off in the tables", 
     if data is None: f += ".none"
     else: open(f, "wb").write(data)
     os.environ["GT_HDAPAK"], os.environ["GT_HDAUDIO"] = f, "all"        # the new copy opens it at once
-    d = build("bad%d" % (abs(hash(name)) % 1000), os.path.join(SRC, "dsound.c"), [os.path.join(SRC, "hdaudio.c")])
+    d = build("bad%d" % (abs(hash(name)) % 1000), os.path.join(SRC, "dsound.c"), [os.path.join(SRC, "hdaudio.c"), os.path.join(SRC, "hdstatus.c")])
     o = build("ref%d" % (abs(hash(name)) % 1000), old_src, ["-DOLD"])
     outs, _ = scene(Run([o, d]), 3)
     df = np.flatnonzero((outs[0] != outs[1]).any(1))

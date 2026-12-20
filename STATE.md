@@ -3207,3 +3207,18 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - Tests: tools/hdaudio/test/mixtest.py (no game needed, about 20 s), all pass.
 - Python setup: %USERPROFILE%\Projects\gt-hdaudio (.venv, .venv-asr, AP-BWE, models).
 - Next: owner's play test; then the chain in C for players (no Python; magic, pickups and menu as Remastered instead of AI), launcher page, release.
+
+## 2026-12-20 GORE, HD CONTENT PAGE (on main, local, NOT pushed; not in the installed game yet)
+- Branch `audio` is merged into main, so one build has gore, HD audio and the new launcher page.
+- GORE (own code): drops and floor spots from hits and kills, pools that spread and dry (gpu_d3d11.c gpu_gore_*; hle.c gt_gore_poll
+  watches the enemy slots, read only). Green: insects, acid. Old dark blood: mummy, zombie. No blood: skeleton, ghost, golem, knight,
+  treefolk, whirlwind, Death. Owner approved the pictures.
+  TESTED: two levels with fights (go2, go4), 0 FATAL. NOT TESTED: green and dark blood in a fight, netplay, split screen, Linux, Android.
+  KNOWN: pools use the enemy's own floor height, so on stairs and slopes they are partly hidden. No body pieces.
+- HD CONTENT (installer/setup.cpp, page PG_HD): checks every .gtm (header, picture table, first and last picture) and hdaudio.pak
+  (header, tables, size). Green = on and good, red = on but will not work with the reason. Main page shows all three. HD audio row
+  (GT_HDAUDIO, GT_HDAPAK). The movies box used to be blank for the default folder, which looked like a failed load.
+- PROOF: runtime/src/hdstatus.c counts the HD movies shown and HD sounds and tunes started, writes out/hdstatus.ini (launcher: "Last
+  play"), and the game's Recomp Settings rows show it live.
+  TESTED: launcher with good, damaged, missing and wrong folders (out/launch_shot.py), check boxes and settings.ini
+  (out/launch_toggle.py), game runs hd1 and hd3, mixtest.py. NOT TESTED: Linux, Android, the zip and download buttons.

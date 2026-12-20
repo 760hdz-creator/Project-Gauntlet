@@ -18,6 +18,7 @@
 #include <mmsystem.h>
 #include <math.h>
 #include "rt.h"
+#include "hdaudio.h"
 
 #define OUT_RATE    48000
 #define OUT_FRAMES  960          /* 20 ms per waveOut buffer */
@@ -54,6 +55,7 @@ typedef struct {
 static CRITICAL_SECTION g_lock;
 static Voice g_voices[MAX_BUFFERS];
 static int g_nvoices;
+static HdVoice g_hd[MAX_BUFFERS];   /* HD audio (hdaudio.c), beside g_voices */
 static uint32_t g_ds_obj;        /* the IDirectSound the game holds */
 
 /* ---- stream (one WMV soundtrack at a time) ---- */
@@ -193,6 +195,7 @@ void dsound_volumes(void) {
         f[i] = (p / 100.0f) * (p / 100.0f);
     }
     for (int i = 0; i < 3; i++) g_vol_gain[i] = f[0] * f[i + 1];
+    hda_settings();
 }
 static int voice_is_music(const Voice *v) { return v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && v->bytes == 0x1F80u; }
 
@@ -291,16 +294,46 @@ static void mix_stream(float *out, int n) {
     }
 }
 
+/* HD audio: every voice still runs through mix_voice, so positions and status are the same as without it; hdaudio.c decides
+ * what is heard. */
+static void mix_hd(float *acc, int n) {
+    static float own[2 * OUT_FRAMES];
+    hda_begin(n);
+    for (int i = 0; i < g_nvoices; i++) {
+        Voice *v = &g_voices[i];
+        if (!v->playing) continue;
+        double pos = v->pos, step = (double)(v->freq ? v->freq : v->fmt.rate) / OUT_RATE;
+        int adpcm = v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && v->fmt.channels == 1, music = adpcm && voice_is_music(v);
+        memset(own, 0, sizeof(float) * 2 * n);
+        mix_voice(v, own, n);
+        float gm = music ? g_vol_gain[0] * g_music_duck : g_vol_gain[1];
+        if (!v->data) continue;
+        hda_voice(&g_hd[i], own, n, g_mem + v->data, adpcm ? v->bytes : 0, pos, step, v->looping,
+                  db_gain(v->volume + v->bin_vol[0]) * gm, db_gain(v->volume + v->bin_vol[1]) * gm, music);
+    }
+    hda_end(acc, n, g_vol_gain[1]);
+}
+
 static void mix(int16_t *dst, int n) {
     static float acc[2 * OUT_FRAMES];
     memset(acc, 0, sizeof(float) * 2 * n);
     EnterCriticalSection(&g_lock);
     music_duck_update(n);
-    for (int i = 0; i < g_nvoices; i++)
-        if (g_voices[i].playing) mix_voice(&g_voices[i], acc, n);
-    mix_stream(acc, n);
+    int hd = hda_on();
+    float level = 1;
+    if (hd) {
+        level = hda_level();
+        mix_stream(acc, n);
+        for (int i = 0; i < 2 * n; i++) acc[i] *= level;
+        mix_hd(acc, n);
+    } else {
+        for (int i = 0; i < g_nvoices; i++)
+            if (g_voices[i].playing) mix_voice(&g_voices[i], acc, n);
+        mix_stream(acc, n);
+    }
     LeaveCriticalSection(&g_lock);
-    { void achv_mix(float *out, int n, float gain); achv_mix(acc, n, g_vol_gain[1]); }   /* achievement chime (achv.c) */
+    { void achv_mix(float *out, int n, float gain); achv_mix(acc, n, g_vol_gain[1] * level); }   /* achievement chime (achv.c) */
+    if (hd) hda_limit(acc, n);
     for (int i = 0; i < 2 * n; i++) {
         float x = acc[i] * 32767.0f;
         dst[i] = (int16_t)(x > 32767.0f ? 32767 : x < -32768.0f ? -32768 : x);
@@ -510,6 +543,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
         v->guest = mem_alloc(0x20, 16);
         read_fmt(wfx, &v->fmt);
         v->adpcm_block = -1;
+        hda_reset(&g_hd[g_nvoices]);
         if (bytes) { v->data = mem_alloc(bytes, 16); v->bytes = bytes; }
         g_nvoices++;
         LeaveCriticalSection(&g_lock);
@@ -597,6 +631,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
         if (ARG(3) & DSBPLAY_FROMSTART) v->pos = 0;
         v->playing = 1;
         v->song = voice_song(v);
+        if (v->data && v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && !voice_is_music(v)) hda_play(&g_hd[v - g_voices], g_mem + v->data, v->bytes);
         {   /* GT_SNDLOG=1: which sound starts (its first 16 data bytes name it: tools/vbk_names.py) */
             static int sl = -1; if (sl < 0) { const char *e = getenv("GT_SNDLOG"); sl = e && *e == '1'; }
             if (sl && v->data && v->bytes >= 64) { const uint8_t *q = g_mem + v->data + 36;
@@ -648,6 +683,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
         v->bytes = ARG(2);
         v->pos = 0;
         v->adpcm_block = -1;
+        hda_reset(&g_hd[v - g_voices]);
         break;
     }
     LeaveCriticalSection(&g_lock);

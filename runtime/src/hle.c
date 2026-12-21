@@ -271,9 +271,9 @@ void x86_hook(X86Context *c, uint32_t va) {
         return;
     }
     if (va == 0x87770) {   /* Tower/Sumner state machine: state [137C0C], speech timer/id, trigger cam [134218..24] */
-        {   /* GT_TOWERSTATE=state:seconds (test): put the Tower state machine into that state once, after that many seconds */
+        {   /* GT_TOWERSTATE=state:seconds (test): put the Tower state machine into that state once, after that many seconds; 100 to 112 = the speech of a new runestone 1 to 13 */
             static int st = -2; static double at; if (st == -2) { const char *e = getenv("GT_TOWERSTATE"); st = -1; if (e) { st = atoi(e); const char *k = strchr(e, ':'); at = k ? atof(k + 1) : 0; } }
-            if (st >= 0 && sched_now_100ns() / 1e7 >= at) { WR32(0x137C0C, (uint32_t)st); LOG("[sumner] test: state set to %X\n", st); st = -1; }
+            if (st >= 0 && sched_now_100ns() / 1e7 >= at) { if (st >= 100) { float half = 0.5f; memcpy(g_mem + 0x137BF8, &half, 4); WR32(0x137BFC, (uint32_t)st); WR32(0x137C00, 0); } else WR32(0x137C0C, (uint32_t)st); LOG("[sumner] test: %s set to %X\n", st >= 100 ? "speech" : "state", st); st = -1; }
         }
         static uint32_t last[4] = {~0u};
         uint32_t cur[4] = {RD32(0x137C0C), RD32(0x137BFC), RD32(0x134218), RD32(0xBD4D60)};

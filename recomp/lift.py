@@ -1247,6 +1247,13 @@ SOURCE_PATCHES = [
     # on screen (GitHub #17). g_cull_pad (world units) is added to the radius for these two planes.
     (0x94A80, "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x68u)));",
      "ST(0) = (ST(0)) * ((double)RDF32((uint32_t)(ecx + 0x68u))) + g_cull_pad;", 1),
+    # 86F10 (SumnerSpeechEnd): after a new runestone's speech the game hides the portal in the middle of the Tower's rune
+    # circle (exit 0x600, MBTreeSetAlpha 0xFF = hidden) so that Tower state 0x14 can fade it in. While runes (state 0x16) or
+    # shards (0x18) are still missing there is no fade-in: the middle stayed black until the game was loaded again (GitHub
+    # #17). The same place for shards hides its exit only when the set is complete. Hidden now only when the fade-in follows
+    # (MBTreeSetAlpha does nothing for object 0).
+    (0x86F10, "L_0008714D:;\n    { uint32_t t = eax;",
+     "L_0008714D:;\n    { uint32_t t = RD32(0x137C0Cu) == 0x16u || RD32(0x137C0Cu) == 0x18u ? 0u : eax;", 1),
     # Frame-counted timers: the game decrements these once per frame, i.e. at 30 Hz on the Xbox. At 60 fps they ran out
     # twice as fast (enemies attacked twice as often; the player's timers halved). gt_dec30 (x86rt.h) subtracts the
     # 30 Hz ticks crossed this frame instead: exactly 1 per frame at 30 fps (unchanged), 0 or 1 at 60 fps.

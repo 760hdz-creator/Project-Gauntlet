@@ -3362,3 +3362,14 @@ Zips extracted at (session temp folder) bug_20261221_003222 (stutter) and ..._00
 - 2026-12-21 1:50 AM: new share in out/share_1221: ProjectGauntlet-HD-Textures.zip 2814907811 bytes sha256 19d9f460af8e9ac3d14be4ea6af0b5a4f8f6358e4f331299aebc44f5edba7511 (21959 textures = the installed set; layers fix1221 > roster > portrait > fx > gen > hdpack), hdaudio.pak 1974353926 bytes sha256 77a9f144125a87e6733fb2e4c15b87f0dbcec236daa168ab09083df9a987d7ba. User uploads both to Google Drive; launcher download entries + new size/SHA still to do once the user sends links.
 - 2026-12-21 2 AM: share_1221 textures zip FIXED (hud/ art was missing; pack.py now needs --hud <install>/hud): 2816427802 bytes sha256 7ccc41bdd46a56a4611a772785c830c19a729e2ba6ae64ab6389b8eb80eb8ba8. Drive ids: textures 1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S (user to upload the fixed zip as a new version; Drive still served 2814907811 at 2 AM), movies 1e6ukBTBzfJ_wTZJhGUMHcaGHAJVuqvyD (unchanged), audio 1sJeRZAmqfaOQxJkfhDAuomAJ9nrw0uSa (checked: size + first 64 KB). gt_hdget.py: new textures size/SHA, --audio part (hdaudio.pak next to the game); launcher Yes = textures + movies + audio. Not run end to end yet. Not pushed.
 - 2026-12-21 ~2:30 AM: textures re-uploaded as a NEW Drive file 1dXicUhQz2JrGVlwKLc6YnL70gyjTS6ll (old 1Fw5Xkn... deleted by the user); checked size 2816427802 + first/last 64 KB. gt_hdget.py points at it. End-to-end test download PASSED (gt_hdget.py --textures --audio: SHA-256 ok, 21959 textures + 5 hud files + hdaudio.pak). All of this not pushed, no release.
+
+### 2026-12-21 morning: stutter and #17 black centre, both causes found and fixed (local, NOT pushed, NOT installed, no game run yet)
+- STUTTER = the gore floor refit, as suspected. The user's log shows its schedule exactly: 4 long frames in a row (tries < 4 ask every
+  frame), then one every 1.07 s (1.0 s on the gore clock, which counts a 163 ms frame as 100 ms). gore_floor went through all level
+  triangles once per triangle near a mark. Now: grid (gore_cells), at most CAP_AGAIN 8 marks ask again in one frame, GT_GORELOG logs
+  every frame over 8 ms. tools/gorebench/run.py [revision] -- cell pools spots frames spread = the real code over a made-up level, no
+  game: dense floor 464 ms -> 5.5 ms, normal 70 -> 2.1 ms, the triangles of every mark bit for bit the same. NOT TESTED in the game.
+- #17 BLACK CENTRE = a bug of the original game: SumnerSpeechEnd (86F10) hides the centre portal (exit 0x600, MBTreeSetAlpha 0xFF =
+  hidden) after every new rune's speech so that state 0x14 can fade it in; with runes (0x16) or shards (0x18) missing no fade-in follows.
+  lift.py SOURCE_PATCHES 86F10: hidden only when the fade-in follows. Test aid: GT_TOWERSTATE=100:<s> = the speech of a new rune 1.
+  NOT TESTED in the game: needs one hub run with it (route out/input_hubidle.txt), and one without the patch to see the bug.

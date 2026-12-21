@@ -6,6 +6,8 @@
 
 **Gauntlet: Dark Legacy (Xbox) rebuilt as a native game for Windows, Linux and Android.**
 
+![Eight character portraits: original on top, our HD pack below](docs/images/portraits.jpg)
+
 [![Download the latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
 <a href="https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest"><img src="https://git.8gramlabs.com/badge/8gramlabs/Project-Gauntlet/downloads.svg" alt="Downloads"></a>
 
@@ -26,8 +28,6 @@ This project is free, and it stays free. Tips are welcome, but they don't unlock
 **Play Gauntlet: Dark Legacy on your PC or phone, in HD, at 60 fps, with up to 4 players.**
 
 You need your own Xbox copy of the game (a disc image). The installer turns it into a normal PC game. No emulator, and no game files included.
-
-![Original textures vs our HD pack: the Desert world](docs/images/game_desert.jpg)
 
 </div>
 
@@ -93,10 +93,6 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 Our HD pack next to the original.
 
-**Character portraits**
-
-![Eight character portraits: original on top, our HD pack below](docs/images/portraits.jpg)
-
 <details>
 <summary><b>All 65 new portraits</b></summary>
 
@@ -106,6 +102,7 @@ Our HD pack next to the original.
 
 **In the game** (left: original, right: HD pack)
 
+![Desert: original vs HD](docs/images/game_desert.jpg)
 ![Mountain: original vs HD](docs/images/game_mountain.jpg)
 ![Forest: original vs HD](docs/images/game_forest.jpg)
 

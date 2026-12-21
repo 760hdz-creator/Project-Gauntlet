@@ -235,7 +235,7 @@ Nothing leaves your PC except the APK you copy to your own phone. Busy scenes ca
 The game looks fine without them.
 
 Our own HD pack (21,959 textures, 36 HD movies and the HD audio, 6.6 GB together) is free and ready to download: **Recomp
-Settings > HD Content > Download the HD pack** in the launcher fetches it from the project's
+Settings > HD Content > No pack yet? Download it** in the launcher fetches it from the project's
 [Google Drive folder](https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6), checks it and unpacks it into the `textures` and `movies` folders and the file `hdaudio.pak` next to the game. A
 download that breaks off goes on when you press the button again. Google Drive limits how often a file can be
 downloaded in a day; when the button says so, get the two zips from the folder in a browser and unpack them into the

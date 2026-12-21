@@ -16,6 +16,7 @@ void hda_settings(void);        /* reads the GT_HDAUDIO... settings; the first c
 int  hda_on(void);              /* the HD mix is in use */
 float hda_level(void);          /* its level: movies and the achievement chime go down with it */
 void hda_reset(HdVoice *h);
+uint64_t hda_sound_hash(const uint8_t *data, uint32_t bytes);                         /* a bank sound's hash (pack.py, sndcat.py) */
 void hda_play(HdVoice *h, const uint8_t *data, uint32_t bytes);                       /* a bank sound starts: look it up */
 void hda_begin(int n);
 /* Adds n frames of one voice to the mix. own: the same frames as the game's mixer makes them (volume included); pos, step,

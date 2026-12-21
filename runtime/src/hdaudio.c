@@ -11,7 +11,7 @@
  * GT_HDAUDIO   <pack file>, 0 = off, all / music / sounds = which part (default: hdaudio.pak next to the exe, all)
  * GT_HDAPAK    the pack file, when GT_HDAUDIO only says which part
  * GT_HDAROOM   percent of the room (default 100); GT_HDADUCK=0: music and effects stay up while the announcer speaks
- * GT_VOLANN    the announcer's volume in percent; GT_HDANIGHT=1: less difference between loud and quiet
+ * GT_VOLANN    the announcer's volume in percent (dsound.c applies it; here only for when the announcer counts as speaking); GT_HDANIGHT=1: less difference between loud and quiet
  * GT_HDALOG=1  logs what is found and what is not
  *
  * Threads: the mixer calls everything but hda_settings / hda_play with dsound.c's lock held or on its own data. It never reads
@@ -191,11 +191,16 @@ static uint32_t block_hash(const uint8_t *b) {
 
 void hda_reset(HdVoice *h) { memset(h, 0, sizeof *h); h->snd = h->tune = -1; h->rblock = -1; }
 
+uint64_t hda_sound_hash(const uint8_t *data, uint32_t bytes) {
+    uint64_t s = 0;
+    for (uint32_t i = 0; i < bytes / 36; i++) s += block_hash(data + 36 * i) * ((2ull * i + 1) * 0x9E3779B97F4A7C15ull);
+    return s;
+}
+
 void hda_play(HdVoice *h, const uint8_t *data, uint32_t bytes) {
     h->snd = -1;
     if (!g_ready || !data || bytes < 36) return;
-    uint64_t s = 0;
-    for (uint32_t i = 0; i < bytes / 36; i++) s += block_hash(data + 36 * i) * ((2ull * i + 1) * 0x9E3779B97F4A7C15ull);
+    uint64_t s = hda_sound_hash(data, bytes);
     int lo = 0, hi = (int)g_h.nsnd - 1;
     while (lo <= hi) {
         int m = (lo + hi) / 2;
@@ -273,7 +278,7 @@ void hda_voice(HdVoice *h, const float *own, int n, const uint8_t *data, uint32_
         const int16_t *p = all + s->at / 2;
         double ratio = looping ? (double)s->frames / frames : (double)RATE / s->rate;   /* a loop must fit its length exactly */
         bus = g_bus[s->bus];
-        if (s->bus == 2) { gl *= g_ann; gr *= g_ann; }
+        /* the announcer's own volume (GT_VOLANN) is in gl, gr already: dsound.c, every sound by its group */
         gl *= k; gr *= k;
         if (s->send > 0) g_sent = 1;
         for (int i = 0; i < n; i++) {

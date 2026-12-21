@@ -47,6 +47,7 @@ typedef struct {
     int32_t bin_vol[2];          /* mix bins 0/1 (front left/right), hundredths of a dB; 0 until set */
     int playing, looping;
     int song;                    /* a music-like loop placed in a level (realm entrances in the Tower): see song_sig */
+    int group;                   /* its volume slider (sndcat.h), set when it starts */
     double pos;                  /* in frames */
     int32_t adpcm_block;         /* decoded block cache */
     int16_t adpcm[2 * 65];
@@ -185,6 +186,26 @@ static float db_gain(int32_t vol) {
  * Music = the game's two mono Xbox ADPCM ring buffers of 0x1F80 bytes (refilled by aud_poll); nothing else has
  * that size and format. */
 static float g_vol_gain[3] = { 1.0f, 1.0f, 1.0f };   /* music, other sounds, movies; the master is folded in */
+/* One slider per kind of sound (user request: "a level music slider, an effects slider, an announcer slider etc."). The kind of
+ * each of the game's 1222 bank sounds comes from tools/hdaudio/sndcat.py (the categories of the HD audio work), found by the
+ * hash of its data when it starts, so it works with HD audio on or off. 0 other, 1 announcer, 2 hero voices, 3 enemies and
+ * bosses, 4 weapons and hits, 5 magic, 6 ambience, 7 menus and pickups: under GT_VOLSFX. 8 a tune placed in a level: under
+ * GT_VOLMUSIC instead. */
+#include "sndcat.h"
+#define SND_GROUPS 9
+static const char *const g_grp_key[SND_GROUPS] = { NULL, "GT_VOLANN", "GT_VOLVOICE", "GT_VOLENEMY", "GT_VOLHIT", "GT_VOLMAGIC", "GT_VOLAMB", "GT_VOLUI", NULL };
+static float g_grp_gain[SND_GROUPS] = { 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+static int snd_group(const uint8_t *data, uint32_t bytes) {
+    if (!data || bytes < 36) return 0;
+    uint64_t h = hda_sound_hash(data, bytes);
+    int lo = 0, hi = (int)(sizeof kSndCat / sizeof kSndCat[0]) - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) / 2;
+        if (kSndCat[m].hash == h) return kSndCat[m].group;
+        if (kSndCat[m].hash < h) lo = m + 1; else hi = m - 1;
+    }
+    return 0;
+}
 void dsound_volumes(void) {
     static const char *const keys[4] = { "GT_VOL", "GT_VOLMUSIC", "GT_VOLSFX", "GT_VOLMOVIE" };
     float f[4];
@@ -195,9 +216,21 @@ void dsound_volumes(void) {
         f[i] = (p / 100.0f) * (p / 100.0f);
     }
     for (int i = 0; i < 3; i++) g_vol_gain[i] = f[0] * f[i + 1];
+    for (int i = 0; i < SND_GROUPS; i++) {
+        const char *e = g_grp_key[i] ? getenv(g_grp_key[i]) : NULL;
+        float p = e && *e ? (float)atof(e) : 100.0f;
+        p = p < 0 ? 0 : p > 100.0f ? 100.0f : p;
+        g_grp_gain[i] = (p / 100.0f) * (p / 100.0f);
+    }
     hda_settings();
 }
 static int voice_is_music(const Voice *v) { return v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && v->bytes == 0x1F80u; }
+static float g_music_duck;
+static float voice_gain(const Voice *v) {   /* the sliders for this voice: music rings, a tune in a level, or a sound's own group */
+    if (voice_is_music(v)) return g_vol_gain[0] * g_music_duck;
+    int g = v->group >= 0 && v->group < SND_GROUPS ? v->group : 0;
+    return g == 8 ? g_vol_gain[0] : g_vol_gain[1] * g_grp_gain[g];
+}
 
 /* Music fade (GitHub #7 item 11, GT_MUSICFADE, default on): some levels place a tune as a looping sound at one spot
  * (the Tower's realm entrances: dreams3b at the Dream realm, organ2, drums; the Temple's organist). The game plays it
@@ -242,7 +275,7 @@ static void mix_voice(Voice *v, float *out, int n) {
     if (!v->data || !frames) { v->playing = 0; return; }
     uint32_t rate = v->freq ? v->freq : v->fmt.rate;
     double step = (double)rate / OUT_RATE;
-    float gm = voice_is_music(v) ? g_vol_gain[0] * g_music_duck : g_vol_gain[1];
+    float gm = voice_gain(v);
     float gl = db_gain(v->volume + v->bin_vol[0]) * gm, gr = db_gain(v->volume + v->bin_vol[1]) * gm;
     for (int i = 0; i < n; i++) {
         if (v->pos >= frames) {
@@ -306,7 +339,7 @@ static void mix_hd(float *acc, int n) {
         int adpcm = v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && v->fmt.channels == 1, music = adpcm && voice_is_music(v);
         memset(own, 0, sizeof(float) * 2 * n);
         mix_voice(v, own, n);
-        float gm = music ? g_vol_gain[0] * g_music_duck : g_vol_gain[1];
+        float gm = voice_gain(v);
         if (!v->data) continue;
         hda_voice(&g_hd[i], own, n, g_mem + v->data, adpcm ? v->bytes : 0, pos, step, v->looping,
                   db_gain(v->volume + v->bin_vol[0]) * gm, db_gain(v->volume + v->bin_vol[1]) * gm, music);
@@ -631,11 +664,12 @@ int dsound_hle(X86Context *c, uint32_t va) {
         if (ARG(3) & DSBPLAY_FROMSTART) v->pos = 0;
         v->playing = 1;
         v->song = voice_song(v);
+        v->group = v->data && v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && !voice_is_music(v) ? snd_group(g_mem + v->data, v->bytes) : 0;
         if (v->data && v->fmt.tag == WAVE_FORMAT_XBOX_ADPCM && !voice_is_music(v)) hda_play(&g_hd[v - g_voices], g_mem + v->data, v->bytes);
         {   /* GT_SNDLOG=1: which sound starts (its first 16 data bytes name it: tools/vbk_names.py) */
             static int sl = -1; if (sl < 0) { const char *e = getenv("GT_SNDLOG"); sl = e && *e == '1'; }
             if (sl && v->data && v->bytes >= 64) { const uint8_t *q = g_mem + v->data + 36;
-                LOG("[snd] %u Hz %u bytes vol %d loop %d : %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n", v->freq ? v->freq : v->fmt.rate, v->bytes, v->volume, v->looping,
+                LOG("[snd] %u Hz %u bytes vol %d loop %d group %d : %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n", v->freq ? v->freq : v->fmt.rate, v->bytes, v->volume, v->looping, v->group,
                     q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[13], q[14], q[15]); }
         }
         break;

@@ -94,10 +94,12 @@ Everything here is optional or can be switched off in the launcher.
 - **Item wheel.** Pick your items with the right stick. [More](#item-wheel)
 - **Shop.** Clear icons and prices, a Stats tab, and sell anything you carry. [More](#shop)
 - **Gore (optional).** Drops of blood fly when an enemy is hit or killed, and the pools spread, dry and stay on the floor
-  until the level ends. Insects bleed green; skeletons, ghosts and other bloodless enemies do not bleed.
+  until the level ends. They follow stairs and slopes. Insects bleed green; skeletons, ghosts and other bloodless enemies do not bleed.
 - **Cheats (optional).** God mode, max level, all characters, and normal item timers in boss fights (the game runs them 2 to 3 times faster there). See [Settings](#settings).
 - **HD texture pack (optional).** Our own free pack: 21,959 textures, 4 times sharper. The launcher downloads it for you. [More](#hd-textures-optional)
 - **HD movies (optional).** 36 of the game's movies, 4 times sharper. They come with our HD pack. [More](#hd-textures-optional)
+- **HD audio (optional).** New in 0.2.21: the game's sounds and music, remastered. It comes with our HD pack. [More](#hd-textures-optional)
+- **Volume sliders for each kind of sound.** New in 0.2.21: hero voices, enemies, weapons, magic, ambience, menus and the announcer, with or without HD audio.
 - **No black bars.** The bars the game puts over some scenes are gone. Their captions now show above the HUD.
 - **New Diablo-style HUD.** Each player gets a small panel in their own corner of the screen: a red health orb with your health as a number, a turbo orb that goes from green to yellow to red as it fills, your name, level, gold, an XP bar, and your potions and keys. The liquid in the orbs moves, the orb pulses and the skull's eyes light up when your health is low. It comes with the game, no texture pack needed, and can be switched off. [More](#hud)
 - **Updates itself.** The launcher downloads new versions for you.
@@ -232,13 +234,13 @@ Nothing leaves your PC except the APK you copy to your own phone. Busy scenes ca
 
 The game looks fine without them.
 
-Our own HD pack (21,959 textures, 2.7 GB, and 36 HD movies, 1.8 GB) is free and ready to download: **Recomp
-Settings > HD Textures > Download the HD pack** in the launcher fetches it from the project's
-[Google Drive folder](https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6), checks it and unpacks it into the `textures` and `movies` folders next to the game. A
+Our own HD pack (21,959 textures, 36 HD movies and the HD audio, 6.6 GB together) is free and ready to download: **Recomp
+Settings > HD Content > Download the HD pack** in the launcher fetches it from the project's
+[Google Drive folder](https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6), checks it and unpacks it into the `textures` and `movies` folders and the file `hdaudio.pak` next to the game. A
 download that breaks off goes on when you press the button again. Google Drive limits how often a file can be
 downloaded in a day; when the button says so, get the two zips from the folder in a browser and unpack them into the
-game's folder. **Use the HD movies** on the same page (and **HD movies** in the game's Recomp Settings) turns the
-movies off and on.
+game's folder, and put `hdaudio.pak` there too. **Use the HD movies** on the same page (and **HD movies** in the game's Recomp Settings) turns the
+movies off and on. **HD audio** in the game's Recomp Settings > Audio does the same for the sounds and the music.
 
 ## Controls
 

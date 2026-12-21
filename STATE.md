@@ -3318,3 +3318,14 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   GT_TELEPORT=-46.73,1.42,6.18,55 = the user's gate spot.
 - GATES: with GT_FG=2 + GT_FGTEST, our made frames lose the gate's upright back bars and their gold tips (also FX=0,
   HDR=0, MVSEQ=0, IPFXREDO=1); IPSAME is fine. Not yet proven to be what the user sees (GT_SHOT misses NIS/sharpen/FG).
+- GATES FIXED (8cafed2): mvec.c matched strips by their middle only; the A6 gate's bars are equal quads crossed in an X
+  (same middle), so each took the other as partner and in-between frames drew slivers. Now the farther of middle and
+  first-vertex distance. FGTEST: tips back (made 64 vs true 67, was 2-19), whole-frame error 1.298% -> 1.254%, worst
+  6.37% -> 3.46%. GT_IPLOG=2 lists draws moving far in made frames. Presented frames without FG showed no flicker
+  (GT_SHOTBB bursts, NIS on/off, sharpen on/off), so FG was the cause.
+- Menu HUD corners by join order (ports 0+2 no longer share a corner). HUD shots seen: in level, loading, shop, Stats, Save.
+- VOLUME SLIDERS (c901f64): sndcat.h (tools/hdaudio/sndcat.py <game>) = hash -> group for 1222 bank sounds; new keys
+  GT_VOLVOICE GT_VOLENEMY GT_VOLHIT GT_VOLMAGIC GT_VOLAMB GT_VOLUI, GT_VOLANN now without HD audio too; group 8 tunes
+  follow GT_VOLMUSIC. Tested: all at 0 = silent but movies (GT_WAVDUMP). Rows seen in RECOMP SETTINGS > AUDIO.
+- NOTE: test runs write G:\Project Gauntlet\settings.ini (untracked scratch); a menu route that presses right changes it.
+- Waiting: the user's approval to install (backup exe, install_copy.py). Nothing pushed.

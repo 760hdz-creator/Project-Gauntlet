@@ -3357,3 +3357,4 @@ Zips extracted at (session temp folder) bug_20261221_003222 (stutter) and ..._00
   NO reply posted on GitHub #17; ask the user before posting.
 - Pushed earlier tonight: e543680 on origin/forge/github (gate FG fix, HUD, volume sliders). Installed exe = that
   build (install_copy.py), settings.ini has GT_FRAMELOG=1. No release.
+- 2026-12-21: replied on GitHub #13 (portraits fixed, in the next HD texture pack update); issue left OPEN. Text: job tmp reply13.md.

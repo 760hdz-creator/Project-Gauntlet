@@ -3380,3 +3380,11 @@ Zips extracted at (session temp folder) bug_20261221_003222 (stutter) and ..._00
   the user's settings (HD textures, GT_FX=3 ...) it is the black notched ring of the report. With the patch the portal stays complete in
   both. Why black: the enhanced lighting still darkens the floor under the hidden portal (inferred from the shape, not traced); any
   other object the game hides this way could show the same. Installed backup: gauntlet.exe.bak-2026-12-21.
+- RELEASED v0.2.21 (2026-12-21 about 10:50 AM, GitLab + forge + GitHub, tag v0.2.21 = 820bcc1): HD audio, volume sliders, HD Content
+  page, #17 portal, gore stutter. Notes out/notes0221.md, hashes out/sha0221.txt, all 9 downloads match. Linux + Android kit via
+  G:\gt-old\wsl_rel0221.sh + wsl_pkg0221.sh (old kit: dist/_cache/android-kit-0220). GitHub #17 answered (out/reply17_1221.md) and
+  CLOSED. #7 (wish list) stays open. The 10 unpushed commits were rewritten before the push (a local path in STATE.md), so older notes
+  may name hashes that are gone. Homepage card v0.2.21 deployed.
+  - TESTED: zip --prepare into out/inst_test/d0221 (85 s, exe built, portal patch in it; not started). Oracle 864 pass / 49 fail /
+    177 skip (863 / 54 / 173 before; the known failures). Linux and Android compile.
+  - NOT TESTED: setup / update run, Linux and Android game run, a long real fight with Gore on.

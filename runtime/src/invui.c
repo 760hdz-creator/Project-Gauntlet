@@ -2879,6 +2879,11 @@ static struct {
                               * ships only the font and the Gothic art) only while the Gothic panels can be drawn:
                               * every other screen keeps the game's own HUD (see draw_hud) */
 } g_hud;
+/* The frame in which draw_hud last drew our player panels on a screen without a level (shop, its Stats page, the
+ * level-end pages): the game's own panel pieces there (key and potion icons, their counts, "LV 99") lay half under
+ * ours and showed beside it (user: a potion clipped into the HUD in the shop). */
+static uint32_t g_hud_menu_frame;
+static int hud_menu_panels(void) { return g_hud.own && g_hud_menu_frame && g_hud_menu_frame + 2 >= g_frame_id; }
 
 static const struct { uint32_t base, stride, n; } kHudBlits[] = {
     { 0xBCD860u, 24, 6 }, { 0xBCD780u, 48, 12 }, { 0xBCDB40u, 32, 8 }, { 0xBCDBC0u, 16, 4 },
@@ -2967,6 +2972,13 @@ static void hud_init(ID3D11Device *dev) {
 /* MBDrawBlits (94490), before each visible blit: 1 = do not draw it (it belongs to a player's HUD). */
 int invui_hud_hide_blit(uint32_t blit) {
     if (!g_hud.ready) return 0;
+    if (g_hud.log && RD32(VA_GAME_MODE) != 0x4010u) {   /* GT_HUDLOG=1: blits low on menu screens, once each */
+        static uint32_t seen[64]; static int n;
+        int y = (int16_t)RD16(blit + 0xAu), x = (int16_t)RD16(blit + 8u), dup = 0;
+        uint32_t key = RD32(blit + 4) ^ ((uint32_t)x << 16) ^ (uint32_t)y;
+        for (int i = 0; i < n; i++) dup |= seen[i] == key;
+        if (!dup && n < 64 && y >= 5000 && g_frame_id > 2000) { seen[n++] = key; LOG("[hud] menu blit %08X tex %08X x %d y %d w %u h %u f%u\n", blit, RD32(blit + 4), x, y, RD16(blit + 0x10), RD16(blit + 0x12), g_frame_id); }
+    }
     for (int port = 0; port < 4; port++)
         for (size_t g = 0; g < sizeof kHudBlits / sizeof kHudBlits[0]; g++)
             for (uint32_t i = 0; i < kHudBlits[g].n; i++)
@@ -2989,6 +3001,17 @@ static int hud_band_active(void) {
 
 int invui_hud_hide_temp(uint32_t blit) {
     static int logged;
+    /* Shop, Stats and level-end pages: the game's key and potion icons under the frames (temporary blits, 320 x 298
+     * at y 6029, x 160 / 2040 for player 1) stuck out beside our panel (user: "a potion kinda clipped into the HUD") */
+    if (RD32(VA_GAME_MODE) != 0x4010u && hud_menu_panels() && (int16_t)RD16(blit + 0xAu) >= 5900 && RD16(blit + 0x10u) <= 800)
+        return 1;
+    if (g_hud.log && g_hud.ready && RD32(VA_GAME_MODE) != 0x4010u) {   /* GT_HUDLOG=1: temp blits low on menu screens */
+        static uint32_t seen[96]; static int n;
+        int y = (int16_t)RD16(blit + 0xAu), x = (int16_t)RD16(blit + 8u), dup = 0;
+        uint32_t key = RD32(blit + 4) ^ ((uint32_t)x << 16) ^ (uint32_t)y;
+        for (int i = 0; i < n; i++) dup |= seen[i] == key;
+        if (!dup && n < 96 && y >= 5000) { seen[n++] = key; LOG("[hud] menu temp %08X tex %08X x %d y %d w %u h %u col %08X f%u\n", blit, RD32(blit + 4), x, y, RD16(blit + 0x10), RD16(blit + 0x12), RD32(blit + 0x1C), g_frame_id); }
+    }
     if (!hud_band_active()) return 0;
     int y = (int16_t)RD16(blit + 0xAu);
     if (g_hud.log && logged < 80) {
@@ -3001,6 +3024,11 @@ int invui_hud_hide_temp(uint32_t blit) {
 
 int invui_hud_hide_quad(uint32_t q) {
     static int logged;
+    if (g_hud.log && g_hud.ready && RD32(VA_GAME_MODE) != 0x4010u && g_frame_id > 3000) {   /* GT_HUDLOG=1: quads on menu screens */
+        static int mn;
+        if (mn < 40) { mn++; LOG("[hud] menu quad %08X: %08X %08X %08X %08X %08X %08X %08X %08X %08X f%u\n", q, RD32(q), RD32(q + 4), RD32(q + 8), RD32(q + 12),
+            RD32(q + 16), RD32(q + 20), RD32(q + 24), RD32(q + 28), RD32(q + 32), g_frame_id); }
+    }
     if (!hud_band_active()) return 0;
     if (g_hud.log && logged < 80) {
         logged++;
@@ -3018,12 +3046,12 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
     read_guest_cstr(str, s, sizeof s);
     if (!s[0]) return 0;
     if (g_hud.log) {
-        static uint32_t seen[160]; static int n;
+        static uint32_t seen[600]; static int n;
         uint32_t h = (uint32_t)y * 2654435761u ^ x;
         for (const char *q = s; *q; q++) h = (h ^ (uint8_t)*q) * 16777619u;
         int dup = 0;
         for (int i = 0; i < n; i++) dup |= seen[i] == h;
-        if (!dup && n < 160) { seen[n++] = h; LOG("[hud] text mode %X x %d y %d [%s] f%u menu %d\n", RD32(VA_GAME_MODE), (int)x, (int)y, s, g_frame_id, g_hud.menu); }
+        if (!dup && n < 600) { seen[n++] = h; LOG("[hud] text mode %X x %d y %d [%s] f%u menu %d\n", RD32(VA_GAME_MODE), (int)x, (int)y, s, g_frame_id, g_hud.menu); }
     }
     if (RD32(VA_GAME_MODE) == 0x4010u && (int)x == -256 && (int)y >= 20 && (int)y <= 60) {
         /* the level title the game slides in at the top after a load ("Tower", "Courtyard"): kept for the centre
@@ -3064,6 +3092,11 @@ int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) {
         if (ty >= 336 && ty <= 362 && g_hud.on_menus) {
             for (int port = 0; port < 4; port++)
                 if (g_hud.seen[port] + 2 >= g_frame_id) return 1;
+        }
+        if (ty >= 296 && hud_menu_panels()) {   /* the old panel's counts and "LV 99" beside our panel (prompts stay) */
+            int digits = 1;
+            for (const char *q = s; *q; q++) if (*q < '0' || *q > '9') digits = 0;
+            if (digits || !strncmp(s, "LV", 2)) return 1;
         }
         return 0;
     }
@@ -3467,6 +3500,7 @@ static void goth_cfg(void) {
     e = getenv("GT_HUDLIQUID"); g_goth_cfg.liquid = !(e && *e == '0');
     e = getenv("GT_HUDLOW"); g_goth_cfg.low = !(e && *e == '0');
 }
+static int g_goth_menu;   /* draw_hud: this frame's Gothic panels are on a shop / menu screen (draw_hud_gothic places them) */
 static int goth_ready(void) { return g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin; }
 
 static void goth_tex(ID3D11ShaderResourceView *srv, float vx, float vy, float vw, float vh, int flip, float r, float g, float b, float a) {
@@ -3488,11 +3522,20 @@ static void draw_hud_gothic(const int active[4]) {
     t_last = now;
     if (g_goth_cfg.liquid) t_anim = fmodf(t_anim + dt, 600.0f);
     if (g_ui.scale <= 0) return;
-    const float k0 = 480.0f / 1080.0f, k = k0 * 0.84f * g_goth_cfg.scale, A = g_goth_cfg.alpha;   /* 100% = 361 x 143 pixels at 1080 lines (user: a little smaller) */
+    const float k0 = 480.0f / 1080.0f, A = g_goth_cfg.alpha;
+    float k = k0 * 0.84f * g_goth_cfg.scale;   /* 100% = 361 x 143 pixels at 1080 lines (user: a little smaller) */
     const float L = (0.0f - g_ui.ox) / g_ui.scale, R = ((float)g_ui.bb_w - g_ui.ox) / g_ui.scale;
     const float T = (0.0f - g_ui.oy) / g_ui.scale, B = ((float)g_ui.bb_h - g_ui.oy) / g_ui.scale;
     const float mx = 14.0f * k0, my = 8.0f * k0;   /* close to the corner, clear of the boss bar in the middle */
     g_goth.frame = g_frame_id;
+    if (g_goth_menu) {
+        /* Shop and level-end screens: the game's frames end at about line 401 of 480 (measured); the panels go into
+         * the band under them, player 1 bottom left, player 2 bottom right, made smaller if the band is lower than
+         * the panel (at 16:9 about 87% of the 130% size), never below half the size. */
+        g_hud_menu_frame = g_frame_id;
+        float kfit = (B - 402.0f - 2.0f * my) / GOTH_H;
+        if (kfit < k) k = kfit > k * 0.5f ? kfit : k * 0.5f;
+    }
     /* Tests only: GT_HUDFAKE=1 fills the empty corners with the first player's data (layout of four panels with one
      * pad), GT_HUDCORNER=n moves every player n corners on (player 1 in a bottom corner), GT_HUDHPTEST=percent shows
      * that much health. */
@@ -3501,7 +3544,7 @@ static void draw_hud_gothic(const int active[4]) {
     int first = -1;
     for (int port = 3; port >= 0; port--) if (active[port]) first = port;
     for (int port = 0; port < 4; port++) {
-        int corner = (port + shift) & 3;
+        int corner = g_goth_menu ? 2 + (port & 1) : (port + shift) & 3;   /* menus: bottom corners */
         if (!active[port] && !(fake && first >= 0)) { g_goth_pl[port].init = 0; continue; }
         uint32_t pl = VA_PLAYERS + (uint32_t)(active[port] ? port : first) * PLAYER_STRIDE;
         int mir = corner & 1;
@@ -3705,6 +3748,14 @@ static void draw_hud(void) {
         /* Gothic player panels: only where the state is certain (a 3D scene, players joined, nobody in the shop) and
          * the art is there; every other screen, and any doubt, keeps the Classic panels. */
         gothic = g_goth_cfg.style && goth_ready() && !g_hud.menu && !shop && !show_empty && n >= 1 && g_ui.scale > 0;
+        /* The shop, its Stats page and the level-end pages (one or two players): the Gothic panels too, in the
+         * empty strips beside the game's frames (user: the Classic panel there looked bad, the game's potion stuck
+         * out beside it). Character select and name entry (no player has a class yet... they type into the panel)
+         * keep the Classic panel: only screens reached from a level or the Tower. */
+        g_goth_menu = 0;
+        if (!gothic && g_goth_cfg.style && goth_ready() && !show_empty && n >= 1 && n <= 2 && g_ui.scale > 0 &&
+            (shop || (g_hud.menu && (RD32(VA_GAME_MODE) == 0x4012u || RD32(VA_GAME_MODE) == 0x4010u))))
+            gothic = g_goth_menu = 1;
         if (!gothic && edge && !g_hud.menu && !shop && !show_empty && n >= 1 && n <= 2 && g_ui.scale > 0) {
             static const int kSl[4] = { 0, 1, 3, 4 };
             const float m = 6.0f, left = (0.0f - g_ui.ox) / g_ui.scale + m, right = ((float)g_ui.bb_w - g_ui.ox) / g_ui.scale - m;
@@ -3719,7 +3770,11 @@ static void draw_hud(void) {
     if (centre < 0 || cgen != g_rs_gen) { cgen = g_rs_gen; const char *e = getenv("GT_HUDCENTRE"); centre = !(e && *e == '0');
         e = getenv("GT_RADAR"); radar = e && *e == '1'; }
     int boss_on = !g_hud.menu && hud_boss_live();
-    int no_centre = gothic && !centre && !radar && !boss_on;
+    /* The setting applies under the Gothic panels and on the screens without a level (the shop, its Stats page and
+     * the level-end pages showed the box with it hidden: user); the Classic bar in a level keeps its middle piece. */
+    int any_shop = 0;
+    for (int port = 0; port < 4; port++) any_shop |= active[port] && RD32(VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE + OFF_PL_SHOP_STATE) == 7;
+    int no_centre = !centre && !radar && !boss_on && (gothic || g_hud.menu || any_shop || RD32(VA_GAME_MODE) != 0x4010u);
     static int hud_on = -1, hgen; if (hud_on < 0 || hgen != g_rs_gen) { hgen = g_rs_gen; const char *e = getenv("GT_HUDSHOW"); hud_on = !(e && *e == '0'); }
     if (!hud_on && !g_hud.menu) {   /* GT_HUDSHOW=0: no panels and no box during play; story captions stay */
         if (g_hud.cap_frame + 1 >= g_frame_id && g_hud.cap_n) {

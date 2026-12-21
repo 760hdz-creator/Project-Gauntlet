@@ -3298,3 +3298,9 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - VIRUSTOTAL of that 2 MB program (34fe75fd..., 2026-12-20): 2/69 = Microsoft Trojan:Win32/Wacatac.C!ml, SecureAge "Malicious". Trapmine
   and the "obfuscated" tag are gone, Microsoft is NOT: the archive inside was not its (only) reason. Next: false-positive report to
   Microsoft (https://www.microsoft.com/wdsi/filesubmission, owner's sign-in) for the file that is really released; long term: code signing.
+
+### 2026-12-20 7:25 PM: roster portraits, 43 of 57 drawn
+- Drawings in out/portrait/gpt/roster/NN.png; placed textures in out/hdpack_roster (roster_place.py); approval sheet out/portrait/roster_sheet.png. Status per index in out/portrait/roster.tsv.
+- The user's corrections: tigress = half-tiger feminine face, human body, tiger arms, tail from the lower back (03 redone, then 19/47/67 from it). Falconess = real falcon head, no helmet. Knights 43/49/82 are DIFFERENT men with their own gear (great helm + round shield / dark-skinned crusader with sun shield / Viking with horns), not blue recolours. Monster groups (hyena jester, tigress, falconess, ogre, unicorn, jackal) are true recolours in the originals.
+- ChatGPT hit its usage limit at 7:20 PM (back at 11:12 PM). Left: valkyrie 60 68, dwarf 46 54 89, wizard 50 61 86, archer 62 66, minotaur 56 (waiting for the user's own fixed picture) 70 71 81.
+- Nothing installed. Install still has the earlier rejected Medusa/yellow-jester portraits (73,35,33,79,57).

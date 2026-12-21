@@ -3307,3 +3307,14 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
 - 7:35 PM: minotaur 56 = the user's final picture (placed). User: valkyrie shields wrong (60 floating, 55 missing); all valkyries wear a shield on the back with a strap. Fix queue for 11:12 PM is at the end of out/portrait/roster.tsv.
 - 8:35 PM: all 57 roster portraits drawn and placed in out/hdpack_roster (roster_place.py, holes 0.004-0.058). Sheet out/portrait/roster_sheet.png. User fixes applied: valkyries hold the shield strapped to the left forearm like green 44; wizards all hold blue 52's short twisted claw wand; blue dwarf 46 huge beard + rounded T-visor helm; knights are different men. Waiting for the user's approval before install (back up first). Rejected drafts kept as gpt/roster/*_rejected/_stick/_noshield/etc.
 - 8:45 PM: user approved; installed 65 select textures (out/hdpack_portrait 8 + out/hdpack_roster 57) into C:\Games\Project Gauntlet\textures. Old files backed up in C:\Games\Project Gauntlet\textures_bak_roster_2026-12-20 (65). All copies byte-checked. Not checked on the real select screen (no test run without asking).
+
+### 2026-12-20 evening: user bug zips 201011 (shop HUD) / 201917 (A6 gates flicker) / stutters; then volume sliders
+- LOG + STUTTER SUSPECT: the install had the CONSOLE dev exe (plain cp at 5:56 PM, rule broken again): no out\gauntlet.log
+  (both bug zips carried the 12:10 AM log), console LOG writes can hitch. Fix = install with out/install_copy.py (memory note).
+- HUD commit a24ea4b: Gothic panels on shop / Stats / level-end pages (g_goth_menu, band under the frames, line 401 of 480),
+  GT_HUDCENTRE=0 there too, game's key/potion temp blits (y 6029, w 320) + counts/"LV" text hidden (hud_menu_panels).
+  Seen on the Stats page (out/shots_stE). Route out/input_statspage.txt (A1, exit, HD shop B = Stats page).
+- New test aid GT_SHOTTO=N (no shots after frame N; bursts with GT_SHOT=1). Route out/input_a6.txt (A1 -> hub -> A6),
+  GT_TELEPORT=-46.73,1.42,6.18,55 = the user's gate spot.
+- GATES: with GT_FG=2 + GT_FGTEST, our made frames lose the gate's upright back bars and their gold tips (also FX=0,
+  HDR=0, MVSEQ=0, IPFXREDO=1); IPSAME is fine. Not yet proven to be what the user sees (GT_SHOT misses NIS/sharpen/FG).

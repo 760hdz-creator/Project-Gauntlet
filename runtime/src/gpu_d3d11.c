@@ -6417,6 +6417,9 @@ static void flip_impl(uint32_t addr) {
     if (shot_bb < 0) { const char *e = getenv("GT_SHOTBB"); shot_bb = e && *e == '1'; }
     static int shot_from = -1;
     if (shot_from < 0) { const char *e = getenv("GT_SHOTFROM"); shot_from = e ? atoi(e) : 0; }   /* GT_SHOTFROM=N: no shots before frame N */
+    static int shot_to = -1;   /* GT_SHOTTO=N: none after frame N (a burst of every-frame shots) */
+    if (shot_to < 0) { const char *e = getenv("GT_SHOTTO"); shot_to = e ? atoi(e) : 0x7FFFFFFF; }
+    if ((int)frame_no > shot_to) shot_every = 0;
     if (s && shot_every > 0 && frame_no % shot_every == 0 && (int)frame_no >= shot_from && !shot_bb) screenshot(s);
     if (s) {
         present_surface(s);

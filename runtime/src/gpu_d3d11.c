@@ -1981,6 +1981,7 @@ static void stain_epoch_check(void) {
 }
 /* ---- the floor under the marks ---- */
 #define CAP_BOX 48
+#define CAP_AGAIN 8         /* marks that ask again in one frame: the others wait a frame, so they do not all come at once every second */
 #define CAP_TRI 20000
 typedef struct { float c[3], r; } CapBox;
 static struct { uint32_t frame; int nb, nt, full, nd; CapBox b[CAP_BOX]; float lo[CAP_BOX], (*t)[9]; short dr[CAP_TRI]; } g_cap;   /* t: level triangles in the world */
@@ -2001,10 +2002,11 @@ static void gore_cap_begin(void) {
         if (k == g_cap.nb) gore_want(g_drop[i].p, 9.0f);
         g_drop[i].fresh = k < CAP_BOX ? 2 : 1;
     }
+    int again = 0;
     for (int i = 0; i < g_stain_n + g_spot_n; i++) {
         GoreMark *m = i < g_stain_n ? &g_stain[i] : &g_spot[i - g_stain_n];
         if (m->tries < 0) m->tries = -m->tries - 1;                       /* asked, but the frame drew no blood */
-        if (g_cap.nb < CAP_BOX && gore_asks(m)) { gore_want(m->p, m->size * m->len * 1.5f + 1.0f); m->tries = -m->tries - 1; }   /* < 0: asked in this frame */
+        if (g_cap.nb < CAP_BOX && gore_asks(m) && (m->tries < 4 || again++ < CAP_AGAIN)) { gore_want(m->p, m->size * m->len * 1.5f + 1.0f); m->tries = -m->tries - 1; }   /* < 0: asked in this frame */
     }
 }
 /* render camera 0: the world -> the view space of the game's vertices (gore_draw_stains) */
@@ -2066,11 +2068,45 @@ static void gore_cap_draw(int topo, const KVertex *v, uint32_t nv, const uint32_
 /* how far from the enemy's floor a surface may be and still get its blood: down a 45 degree slope or a step, up only a
  * gentle slope (blood does not climb onto a ledge or the next step) */
 static int gore_reach(float dy, float dist) { return dy <= 0.3f + dist * 0.6f && -dy <= 1.0f + dist * 1.1f; }
+/* The frame's triangles by place (seen from above), so that a look at one place does not go through all of them: marks x
+ * triangles x triangles was 160 ms a frame after a long fight, once a second. */
+#define CELL_N 64
+static struct { float x0, z0, w; int from[CELL_N * CELL_N + 1], *ids, cap, ok; float (*box)[4]; } g_cell;   /* box: least x, z, most x, z (a little wider) */
+static int cell_at(float d) { return d <= 0 ? 0 : d >= CELL_N * g_cell.w ? CELL_N - 1 : (int)(d / g_cell.w); }
+static void gore_cells(void) {
+    g_cell.ok = 0;
+    if (!g_cap.nt || (!g_cell.box && !(g_cell.box = malloc(CAP_TRI * sizeof *g_cell.box)))) return;
+    float x1 = -1e9f, z1 = -1e9f; g_cell.x0 = g_cell.z0 = 1e9f;
+    for (int i = 0; i < g_cap.nt; i++) {
+        const float *t = g_cap.t[i]; float *b = g_cell.box[i];
+        b[0] = fminf(t[0], fminf(t[3], t[6])); b[1] = fminf(t[2], fminf(t[5], t[8])); b[2] = fmaxf(t[0], fmaxf(t[3], t[6])); b[3] = fmaxf(t[2], fmaxf(t[5], t[8]));
+        float pad = 0.01f + 0.004f * fmaxf(b[2] - b[0], b[3] - b[1]);       /* gore_floor's own tolerance reaches a little over the edges */
+        b[0] -= pad; b[1] -= pad; b[2] += pad; b[3] += pad;
+        g_cell.x0 = fminf(g_cell.x0, b[0]); g_cell.z0 = fminf(g_cell.z0, b[1]); x1 = fmaxf(x1, b[2]); z1 = fmaxf(z1, b[3]);
+    }
+    g_cell.w = fmaxf(fmaxf(x1 - g_cell.x0, z1 - g_cell.z0) / CELL_N, 0.01f);
+    memset(g_cell.from, 0, sizeof g_cell.from);
+    for (int pass = 0; pass < 2; pass++) {                                    /* count, then fill */
+        for (int i = 0; i < g_cap.nt; i++) {
+            const float *b = g_cell.box[i];
+            int xa = cell_at(b[0] - g_cell.x0), xb = cell_at(b[2] - g_cell.x0), za = cell_at(b[1] - g_cell.z0), zb = cell_at(b[3] - g_cell.z0);
+            for (int z = za; z <= zb; z++) for (int x = xa; x <= xb; x++) if (pass) g_cell.ids[--g_cell.from[z * CELL_N + x]] = i; else g_cell.from[z * CELL_N + x]++;
+        }
+        if (pass) break;
+        for (int c = 1; c <= CELL_N * CELL_N; c++) g_cell.from[c] += g_cell.from[c - 1];   /* each cell's end; the fill walks it back to its start */
+        int all = g_cell.from[CELL_N * CELL_N];
+        if (all > g_cell.cap) { int *n = realloc(g_cell.ids, (size_t)(all + all / 2) * sizeof *n); if (!n) return; g_cell.ids = n; g_cell.cap = all + all / 2; }
+    }
+    g_cell.ok = 1;
+}
 /* The floor at x, z near height y (as seen from a wound cx, cz): the highest level surface there. 0 = none. */
 static int gore_floor(float x, float z, float cx, float cz, float y, float *out) {
-    float dist = sqrtf((x - cx) * (x - cx) + (z - cz) * (z - cz)), best = -1e9f;
-    for (int i = 0; i < g_cap.nt; i++) {
-        const float *t = g_cap.t[i];
+    float dist = sqrtf((x - cx) * (x - cx) + (z - cz) * (z - cz)),  best = -1e9f;
+    if (!g_cell.ok) return 0;
+    int at = cell_at(z - g_cell.z0) * CELL_N + cell_at(x - g_cell.x0);
+    for (int j = g_cell.from[at]; j < g_cell.from[at + 1]; j++) {
+        const float *t = g_cap.t[g_cell.ids[j]], *bx = g_cell.box[g_cell.ids[j]];
+        if (x < bx[0] || x > bx[2] || z < bx[1] || z > bx[3]) continue;
         float d = (t[5] - t[8]) * (t[0] - t[6]) + (t[6] - t[3]) * (t[2] - t[8]);
         if (fabsf(d) < 1e-5f) continue;
         float a = ((t[5] - t[8]) * (x - t[6]) + (t[6] - t[3]) * (z - t[8])) / d, b = ((t[8] - t[2]) * (x - t[6]) + (t[0] - t[6]) * (z - t[8])) / d, g = 1 - a - b;
@@ -2086,8 +2122,9 @@ static int gore_floor(float x, float z, float cx, float cz, float y, float *out)
 static void gore_fit(GoreMark *m, float (*out)[10], int max) {
     float sx = m->size * m->len, sz = m->size, cover = 0, rr = sx + sz;
     static float got[FIT_P][10]; static int src[FIT_P]; int n = 0, over = 0;
-    for (int i = 0; i < g_cap.nt; i++) {
-        const float *t = g_cap.t[i];
+    for (int i = 0; i < g_cap.nt && g_cell.ok; i++) {
+        const float *t = g_cap.t[i], *bx = g_cell.box[i];
+        if (bx[0] > m->p[0] + rr || bx[2] < m->p[0] - rr || bx[1] > m->p[2] + rr || bx[3] < m->p[2] - rr) continue;
         float lo = fminf(t[1], fminf(t[4], t[7])), hi = fmaxf(t[1], fmaxf(t[4], t[7]));
         if (fminf(t[0], fminf(t[3], t[6])) > m->p[0] + rr || fmaxf(t[0], fmaxf(t[3], t[6])) < m->p[0] - rr ||
             fminf(t[2], fminf(t[5], t[8])) > m->p[2] + rr || fmaxf(t[2], fmaxf(t[5], t[8])) < m->p[2] - rr) continue;
@@ -2098,7 +2135,8 @@ static void gore_fit(GoreMark *m, float (*out)[10], int max) {
         if (steep && hi - lo > 1.6f) { if (g_caplog && m->tries <= 1 && fabsf(t[0]-m->p[0]) + fabsf(t[2]-m->p[2]) < 3) LOG("[cap] fit %.1f %.1f %.1f: wall %.2f..%.2f\n", m->p[0], m->p[1], m->p[2], lo, hi); continue; }
         int dup = 0;                                        /* the same triangle drawn twice (a second layer of texture) */
         for (int k = 0; k < n && !dup; k++) {
-            const float *q = g_cap.t[src[k]]; int eq = 1;
+            const float *q = g_cap.t[src[k]], *qb = g_cell.box[src[k]]; int eq = 1;
+            if (fabsf(qb[0] - bx[0]) + fabsf(qb[1] - bx[1]) + fabsf(qb[2] - bx[2]) + fabsf(qb[3] - bx[3]) > 0.1f) continue;
             for (int a = 0; a < 3 && eq; a++) { int f = 0; for (int b = 0; b < 3; b++) if (fabsf(q[b * 3] - t[a * 3]) + fabsf(q[b * 3 + 1] - t[a * 3 + 1]) + fabsf(q[b * 3 + 2] - t[a * 3 + 2]) < 0.02f) f = 1; eq = f; }
             dup = eq && src[k] != i;
         }
@@ -2174,6 +2212,7 @@ static void gore_cap_end(void) {
     if (!g_cap.nb || g_cap.frame != frame_no) return;
     LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0);
     if (gore_seek) gore_seek_end();
+    gore_cells();
     for (int i = 0; i < DROP_MAX; i++) {
         if (!g_drop[i].land || g_drop[i].fresh != 2) continue;
         g_drop[i].fresh = 0;
@@ -2194,10 +2233,10 @@ static void gore_cap_end(void) {
         m->next = g_gore_t + (m->tries < 4 ? 0.0 : 1.0);
         gore_fit(m, pool ? g_fit_p[k] : g_fit_s[k], pool ? FIT_P : FIT_S);
     }
-    g_cap.nb = 0;
+    int nb = g_cap.nb; g_cap.nb = 0;
     {   static int lg = -1; static double worst; if (lg < 0) lg = getenv("GT_GORELOG") != NULL;   /* the floor work's cost */
         QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf); double ms = (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart;
-        if (lg && ms > worst) { worst = ms; LOG("[gore] f%u floor work %.2f ms (%d triangles), the most so far\n", frame_no, ms, g_cap.nt); } }
+        if (lg && (ms > worst || ms > 8)) { if (ms > worst) worst = ms; LOG("[gore] f%u floor work %.2f ms (%d marks, %d triangles), worst %.2f\n", frame_no, ms, nb, g_cap.nt, worst); } }
 }
 
 /* once per frame: the clock, and the drops that reached the floor */

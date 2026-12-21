@@ -3544,7 +3544,9 @@ static void draw_hud_gothic(const int active[4]) {
     int first = -1;
     for (int port = 3; port >= 0; port--) if (active[port]) first = port;
     for (int port = 0; port < 4; port++) {
-        int corner = g_goth_menu ? 2 + (port & 1) : (port + shift) & 3;   /* menus: bottom corners */
+        int nth = 0;   /* menus: bottom corners, the first playing player left, the second right (ports 0 and 2 too) */
+        for (int q = 0; q < port; q++) nth += active[q] != 0;
+        int corner = g_goth_menu ? 2 + (nth & 1) : (port + shift) & 3;
         if (!active[port] && !(fake && first >= 0)) { g_goth_pl[port].init = 0; continue; }
         uint32_t pl = VA_PLAYERS + (uint32_t)(active[port] ? port : first) * PLAYER_STRIDE;
         int mir = corner & 1;

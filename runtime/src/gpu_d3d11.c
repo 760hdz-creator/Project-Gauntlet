@@ -5906,6 +5906,26 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
         if ((uint32_t)o->base + o->nv > top) top = (uint32_t)o->base + o->nv;
     }
     if (!top) return 0;
+    {   /* GT_IPLOG=2: draws whose in-between vertices sit far from both of their places (debug, every 30th frame) */
+        static int lg2 = -1;
+        if (lg2 < 0) { const char *e = getenv("GT_IPLOG"); lg2 = e && atoi(e) == 2; }
+        if (lg2 && hist && !same && frame_no % 30 == 0) {
+            int shown = 0;
+            for (uint32_t i = 0; i < g_ip.n && shown < 40; i++) {
+                const IpOp *o = &g_ip.op[i];
+                if (o->clear || o->rt != s || !o->persp || o->mv0 < 0) continue;
+                float big = 0; int n1 = 0, n2 = 0;
+                for (uint32_t k = 0; k < o->nv; k++) {
+                    const float *p = g_ip.pos[o->base + k], *e = pq[o->mv0 + k];
+                    n1 += e[3] == 1; n2 += e[3] == 2;
+                    float d = sqrtf((p[0] - e[0]) * (p[0] - e[0]) + (p[1] - e[1]) * (p[1] - e[1]) + (p[2] - e[2]) * (p[2] - e[2]));
+                    if (d > big) big = d;
+                }
+                if (big > 1.5f) { shown++; LOG("[ip2] f%u op %u nv %u ni %u matched %d camera %d: biggest move %.2f, srv %p, view %.1f %.1f %.1f\n", frame_no, i, o->nv, o->ni, n1, n2, big, (void *)o->srv[0],
+                                             g_ip.pos[o->base][0], g_ip.pos[o->base][1], g_ip.pos[o->base][2]); }
+            }
+        }
+    }
     {   /* GT_IPLOG=1: every frame, how far the vertices moved */
         static int lg = -1;
         if (lg < 0) lg = getenv("GT_IPLOG") != NULL;

@@ -178,17 +178,26 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
     for (uint32_t i = 0; i < f->n; i++) {
         Rec *r = &f->r[i], *best = NULL;
         if (hist) {
-            float e[3], bd = 16;                                          /* at most 4 units from where the camera move puts it */
+            float e[3], e0[3], bd = 16;                                   /* at most 4 units from where the camera move puts it */
+            const float *v0 = f->q[r->v0];
             for (int k = 0; k < 3; k++) e[k] = A[k * 3] * r->mean[0] + A[k * 3 + 1] * r->mean[1] + A[k * 3 + 2] * r->mean[2] + b[k];
+            for (int k = 0; k < 3; k++) e0[k] = A[k * 3] * v0[0] + A[k * 3 + 1] * v0[1] + A[k * 3 + 2] * v0[2] + b[k];
+            /* The distance of the middles, or of the first vertices if that is more: two equal quads crossed in an X (the
+             * Dungeon gate's bars and their gold tips, A6) share their middle, so each found the other one; half way between
+             * two crossed quads is a sliver, and the bars vanished from every in-between frame (user: "the gates seem to be
+             * flickering"; GT_IPLOG=2 showed them moving 8.3 units with the camera standing still). */
+            #define MV_DIST(q) ({ const float *w0 = o->q[(q)->v0]; \
+                float dx = (q)->mean[0] - e[0], dy = (q)->mean[1] - e[1], dz = (q)->mean[2] - e[2], dm = dx * dx + dy * dy + dz * dz; \
+                float ax = w0[0] - e0[0], ay = w0[1] - e0[1], az = w0[2] - e0[2], d0 = ax * ax + ay * ay + az * az; dm > d0 ? dm : d0; })
             for (int j = o->head[r->key & (HASH - 1)]; j >= 0; j = o->r[j].next) {
                 Rec *q = &o->r[j];
                 if (q->key != r->key || q->used || q->nv != r->nv) continue;
-                float dx = q->mean[0] - e[0], dy = q->mean[1] - e[1], dz = q->mean[2] - e[2], d = dx * dx + dy * dy + dz * dz;
+                float d = MV_DIST(q);
                 if (d < bd) { bd = d; best = q; }
             }
             if (best && bd >= 1e-4f && seq && follow && follow < o->n && &o->r[follow] != best) {
                 Rec *q = &o->r[follow];
-                float dx = q->mean[0] - e[0], dy = q->mean[1] - e[1], dz = q->mean[2] - e[2], d = dx * dx + dy * dy + dz * dz;
+                float d = MV_DIST(q);
                 if (q->key == r->key && !q->used && q->nv == r->nv && d < 16) { best = q; bd = d; st->reorder++; }
             }
             {   /* A far partner is trusted only when it is the next strip in draw order. Measured in a crowd of equal enemies (the

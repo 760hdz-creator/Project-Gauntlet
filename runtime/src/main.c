@@ -274,7 +274,11 @@ uint32_t gt_frame_need(void) {
         if (on && last != prev_last) {
             uint32_t iv = last - prev_last, b8 = iv / 10 > 7 ? 7 : iv / 10;
             hist[b8]++; prev_last = last;
-            if (iv >= 70 && iv < 100000) LOG("[frame] long frame %u ms (wait %u, t0 %u last %u)\n", iv, due - last, t0, last);
+            if (iv >= 70 && iv < 100000) {
+                void gpu_frame_times(int us[3]); int ft[3]; gpu_frame_times(ft);   /* the frame before this one's end: its flip came first */
+                LOG("[frame] long frame %u ms (wait %u, t0 %u last %u); renderer: lock wait %d ms, draws %d ms, flip %d ms\n", iv, due - last, t0, last,
+                    ft[0] / 1000, ft[1] / 1000, ft[2] / 1000);
+            }
             uint32_t now = (uint32_t)(sched_now_100ns() / 10000);
             if (due > now && due - now > maxw) maxw = due - now;
             if (++n == 120) {

@@ -6634,14 +6634,25 @@ static void vblank_impl(void) {
 
 static SRWLOCK gpu_lock = SRWLOCK_INIT;
 
+/* GT_FRAMELOG=1: where a frame's time goes, for the [frame] long frame lines (main.c): microseconds spent waiting for this lock
+ * and inside the draws / clears and the flip, summed since the last flip; gpu_frame_times hands out the last full frame's. */
+static int ft_on = -1; static LARGE_INTEGER ft_f; static int64_t ft_acc[3], ft_last[3];   /* lock wait, draws + clears, flip */
+static int64_t ft_now(void) { LARGE_INTEGER n; QueryPerformanceCounter(&n); return n.QuadPart * 1000000 / ft_f.QuadPart; }
+static int ft_enabled(void) { if (ft_on < 0) { ft_on = getenv("GT_FRAMELOG") != NULL; QueryPerformanceFrequency(&ft_f); } return ft_on; }
+void gpu_frame_times(int us[3]) { for (int i = 0; i < 3; i++) us[i] = (int)ft_last[i]; }
+#define FT_LOCKED(slot, body) do { if (!ft_enabled()) { AcquireSRWLockExclusive(&gpu_lock); body; ReleaseSRWLockExclusive(&gpu_lock); break; } \
+    int64_t t0 = ft_now(); AcquireSRWLockExclusive(&gpu_lock); int64_t t1 = ft_now(); body; int64_t t2 = ft_now(); \
+    ft_acc[0] += t1 - t0; ft_acc[slot] += t2 - t1; ReleaseSRWLockExclusive(&gpu_lock); } while (0)
+
 void gpu_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
-    AcquireSRWLockExclusive(&gpu_lock); draw_impl(topo, v, nv, idx, ni); ReleaseSRWLockExclusive(&gpu_lock);
+    FT_LOCKED(1, draw_impl(topo, v, nv, idx, ni));
 }
 void gpu_clear(uint32_t flags) {
-    AcquireSRWLockExclusive(&gpu_lock); clear_impl(flags); ReleaseSRWLockExclusive(&gpu_lock);
+    FT_LOCKED(1, clear_impl(flags));
 }
 void gpu_flip(uint32_t addr) {
-    AcquireSRWLockExclusive(&gpu_lock); flip_impl(addr); dc_gen++; ReleaseSRWLockExclusive(&gpu_lock);
+    FT_LOCKED(2, (flip_impl(addr), dc_gen++));
+    if (ft_on > 0) { memcpy(ft_last, ft_acc, sizeof ft_last); memset(ft_acc, 0, sizeof ft_acc); }
 }
 void gpu_vblank(void) {
     AcquireSRWLockExclusive(&gpu_lock); vblank_impl(); dc_gen++; ReleaseSRWLockExclusive(&gpu_lock);

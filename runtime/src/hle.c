@@ -271,6 +271,10 @@ void x86_hook(X86Context *c, uint32_t va) {
         return;
     }
     if (va == 0x87770) {   /* Tower/Sumner state machine: state [137C0C], speech timer/id, trigger cam [134218..24] */
+        {   /* GT_TOWERSTATE=state:seconds (test): put the Tower state machine into that state once, after that many seconds */
+            static int st = -2; static double at; if (st == -2) { const char *e = getenv("GT_TOWERSTATE"); st = -1; if (e) { st = atoi(e); const char *k = strchr(e, ':'); at = k ? atof(k + 1) : 0; } }
+            if (st >= 0 && sched_now_100ns() / 1e7 >= at) { WR32(0x137C0C, (uint32_t)st); LOG("[sumner] test: state set to %X\n", st); st = -1; }
+        }
         static uint32_t last[4] = {~0u};
         uint32_t cur[4] = {RD32(0x137C0C), RD32(0x137BFC), RD32(0x134218), RD32(0xBD4D60)};
         if (memcmp(cur, last, sizeof cur)) {
@@ -318,6 +322,12 @@ void x86_hook(X86Context *c, uint32_t va) {
             cgen = g_rs_gen;
             const char *e = getenv("GT_SHARDS"); sh = e ? (int)strtol(e, NULL, 16) : 0;
             e = getenv("GT_RUNES"); ru = e ? (int)strtol(e, NULL, 16) : 0;
+        }
+        {   /* GT_RUNENEW=<hex> (test): rune bits found in this game (+0x366E), as if picked up in the level just played */
+            static int rn = -1; if (rn < 0) { const char *e = getenv("GT_RUNENEW"); rn = e ? (int)strtol(e, NULL, 16) : 0; }
+            if (rn && va == 0x85CA0)
+                for (uint32_t p = 0xBB4F60; p < 0xBB4F60 + 4 * 0x6140; p += 0x6140)
+                    if (RD32(p + 0xE8)) WR16(p + 0x366E, (uint16_t)(RD16(p + 0x366E) | rn));
         }
         int m = va == 0x85E20 ? sh : ru;
         if (m)

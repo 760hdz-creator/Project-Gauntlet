@@ -3329,3 +3329,31 @@ Static recompilation of **Gauntlet: Dark Legacy (Xbox, USA)** to PC.
   follow GT_VOLMUSIC. Tested: all at 0 = silent but movies (GT_WAVDUMP). Rows seen in RECOMP SETTINGS > AUDIO.
 - NOTE: test runs write G:\Project Gauntlet\settings.ini (untracked scratch); a menu route that presses right changes it.
 - Waiting: the user's approval to install (backup exe, install_copy.py). Nothing pushed.
+
+### 2026-12-21 ~1 AM: PAUSED for the night (user). Two new bug zips, both open
+Zips extracted at (session temp folder) bug_20261221_003222 (stutter) and ..._004109 (issue 17).
+- STUTTER (levelA3, 1427 s in, windowed build, so NOT the console exe: tell the user that earlier guess was wrong):
+  long frames ~160 ms about every 1.07 s, only after ~1150 s of play (clusters 1188-1222 = A3 start, 1405-1424 at
+  -59.04,7.98,16.47). [help] 89720 fires every 2 s all game: not related. Draw count not related (6000 draws ran clean).
+  Not reproduced: 2 min standing at the spot (route out/input_a3.txt = realm A to pad 0103; A3 is the 4th level:
+  A1, A6 (pad 0101), A2, A3), nor A6 with the user's full settings at 2560x1440.
+  LEADING SUSPECT (not yet measured in a fight): gore floor refit, gpu_d3d11.c gore_cap_begin/gore_cap_end/gore_fit.
+  A mark with cover < 0.97 asks again once a second up to 40 tries (gore_asks, m->next = +1.0 s), up to CAP_BOX 48
+  marks in one frame; gore_fit scans all g_cap.nt (<= 20000) triangles per mark AND calls gore_floor (another full
+  scan) for each nearby non-steep triangle = O(marks x near x nt). Fits: periodic 1 s, grows with blood after long
+  fights, user has GT_GORE=3. Measured so far only light (GT_STAINTEST=step in A1: worst 2.5 ms). NEXT: measure in a
+  big fight (GT_GORELOG worst floor work), then fix: limit marks refit per frame (spread), stop asking when cover
+  stops improving, build a per-frame grid of g_cap triangles for gore_floor. Second, weaker suspect: hle.c pad_mask
+  XInputGetState on empty ports once a second.
+  NEW (uncommitted -> committed WIP): GT_FRAMELOG long-frame lines now add "renderer: lock wait / draws / flip" ms
+  (gpu_d3d11.c FT_LOCKED, gpu_frame_times; main.c). Should go to the user's install with the fix.
+- ISSUE 17 (GitHub, reopened by reporter LoudSwordfish): after a first runestone, the rune-placing animation on return
+  to the Tower leaves the portal at the circle's centre black until reload. User's log: speech 0x64 timer 3, trigcam 2
+  from 1923.7, Tower state 0x16 -> 0x17 (states print in HEX). Not reproduced: GT_RUNES=1, GT_RUNENEW=1 + A1 then hub,
+  GT_TOWERSTATE=0x10 / 0x16 (0x16 falls straight to 0x17 -> 0: needs data). The shard loop at 87C1x (bits 1..8) is NOT
+  the rune path. NEXT (max 2 runs, then park): log every writer of 137C0C with guest return address / trace the
+  speech 0x64 setter; once black: test g_cull_pad off first (reporter says "since the fix"), then stale tex memo / HD
+  texture cache. Test aids added in hle.c (GT_RUNENEW, GT_TOWERSTATE): test only, do not ship as features.
+  NO reply posted on GitHub #17; ask the user before posting.
+- Pushed earlier tonight: e543680 on origin/forge/github (gate FG fix, HUD, volume sliders). Installed exe = that
+  build (install_copy.py), settings.ini has GT_FRAMELOG=1. No release.

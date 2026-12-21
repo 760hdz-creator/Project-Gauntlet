@@ -1,11 +1,12 @@
-"""Download the HD texture pack and the HD movies into an installed game (what the launcher's "Download the HD pack"
-button runs).
+"""Download the HD texture pack, the HD movies and the HD audio into an installed game (what the launcher's "Download the
+HD pack" button runs).
 
-usage: python -I tools/gt_hdget.py --root <install dir> [--textures] [--movies]
+usage: python -I tools/gt_hdget.py --root <install dir> [--textures] [--movies] [--audio]
        python -I tools/gt_hdget.py --root <install dir> --zip <pack zip> --as textures|movies
   --textures -> <root>/textures (the folder the game's HD texture loader reads by default) and <root>/hud (the HD HUD
                 art of the texture pack: bar*.png, font.png, font.txt)
   --movies   -> <root>/movies   (the folder the game's HD movie loader reads by default)
+  --audio    -> <root>/hdaudio.pak (one file, not a zip: checked, then put next to the game, replacing an older one)
   --zip      -> a pack zip the player already has (the launcher's "Zip..." buttons), unpacked the same way. --as says
                 which pack the player picked it for: a zip of the other kind, or of neither, is refused before a file
                 of it is written, so textures and movies cannot end up in each other's folder.
@@ -27,10 +28,12 @@ import zipfile
 
 FOLDER = "https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6"
 PARTS = {
-    "textures": ("1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S", "ProjectGauntlet-HD-Textures.zip", 2774624420,
-                 "d66a60be9f52eef904ab99ea7d4580884dc4f4afc3f7b5fbc9a68d1ab8188d3b", ".png"),
+    "textures": ("1Fw5XknPl3NoOdebmZufM8w3chaTyDw7S", "ProjectGauntlet-HD-Textures.zip", 2816427802,
+                 "7ccc41bdd46a56a4611a772785c830c19a729e2ba6ae64ab6389b8eb80eb8ba8", ".png"),
     "movies": ("1e6ukBTBzfJ_wTZJhGUMHcaGHAJVuqvyD", "ProjectGauntlet-HD-Movies.zip", 1781689780,
                "e9de7d719a65eb98638c0b54888f992d2addde7597bbd169c124accc6d4a7185", ".gtm"),
+    "audio": ("1sJeRZAmqfaOQxJkfhDAuomAJ9nrw0uSa", "hdaudio.pak", 1974353926,
+              "77a9f144125a87e6733fb2e4c15b87f0dbcec236daa168ab09083df9a987d7ba", ".pak"),
 }
 URL = "https://drive.usercontent.google.com/download?id=%s&export=download&confirm=t"
 BY_HAND = "Get %s in a browser from " + FOLDER + " and unpack it into the game's folder."
@@ -153,6 +156,7 @@ def main():
     ap.add_argument("--root", required=True)
     ap.add_argument("--textures", action="store_true")
     ap.add_argument("--movies", action="store_true")
+    ap.add_argument("--audio", action="store_true")
     ap.add_argument("--zip")
     ap.add_argument("--as", dest="kind", choices=("textures", "movies"))
     a = ap.parse_args()
@@ -181,9 +185,9 @@ def main():
         n = unpack(a.kind, a.zip, root, PARTS[a.kind][4])
         print("DONE: %s %d" % (a.kind, n), flush=True)
         return
-    want = [p for p in ("textures", "movies") if getattr(a, p)]
+    want = [p for p in ("textures", "movies", "audio") if getattr(a, p)]
     if not want:
-        fail("Nothing chosen (--textures, --movies).")
+        fail("Nothing chosen (--textures, --movies, --audio).")
     work = os.path.join(root, "build", "hdget")
     os.makedirs(work, exist_ok=True)
     for part in want:
@@ -191,7 +195,7 @@ def main():
         path = os.path.join(work, name)
         have = os.path.getsize(path) if os.path.exists(path) else 0
         free = shutil.disk_usage(root).free
-        need = (size - have) + size + (1 << 28)          # the rest of the zip, its files unpacked, a little room
+        need = (size - have) + (0 if part == "audio" else size) + (1 << 28)   # the rest of the zip, its files unpacked, a little room
         if free < need:
             fail("Not enough room on the disk for the HD %s: %s free, %s needed." % (part, gb(free), gb(need)))
         step("%s: starting the download (%s)" % (part, gb(size)))
@@ -200,6 +204,10 @@ def main():
             os.remove(path)
             fail("%s is not the file this version of the game expects (damaged, or a newer upload). It was deleted; "
                  "try again, or update the game." % name)
+        if part == "audio":                              # one file: it goes next to the game as it is
+            os.replace(path, os.path.join(root, name))
+            print("DONE: audio 1", flush=True)
+            continue
         n = unpack(part, path, root, ext)
         os.remove(path)
         print("DONE: %s %d" % (part, n), flush=True)

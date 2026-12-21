@@ -627,17 +627,18 @@ static void UnpackHdZip(std::wstring zip, bool movies) {
 static void GetHdPack(bool movies) {
     g_error.clear();
     std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_hdget.py\" --root \"" +
-                       g_instDir + L"\" --textures" + (movies ? L" --movies" : L"");
+                       g_instDir + L"\" --textures" + (movies ? L" --movies --audio" : L"");   // Yes: the whole pack
     std::wstring err;
-    bool tex = false;
+    bool tex = false, aud = false;
     int code = RunLines(cmd, g_instDir, [&](const std::string& l) {
         if (!l.compare(0, 3, "## ")) PostStatus(L"HD pack: " + Widen(l.substr(3)) + L"...");
         else if (!l.compare(0, 7, "ERROR: ")) err = Widen(l.substr(7));
         else if (!l.compare(0, 14, "DONE: textures")) tex = true;
+        else if (!l.compare(0, 11, "DONE: audio")) aud = true;
     });
-    bool ok = code == 0 && tex;
+    bool ok = code == 0 && tex && (!movies || aud);
     if (!ok) g_error = err.empty() ? L"The HD pack download failed." : err;
-    PostMessageW(g_wnd, WM_APP_HDGET, ok, (tex ? 1 : 0) | (movies ? 2 : 0));
+    PostMessageW(g_wnd, WM_APP_HDGET, ok, (tex ? 1 : 0) | (movies ? 2 : 0) | (aud ? 4 : 0));
 }
 
 // ---- NVIDIA DLSS: tools\gt_nvget.py takes NVIDIA's own files out of NVIDIA's Streamline release into <install>\nvidia ----
@@ -1864,10 +1865,10 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_HD_GET: {
         if (g_worker.joinable()) { HdWork(L"Please wait: the launcher is still busy."); return true; }
         int r = MessageBoxW(h, L"Download the HD pack for Project Gauntlet?\n\n"
-                               L"Yes: HD textures and HD movies (4.5 GB to download, 4.5 GB on the disk).\n"
-                               L"No: HD textures only (2.7 GB).\n\n"
+                               L"Yes: HD textures, HD movies and HD audio (6.6 GB to download, 6.6 GB on the disk).\n"
+                               L"No: HD textures only (2.8 GB).\n\n"
                                L"They come from the project's Google Drive folder and go into the textures and movies "
-                               L"folders next to the game. A download that breaks off goes on when you press the button again.",
+                               L"folders and hdaudio.pak next to the game. A download that breaks off goes on when you press the button again.",
                             kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
         if (r != IDYES && r != IDNO) return true;
         EnableWindow(g_hdGetBtn, FALSE);
@@ -2113,9 +2114,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 SetWindowTextW(g_hdMov, (g_instDir + L"\\movies").c_str());                                    // the movies folder next to the game
                 SetOn(ID_HD_MOVIES, true);
             }
+            if (lp & 4) {                                                                                       // hdaudio.pak next to the game
+                SetWindowTextW(g_hdAud, L"");
+                SetOn(ID_HDA_USE, true);
+            }
             SaveSettings();
             UpdateHdStatus();
             UpdateHdMovStatus();
+            UpdateHdAudStatus();
             HdWork(lp == 2 ? L"HD movies ready." : lp == 1 ? L"HD textures ready." : L"HD pack ready.");
         } else {
             HdWork(L"The HD pack could not be set up.");

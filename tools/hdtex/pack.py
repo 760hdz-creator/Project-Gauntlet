@@ -1,6 +1,8 @@
 """Build the HD pack from its layers: one zip with a flat "textures" folder, and optionally one with the HD movies.
 
-usage: python tools/hdtex/pack.py <out folder> --layers out/hdpack_fx out/hdpack_gen out/hdpack [--movies out/hdmovies]
+usage: python tools/hdtex/pack.py <out folder> --layers out/hdpack_fx out/hdpack_gen out/hdpack --hud <install>/hud [--movies out/hdmovies]
+The HD HUD art (--hud: bar.png, bar_arc.png, bar_iron.png, font.png, font.txt) goes into the textures zip's hud/ folder:
+tools/gt_hdget.py unpacks it to <install>/hud.
 The first layer that has a texture wins, as with GT_HDTEX=a;b;c. Only texture files (hash names, *.png) are taken;
 a file with PNG metadata stops the build. Zip entries carry a fixed date and no owner.
 """
@@ -42,6 +44,7 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--layers', nargs='+', required=True)
     ap.add_argument('--movies')
+    ap.add_argument('--hud', required=True, help='folder with the HD HUD art')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     pick = {}
@@ -52,7 +55,8 @@ def main():
                 pick[f] = os.path.join(d, f)
                 n += 1
         print('%s: %d textures' % (d, n))
-    jobs = [('ProjectGauntlet-HD-Textures.zip', [(p, 'textures/' + f) for f, p in sorted(pick.items())])]
+    hud = [(os.path.join(a.hud, f), 'hud/' + f) for f in ('bar.png', 'bar_arc.png', 'bar_iron.png', 'font.png', 'font.txt')]
+    jobs = [('ProjectGauntlet-HD-Textures.zip', [(p, 'textures/' + f) for f, p in sorted(pick.items())] + hud)]
     if a.movies:
         mv = sorted(f for f in os.listdir(a.movies) if f.endswith('.gtm') and not f.endswith('_old.gtm'))
         jobs.append(('ProjectGauntlet-HD-Movies.zip', [(os.path.join(a.movies, f), 'movies/' + f) for f in mv]))

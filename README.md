@@ -1,5 +1,10 @@
 <div align="center">
 
+<!-- Trailer. First line: GitLab and the forge. Second line: GitHub, which only plays videos uploaded to GitHub (it ignores the zero size). -->
+<video src="https://gitlab.com/-/project/88982713/uploads/a7ded195a7c0a960a5ed2e57dd2d7814/Project_Gauntlet_Trailer.mp4" controls width="100%"><img src="https://gitlab.com/-/project/88982713/uploads/a7ded195a7c0a960a5ed2e57dd2d7814/Project_Gauntlet_Trailer.mp4" alt="Project Gauntlet trailer" width="100%"></video>
+
+<video src="https://github.com/user-attachments/assets/d2f7fe60-79e7-4eda-be32-1c2e189957b8" width="0" height="0"></video>
+
 <img src="docs/images/icon.png" width="160" alt="Project Gauntlet icon">
 
 # Project Gauntlet

@@ -11,7 +11,7 @@
 [![Download the latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
 <a href="https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest"><img src="https://git.8gramlabs.com/badge/8gramlabs/Project-Gauntlet/downloads.svg" alt="Downloads"></a>
 
-[![HD pack (optional)](https://img.shields.io/badge/HD%20pack-textures%20%2B%20movies%20%2B%20audio-1e88e5?style=for-the-badge&logo=googledrive&logoColor=white)](#hd-pack)
+[![HD pack (optional)](https://img.shields.io/badge/HD%20pack-characters%20%2B%20textures%20%2B%20movies%20%2B%20audio-1e88e5?style=for-the-badge&logo=googledrive&logoColor=white)](#hd-pack)
 
 [![Windows](https://img.shields.io/badge/Windows-supported-0078D6?logo=windows&logoColor=white)](#install)
 [![Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=black)](#linux)
@@ -66,11 +66,16 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 ## Features
 
-**New in 0.2.21**
+**New in 0.2.22**
 
-- **HD audio.** The game's sounds and music, remastered. Part of our free [HD pack](#hd-pack).
-- **New character portraits.** All 65 portraits on the select screen, redrawn. Also in the HD pack.
-- **More volume sliders.** Set hero voices, enemies, weapons, magic, ambience, menus and the announcer one by one.
+- **Choose your familiar.** From level 30, ask Sumner in the Tower and pick any of the eight. [How](#your-familiar)
+- **HD characters.** 56 new 3D models: all 14 characters in all four colours. Part of our free [HD pack](#hd-pack).
+- **Buttons for every player.** Each of the 4 players can set their own.
+- **Spells light up the room** (with [better lighting](#lighting-and-effects) on).
+- **Speed powerup in the shop.**
+- **Launcher:** works with a controller, and adds the game to Steam with one button.
+
+![Sumner's menu with the new Familiar entry, and the picker](docs/images/familiar_menu.jpg)
 
 **The game**
 
@@ -82,16 +87,18 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 **Optional extras**
 
-- [HD pack](#hd-pack): textures, movies and audio.
+- [HD pack](#hd-pack): characters, textures, portraits, movies and audio.
 - [Better lighting](#lighting-and-effects), ray tracing, fog, reflections and motion blur.
 - [Frame generation and HDR](#frame-generation-and-hdr).
 - AMD FSR and NVIDIA DLSS upscaling.
 - Gore: blood that stays on the floor.
-- Cheats: god mode, max level, all characters and more.
+- Cheats: god mode, max level, all characters, levels filled as for 4 players and more.
 
 ## Pictures
 
 Our HD pack next to the original.
+
+![Warrior, Valkyrie, Wizard and Archer: original on top, HD characters below](docs/images/hd_characters.jpg)
 
 <details>
 <summary><b>All 65 new portraits</b></summary>
@@ -188,9 +195,10 @@ it would contain the game: your PC makes it from your own copy. Keep `android\si
 
 ## HD pack
 
-Free and optional, 6.6 GB together:
+Free and optional, 8.1 GB together:
 
 - **HD textures:** 21,959 textures, 4 times sharper, with the new character portraits.
+- **HD characters:** 56 new 3D models, all 14 characters in all four colours.
 - **HD movies:** 36 movies, 4 times sharper.
 - **HD audio:** remastered sounds and music.
 
@@ -199,7 +207,7 @@ download stops, click it again and it goes on.
 
 **By hand:** Google Drive limits downloads per day. If the button says so, get the files from the
 [Google Drive folder](https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6) in your browser. Unpack
-the two zips into the game's folder and put `hdaudio.pak` there too.
+the three zips into the game's folder and put `hdaudio.pak` there too.
 
 The **HD Content** page shows what is on and working. Turn HD audio on or off in the game under **Recomp Settings > Audio**.
 
@@ -217,7 +225,11 @@ The **HD Content** page shows what is on and working. Turn HD audio on or off in
 | | F11: fullscreen |
 | | F12: save a [bug report](#reporting-a-bug) |
 
-Xbox, PlayStation, Switch Pro, 8BitDo and most other controllers work. Change the buttons under **Recomp Settings > Controls**.
+Xbox, PlayStation, Switch Pro, 8BitDo and most other controllers work. Change the buttons under **Recomp Settings > Controls**: pick a player, each of the 4 players has their own buttons.
+
+The Windows launcher works with a controller too: D-pad or left stick moves, A chooses, B goes back.
+
+**Steam (Windows):** click **ADD TO STEAM** in the launcher, then restart Steam.
 
 **Move the camera:** hold L3, then use the right stick to move and LT / RT to zoom. L3 + both triggers resets it.
 
@@ -238,10 +250,17 @@ An item only uses up its time while it is on.
 
 **Shop**
 
-Up to 4 players can shop at once. Buy items, raise your stats for 1000 gold each, or sell anything you carry. The buttons
+Up to 4 players can shop at once. Buy items (the speed powerup too), raise your stats for 1000 gold each, or sell anything you carry. The buttons
 are shown on screen.
 
-Want the old menus back? Turn on **Classic inventory** in the launcher.
+<a id="your-familiar"></a>
+
+**Your familiar**
+
+From level 30 a hero has a familiar. Walk up to Sumner in the Tower and pick **Familiar** in his menu to choose any of the eight. It still grows
+at level 80, its shots are as strong as before, and the choice is saved with your character.
+
+Want the old menus back? Turn on **Classic inventory** in the launcher (Sumner's menu then has no **Familiar** entry).
 
 <a id="online-play-beta"></a>
 
@@ -277,9 +296,9 @@ others say "next start".
 | Effects | Lighting, materials, reflections, fog, motion blur, colours |
 | Gameplay | HUD, item wheel, gore, achievements |
 | Audio (in the game) | HD audio and all volume sliders |
-| HD Content | HD textures, movies and audio |
+| HD Content | HD textures, characters, movies and audio |
 | Controls | Buttons and keys |
-| Cheats | God mode, max level, max gold, all gates, all shards and runes, all characters, normal item timers in boss fights |
+| Cheats | God mode, max level, max gold, all gates, all shards and runes, all characters, normal item timers in boss fights, levels filled as for 4 players |
 
 Not sure what your PC can handle? Click **Auto-detect now** in the launcher.
 
@@ -438,7 +457,7 @@ This is an unofficial fan project. It isn't made, approved or supported by the o
   share game files here. Those issues will be closed.
 - **No piracy.** This project doesn't help anyone get the game.
 - **Android:** the APK holds your own game files. Please don't share it.
-- **Our HD pack** (textures, movies and audio) is a free community pack, made by enlarging, redrawing and remastering the
+- **Our HD pack** (characters, textures, movies and audio) is a free community pack, made by enlarging, redrawing and remastering the
   game's own art and sound, partly with AI tools. It does nothing without your own copy of the game.
 - **Screenshots** in `docs/images/` come from the author's own copy of the game and are only here to show progress.
 - **Rights holders:** if you have a concern, please open an issue or contact the maintainer, and it will be handled quickly.

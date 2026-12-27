@@ -3388,3 +3388,2037 @@ Zips extracted at (session temp folder) bug_20261221_003222 (stutter) and ..._00
   - TESTED: zip --prepare into out/inst_test/d0221 (85 s, exe built, portal patch in it; not started). Oracle 864 pass / 49 fail /
     177 skip (863 / 54 / 173 before; the known failures). Linux and Android compile.
   - NOT TESTED: setup / update run, Linux and Android game run, a long real fight with Gore on.
+
+### 2026-12-21 night: HD PLAYER MODELS IN THE GAME (loader works; uncommitted, not pushed, not installed)
+- User request: "build the new character models with the new portraits and add all the stuff that's missing" = (1) loader,
+  (2) portraits steer the look, (3) all colours / classes, tier gear. (1) is DONE as a first version, (2) (3) not started.
+- RESULT: the HD Warrior (pass j) walks in the Tower hub with the game's animation and light, the original axe in its
+  hand, 60.0 fps (run hdm10, LOD1 = 24,778 triangles). Our bone matrices equal sDrawGeom's (difference <= 2e-6, logged
+  by GT_HDMLOG=1). Pictures: out/shots_hdm10.
+- New files: runtime/src/hdmesh.c + hdmesh.h (read the header comment: design), tools/hdchar/bl_gtm.py (hd.blend ->
+  <models>/players/<cls>/<variant>.gtm + <variant>_<n>.png, format "GTM2" in its docstring).
+  Changed: nv2a.c (events in push buffer order, tagged draws go to hdm_pb_draw), gpu_d3d11.c (gpu_hdm_texture,
+  gpu_hdm_draw, hdm_tex in get_texture), hdtex.c/.h (hdtex_load_file), lift.py (hdm_node after A8D60 in A9190, bracket
+  of pbDrawObject A4AB0 and pbTreeTraverse A9260 call sites), x86rt.h, oracle.c (stubs), hle.c (GT_TESTCLASS).
+- How it works in one line: the game's body part draws are tagged by push buffer address ([[0xD0170]] = D3D put
+  pointer), not drawn, and give state + light; at the end of pbTreeTraverse one CPU-skinned mesh goes through
+  draw_impl with a copy of the Kelvin registers and its own texture. So every renderer effect sees a normal draw.
+- Facts found: D3D device = [0xD0170], put pointer at +0 (C63E0 = reserve push space). A1690 + A18D0 = view (3x4 rows
+  at B885A0) x node matrix (row vectors); node matrix of the node being drawn = 0x150FB0 + [0x151FB0] * 0x40 after A8D60
+  (node in esi in A9190). Vertex out = (x, y, -(z - [14ECC8] * [115028])). Vertex light = ambient 150B00 + colour 150AD0
+  x clamp(n . (150B10, 150B20, 150B30)). Player root node +0x74, tree: child +0x78, sibling +0x7C (28 nodes, Warrior).
+  ROOT_PELVIS has weight and no object: its node = tree parent of a child bone's node.
+- Env: GT_HDMODEL=<dir> (default "models" next to the exe; no folder = off), GT_HDMODEL=0, GT_HDMODEL_LOD=0..2
+  (default 1), GT_HDMLOG=1. Test models: out/models (war/yel00 and a copy as yel90).
+- TEST RUN RECIPE (the select screen cursor did not follow scripted stick presses reliably: 5 runs lost on it):
+  GT_TESTCLASS=0 holds player 1's class (0 war .. 7 jes, 8+ secret). Command:
+  out/hud_test_run.py <tag> gauntlet.exe out/hud 1280 720 88 GT_TESTCLASS=0 GT_MAXLEVEL=0 GT_CRYSTALS=1 GT_VPADAT=2
+  GT_INPUT=@out/input_hubwar.txt GT_SHOT=60 GT_SHOTFROM=3000 GT_HDMODEL=out/models  (walks in the hub from ~66 s).
+  With GT_MAXLEVEL=1 the model is tier 90 (yel90).
+- NOT DONE / NOT TESTED in the loader: select screen models (SEL banks, another load path), hit flash pass (coded: second
+  state copy, not seen), see-through / fade (sorted pass, coded, not seen), 4 players, FX on (GT_FX, smooth normals, ray
+  tracing, frame generation: all untested with the mesh), level run, Linux / Android build (hdmesh.c uses CreateThread,
+  GetFileAttributesA, _stricmp), a settings entry, packaging of models, memory release of unused meshes, tier gear
+  objects (helmet etc. of yel90 still draw as originals over the HD body: by design for now), normal / ORM maps (only
+  base colour is loaded), LOD choice by distance.
+- NEXT: (2) portrait as reference in hd_redraw.py (check for IP-Adapter SDXL in the Hugging Face cache; models are
+  offline), (3) a class-independent batch (pass e recipe: one closed surface) over the other variants, then per-class
+  pieces. Each new model: bl_gtm.py, then a hub run with GT_TESTCLASS.
+- 2026-12-21 11:55 PM, plan for (2) and (3), agreed with nobody yet (my proposal):
+  - The 57 roster portraits (out/portrait/gpt/roster/NN.png, list out/portrait/roster.tsv, sheet roster_sheet.png) are
+    full-body paintings in action poses: they cannot be projected onto a model. Use: reference picture (IP-Adapter
+    SDXL "plus vit-h") in hd_redraw.py, so face, hair, gear and palette of the four A-pose views follow the portrait
+    while the tile ControlNet keeps the original layout. Download started in the background:
+    out/hdm_dl/get_ipadapter.py -> Hugging Face cache (h94/IP-Adapter, about 3.4 GB), log out/hdm_dl/get_ipadapter.log.
+    To do: `--ref <portrait> --ref-scale 0.5` in hd_redraw.py (pipe.load_ip_adapter("h94/IP-Adapter",
+    subfolder="sdxl_models", weight_name="ip-adapter-plus_sdxl_vit-h.safetensors", image_encoder_folder=
+    "models/image_encoder")), first test = Warrior YEL00 with portrait 04/07/18/84 (find which is yellow: the one with
+    the yellow sash and dreadlocks), compare sheet against ref_hd_j.
+  - Roster index -> game variant is NOT recorded: the roster is the select screen (16 classes x 4 colours, 57 drawn).
+    Build that table first (portrait texture keys are in roster.tsv; SEL banks in game/PLAYERS/SEL*).
+  - (3) order: Warrior BLU/RED/GRE with the pass j recipe, then one class-independent recipe (pass e: closed surface)
+    for the 7 other classes x 4 colours at tier 00, secrets after. Tiers: bl_retex.py paint first, gear geometry last.
+    About 12 minutes of GPU per model + a look at each; nothing here is batch-safe yet.
+- 2026-12-22 12:00 AM: IP-Adapter download DONE (4 files, cache models--h94--IP-Adapter, snapshot 018e4027). Next step = --ref in hd_redraw.py.
+- 2026-12-22 morning: `--ref / --ref-scale / --ref-crop` ADDED to tools/hdchar/hd_redraw.py (IP-Adapter SDXL plus vit-h,
+  offline cache; magenta portrait background -> white, padded square, saved as <out>/_ref.png). Not committed.
+  Test = Warrior YEL00 full figure (ref_original, NOT the bald pass j views), portrait 04 = yellow Warrior
+  (07 blue, 18 green, 84 red). Run script out/hdm_ref/run.sh (prompt + pass g settings: --size 1536 --strength 0.8
+  --cn 0.45 --blur 3 --cfg 7 --correct 0.85), outputs out/hdm_ref/noref, ref0.4, ref0.6, ref0.8; sheets
+  out/hdm_ref/compare_sheet.png and compare_front_closeup.png. 4 runs = about 15 minutes.
+  Seen: no ref = same as pass c. 0.4 = sharper muscles, wavy hair, thin necklace. 0.6 = dreadlocks front and back,
+  yellow neck rings, portrait face, layout kept. 0.8 = REJECT: a face painted on the back of the head, yellow
+  braids, forearm bracers invented. Waiting for the user's choice of scale. Not tested: bald views (--bald) with
+  --ref, where the portrait hair will fight the bald skull; likely needs --ref-crop or the hair-only path.
+- 2026-12-22, later: user chose --ref-scale 0.6. Warrior pass k = CANDIDATE (pass j stays current, nothing replaced):
+  pass j geometry / weights / parts, body texture from portrait-steered views. `Characters/Warrior/work_k/hd.blend`,
+  64,266 / 24,778 / 8,938 triangles (same as j). Not exported to .gtm, no game run, not committed.
+  - Views: out/hdm_ref/run2.sh -> g_ref0.6 (ref_original_g + portrait 04 at 0.6: good face, dreadlocks),
+    run3.sh -> j_ref0.6_body (ref_original_j, bald, `--ref-crop 0,0.27,1,1` = portrait without its head, so no hair
+    grows on the skull; the bald face is bad by itself), then
+    hd_facepaste.py out/hdm_ref/j_ref0.6_body out/hdm_ref/g_ref0.6 W/ref_original_j/frame.json out/hdm_ref/comp_k
+    Full-head portrait on bald views (j_ref0.6) = REJECT (hair strands, garbled side face).
+  - Texture on the pass j mesh (work_j files master.blend, lod0_apose.obj, normal.png, ao.png, weights.npy copied):
+    hd_texture.py W/work_k/lod0_apose.obj out/hdm_ref/comp_k W/ref_original_j/frame.json W/work_k/basecolor_skin.png
+      --size 4096 --orig W/ref_original_j --flat=<pass e boxes> ; hd_scalp.py (hair2) -> basecolor.png ; hd_maps.py W/work_k
+    bl_hd_finish.py G WAR YEL00 A/work_k --base A/work_k/basecolor_yel.png --soften L_ELBO,R_ELBO --soften-it 6
+      --skip TUNIC_FU --pelvis --nobake ; copy hd.blend -> hd_body2.blend ; bl_hd_assemble.py as pass j.
+  - Seen (compare_k/head/head.png, compare_k/full/views.png vs compare_j/views.png): BETTER = sharp muscles, portrait
+    face. DEFECTS = braid strands painted on the forehead and left cheek (from the pasted face's edge), a dark mark on
+    the left shoulder (side view), darker shins that read as boot shafts, hip paint differs under the tunic.
+    SAME = hair part (old smooth hood, NOT dreadlocks: hair shape and hd_hairpaint.py pattern are untouched), tunic,
+    fists (old skin tone: may not match the new skin), no neck rings in the result.
+  - NEXT: user verdict on pass k. If yes: smaller face paste ellipse (--front), dreadlock hair (shape + paint from
+    g_ref0.6 views), fist skin tone, then bl_gtm.py and a hub run (ask first).
+- 2026-12-22 about 8:15 AM: pass k IN THE GAME (hub run hdm11, 60.0 fps, 16 body parts replaced, bone matrix
+  difference 0.000000). Files out/models_k/players/war/yel00.* (out/models still holds pass j). Shots out/shots_hdm11,
+  sheet out/hdm_ref/ingame_j_vs_k.png (top = pass j run hdm10, bottom = pass k) + ingame_j_vs_k_zoom.png.
+  hud_test_run.py MUST be started from the repo root with out/ paths (a start from out/ hangs on the select screen).
+  - Face edge fixed: head of the bald views = old clean pass j head (`ref_comp_j`), then the new face in a smaller
+    ellipse: hd_facepaste.py out/hdm_ref/j_ref0.6_body W/ref_comp_j <frame> out/hdm_ref/comp_k3a --front
+    "-0.40,0.40,4.52,5.50" --side "-0.75,0.65,4.52,5.50" ; hd_facepaste.py comp_k3a g_ref0.6 <frame> comp_k3
+    --front "-0.16,0.13,4.59,4.94" --side "-0.62,-0.36,4.58,4.95". work_k texture is built from comp_k3.
+  - Dreadlocks by paint REJECTED: `hd_hairpaint.py --locks N` (new option, kept) on the flat hair sheet reads as a
+    blotchy hood (`hair3/`, 34 and 15 locks tried). work_k uses the pass j hair (hair2). Locks need geometry
+    (tubes along the hair sheet) : not started.
+  - Still open in pass k: dark mark on the left shoulder, darker shins, faint strands at the jaw, fists flat colour,
+    no neck rings. tools/hdchar changes (hd_redraw.py --ref, hd_hairpaint.py --locks) not committed.
+- 2026-12-22 about 9:10 AM: Warrior BLU00, RED00, GRE00 BUILT with ONE script (about 7 minutes each):
+  `bash out/hdm_ref/build_variant.sh <CLS> <VARIANT> <char folder> <portrait> <hue> <name> "<prompt>" "<neg>"`
+  = closed-surface recipe (pass e) + portrait reference 0.6: bl_refviews, hd_redraw --ref, hd_shape, bl_hd_prepare
+  (Warrior fist grafted), hd_texture, bl_hd_finish, hd_maps --hue/--name, finish --nobake, bl_compare, bl_gtm ->
+  out/models_k/players/war/<variant>.gtm. Portraits: 07 blue, 84 red, 18 green (04 yellow). Hues 235 / 0 / 120.
+  Folders Gauntlet_HD/Characters/Warrior_BLU|RED|GRE (ref_original, ref_hd, master, work, compare). All three look
+  right in compare/views.png and poses.png; sheet out/hdm_ref/warrior_4colours.png (rows YEL pass k, BLU, RED, GRE).
+  - Known: QuadriFlow retopology FAILED on all three ("decimating instead": LOD0 is triangles, 60000 / 22000 / 8000).
+    Fists are the yellow Warrior's shape with a flat brown from the --flat boxes (darker than BLU / RED / GRE skin).
+    Hair is part of the one surface (no rigid hair: the pass j bowed-head stretch can show). RED hd_maps reported
+    54.5 % player-colour texels (hue 0 catches skin): its tint mask is not usable.
+  - In game: BLU00 only, as a TEST in the yellow slot (out/models_blu_test, bl_gtm --variant YEL00; run hdm12, 59.8 fps,
+    16 parts replaced, out/hdm_ref/ingame_blu.png). The colour of a scripted run cannot be chosen yet: GT_TESTCLASS
+    holds the class only; the player's colour field is not found (not +0x08 / +0x0C / +0x10). RED / GRE not run.
+  - A background run was stopped once by Claude Code for low system memory (Hunyuan shape step): run the long
+    steps in the foreground.
+  - NEXT: other classes with build_variant.sh (portrait -> colour per class must be read from the pictures; Valkyrie
+    44 green, 55 yellow, 60 red, 68 blue), a class fist / hand, colour pick for test runs.
+- 2026-12-22 about 9:50 AM: Valkyrie YEL00 / BLU00 / RED00 / GRE00 BUILT with build_variant.sh (portraits 55 / 68 / 60 /
+  44), files out/models_k/players/val/*.gtm, folders Gauntlet_HD/Characters/Valkyrie_<COL>, sheet
+  out/hdm_ref/valkyrie_4colours.png. Not run in the game. Facts: the shield is NOT its own node (it is part of the
+  L_ELBO object; FLAP01..08 = loincloth chain), so it is generated in the one surface and bends a little in poses.
+  hdmesh replaces EVERY node object the .gtm names (bl_gtm.py writes the object of every node, weighted or not): a
+  part left out of the HD mesh would vanish; a `--keep NODE` (blank object name) is needed for rigid originals.
+  Defects: fists = Warrior fist shape, coloured by the --flat boxes (yellow on YEL: they catch the bracers);
+  shield soft; retopology worked on VAL YEL (quads), not checked on the others.
+- 2026-12-22 about 11:00 AM: USER DECISION: HD models must look like the NEW PORTRAITS, not like the original models
+  ("I want to do the portrait look more. I don't want to do the original look."). The build_variant.sh recipe
+  (repaint of the original's views, layout locked) is the WRONG direction: stop that batch. Built with it and kept as
+  fallback only: Warrior x4, Valkyrie x4, Archer YEL / BLU / RED (out/models_k). Wizard YEL = bad (bent elbows confuse
+  the side views, bald head painted as a hood; CFXPGLOW effect card now hidden with HIDE= and kept with bl_gtm --keep).
+  Dwarf / Sorceress use other node names (LEFTU#0 ...; added to bl_refviews APOSE, untested). Knight: bl_refviews
+  shows scattered parts (reader / bind pose problem, not looked at).
+  - Other port looked at (github meathax/gauntletdarkleg, arcade version, no licence: nothing of it may be used):
+    its hero models are private Blender exports shipped only in release zips (heroes/<Class>/<colour>.gdh), made new
+    to their own art and fitted to the game's pose, with cloth / hair as separate authored pieces + physics, held
+    items as attachments. No creation tools published. Same draw method as ours (original parts as hidden proxies).
+  - NEW ROUTE (portrait first): portrait -> A-pose turnaround views of the same character (image generation; the
+    portraits were made in ChatGPT) -> hd_shape.py (Hunyuan3D-2mv) -> bl_hd_prepare / hd_texture / bl_hd_finish
+    (weights from the original's parts, so the new body must be scaled to the original's joints) -> bl_gtm.
+    First test: Warrior YEL00 from portrait 04, compare with pass k.
+  - 11:20 AM: turnaround step BLOCKED. The Chrome file upload refuses files outside the session's folders
+    (G:\Project Gauntlet is not added: needs /add-dir "G:\Project Gauntlet" by the user, or the user makes the
+    turnaround picture in ChatGPT themself). No local image-edit model in the Hugging Face cache (only SDXL, tile
+    ControlNet, IP-Adapter, Hunyuan3D-2mv); card = RTX 4080 SUPER 16 GB. Red Archer build finished (old recipe).
+    Wanted picture per character: same character as the portrait, A pose (arms 40 degrees down, legs slightly
+    apart), no weapon, open hands, front + left side + back + right side, orthographic, even light, plain
+    background, same height in every view -> Gauntlet_HD/Characters/<name>/ref_hd/{front,left,back,right}.png.
+- 2026-12-22 about 10:15 AM (clock times in the two notes above were guesses, about 1 hour late): PORTRAIT-FIRST
+  ROUTE WORKS, first try, Warrior YEL00. The user gave permission to use ChatGPT for this project.
+  - Recipe: (1) white-background copy of the portrait in the session scratchpad (the Chrome upload refuses files in
+    G:\Project Gauntlet), upload to a new ChatGPT chat with the turnaround request (front, exact left profile, back
+    in one row, A pose arms 40 degrees, no weapon, open hands, plain light grey background, no text); about 1 minute.
+    Download with the picture's share button -> download icon (NOT "Copy link": that makes a public link); the file
+    lands in Downloads as <guid>.tmp (it is a PNG). (2) NEW tools/hdchar/hd_turnsplit.py: cuts the sheet into
+    front / left / back (+ right = mirrored left), background keyed by cv2; without --frame = square views for
+    hd_shape.py, with --frame <ref_original/frame.json> = views placed in the original's orthographic frame for
+    hd_texture.py. (3) hd_shape.py <views> -> bl_hd_prepare.py --retopo --lod0 60000 (NO --hands: the generated open
+    hands are good) -> hd_texture.py --size 4096 (no --flat / --orig / --headz) -> bl_hd_finish.py --soften
+    L_ELBO,R_ELBO -> hd_maps.py --hue 52 --name yel -> bl_hd_finish --nobake (base = basecolor.png, the untinted
+    one) -> bl_compare -> bl_gtm to out/models_p.
+  - Folder Gauntlet_HD/Characters/Warrior_P (src/turnaround.png, views, ref_original = copy of Warrior/ref_original,
+    ref_hd, master, work, compare). QuadriFlow worked: 27,095 quads. Height scale 2.72, width 8.8 % wider than the
+    original's frame. Texture: 69.5 % of texels seen by a view.
+  - Result (compare/views.png, poses.png): portrait look: dreadlocks as real geometry, neck rings, arm cloth, sash,
+    fur boots, portrait face. All poses hold. Hub run hdm13 (GT_HDMODEL=out/models_p): 60.0 fps, 16 body parts
+    replaced, 10 more bones; model animates with the axe (sheet out/hdm_ref/warrior_portrait_route.jpg).
+  - Open: upper arm thins when raised overhead; hands are open (the axe sits in an open hand); right view is a
+    mirror (the arm cloth of the right arm is missing from it); hair moves rigidly with the head.
+  - NEXT: same recipe for the other portraits (table of roster numbers above); Dwarf / Sorceress / Knight / Wizard
+    still need their A-pose frame (ref_original) first: only frame.json and the part positions are used now.
+- 2026-12-22 about 10:25 AM: ALL FOUR WARRIORS from their portraits (04 yel, 07 blu, 84 red, 18 gre) with the
+  portrait-first recipe: folders Gauntlet_HD/Characters/Warrior_P, Warrior_BLU_P, Warrior_RED_P, Warrior_GRE_P; game
+  files out/models_p/players/war/{yel00,blu00,red00,gre00}; sheet out/hdm_ref/warrior_4colours_portrait.jpg (sent to
+  the user). Only yel00 was run in game (hdm13). QuadriFlow worked on all four (25,800 - 28,300 quads).
+  - Scripts: out/hdm_ref/portrait_ref.sh <roster number> <name> (white-background portrait copy in the session
+    scratchpad for the upload) and out/hdm_ref/portrait_build.sh <CLS> <VARIANT> <new folder> <folder with
+    ref_original> <hue> <name> (takes the newest .tmp / .png in Downloads as the turnaround sheet; about 4 minutes).
+  - ChatGPT steps per character (about 75 seconds of drawing): open chatgpt.com, find the "Attach photos" file input
+    and the textbox (their refs change at every page load), upload, type the generic turnaround request (text in
+    the yellow Warrior note; generic version says "same face, same hair, same skin tone and build, same clothing,
+    armour, jewellery and colours"), Enter; then the share button at the lower right corner of the picture ->
+    download icon (left of "Copy link"). Send the next character's request BEFORE starting the build: both run at
+    the same time.
+  - NEXT: Valkyrie (44 gre, 55 yel, 60 red, 68 blu; ref_original in Valkyrie_YEL ... _GRE), Archer (02 red, 21 gre,
+    62 blu, 66 yel; ref_original in Archer_YEL, Archer_BLU, Archer_RED; GRE needs bl_refviews first), then Wizard,
+    Dwarf, Sorceress, Knight, Jester (their ref_original / A pose first). Valkyrie: shield is part of L_ELBO; ask for
+    "no shield" or keep it and check the weights.
+- 2026-12-22 about 10:50 AM: USER REPORT "he is not holding his weapon, it's floating; fix it so it doesn't happen
+  for future characters" (yellow portrait Warrior in game). CAUSE (measured): the portrait shape's arms were 18 %
+  longer than the original's and 12 - 15 degrees off, and the hands were open; the game draws the axe with the
+  ORIGINAL R_WRIST bone, so the hand was not where the handle is. FIX, now the default of the portrait recipe:
+  - bl_hd_finish.py NEW --fit-arms <shoulder bone>:<hand bone>,... [--palm f]: about the shoulder joint each arm of
+    LOD0 and master is turned and stretched along its length until the palm lies on the original hand part's
+    centre (blend over the first third of the arm; thickness kept). Runs after hd_texture (the texture is
+    projected on the unfitted shape), and must be given in BOTH finish runs (bake and --nobake). Log line
+    "fit arm ...: palm 2.09 from the shoulder, original hand 1.77 (stretch 0.85), turn 11.7 degrees".
+    --palm = where the grip centre is on the line shoulder -> farthest hand point: 0.96 fists, 0.87 open hands.
+  - Hands must be FISTS in the turnaround ("both hands closed into firm fists, as if each fist grips a thick
+    handle, thumbs wrapped over the fingers"). For the four Warriors the open-hand sheet was edited by ChatGPT
+    ("Edit this image. Change ONLY the hands ..."; old sheet kept as src/turnaround_open.png). FUTURE characters:
+    ask for fists in the first request already.
+  - portrait_build.sh passes the fit (env FIT, default L_SHOULD:L_WRIST,R_SHOULD:R_WRIST; PALM default 0.96).
+    Other classes need their own bone names (Dwarf / Sorceress: LEFTU#0 ... ; find the hand bone with K.build).
+  - Check tool: bl_closeup.py <game> <out> --blends p=<hd.blend> --regions rhand --weapon (axe drawn on R_WRIST).
+    Warrior_P/closeup/rhand.png: the handle goes through the fist in all 6 poses. Hub run hdm15: 60 fps; the axe
+    lies over the LEFT shoulder with the right fist low on the handle (READY pose crosses the body), the handle is
+    partly hidden by the bigger chest from the game camera.
+  - All four Warriors rebuilt with fists + fit: out/models_p/players/war/*.gtm; sheet
+    out/hdm_ref/warrior_4colours_fists.jpg. ChatGPT download: clicking the picture opens a viewer, its download
+    button is the arrow at the top right (1133, 20 at 1288x939); steadier than the share button.
+- 2026-12-22 about 11:20 AM: USER REPORT "for blue the chainmail on his arm is showing skin" + "make sure future
+  characters don't have that same issue". CAUSE: right.png was the MIRRORED left view, so the bare left arm was
+  painted on the outside of the scale-armour right arm (same risk: yellow's arm cloth, green's arm tattoo). FIX:
+  a drawn RIGHT profile per character, src/right.png (ChatGPT: upload the fist turnaround, ask for "the missing
+  fourth view: the RIGHT SIDE view (exact profile, faces to the right of the picture) ... single full-body figure,
+  tall portrait image ... everything on his right side must be visible and correct"). hd_turnsplit.py --names
+  right cuts it (views + ref_hd). portrait_build.sh now STOPS when src/right.png is missing (MIRROR_OK=1 only for
+  a symmetric character). All four Warriors rebuilt with it: out/models_p/players/war/*.gtm, sheet
+  out/hdm_ref/warrior_4colours_rightview.jpg. Per character now 3 ChatGPT pictures: turnaround with FISTS, (no
+  separate fist edit needed when asked at once), right profile.
+  - USER QUESTION about the idle pose (axe over the left shoulder, handle hidden by the bigger chest). Answer
+    given: keep the idle, fix it for HD models only with a runtime pose override of READY (right forearm further
+    forward so the handle clears the chest). NOT STARTED. Next step: find where hdmesh.c gets the bone matrices
+    and which sequence is playing (READY), add an optional per-model pose offset for named bones.
+- 2026-12-22 about 11:45 AM: IDLE / CARRY POSE CHECKED, NO POSE OVERRIDE NEEDED (user had said "do it" to an idle
+  pose override). Evidence: (1) same game frames of pass k (hdm11) and the portrait Warrior with fists + arm fit
+  (hdm15), out/hdm_ref/idle_k_vs_p.png: standing pose seen from the front = the fist holds the handle; the two
+  frames that looked like "axe on the shoulder, no hand" are seen from behind, there the old model hides most of
+  the arm too. (2) bl_closeup.py got new regions body, bodycam, bodycamback, chestcam, chestcamside (upper body with
+  the weapon, the last four from above like the game camera): READY, RUN1, WALK1, IDLE1, IDLE2, IDLE2_LOOP rendered
+  for pass k and the portrait model (out/hdm_ref/carry_pose.png, idle_poses.png, idle_before.png): the right fist
+  is on the handle at the same place as on the original in every one. The Warrior's sequences: READY, IDLE1 (flex
+  with the axe behind the head), IDLE2 / IDLE2_LOOP, WALK1/2, RUN1/2 ... (140 sequences, list via ch.anim_tree.sequences).
+  What remains is looks only: the portrait chest is bigger, so from above the forearm is short between chest and
+  fist. hdmesh.c is draw-only and the game draws the axe itself, so a pose change would need the axe's draw
+  matrix changed too: not done, not needed.
+- 2026-12-22 about 12:45 PM: ALL FOUR VALKYRIES from their portraits (55 yel, 68 blu, 60 red, 44 gre): folders
+  Gauntlet_HD/Characters/Valkyrie_P, Valkyrie_BLU_P, Valkyrie_RED_P, Valkyrie_GRE_P; game files
+  out/models_p/players/val/{yel00,blu00,red00,gre00}; sheet out/hdm_ref/valkyrie_4colours_portrait.jpg (sent to the
+  user). NOT run in the game. Green: QuadriFlow FAILED (decimated LOD0, texture 1.5 M texels instead of 6 M, tint
+  mask 0 %): rebuild it once more or accept.
+  - USER REPORTS on the first yellow build: "This looks bad" (skirt torn open), "her arm is cut out" (upper arm under
+    the chest ruffle), "make sure the shields are not drawn bad on the side pose ... fix this so it doesn't happen
+    again" (red sheet: shield squeezed to an oval in the side view).
+  - CAUSE 1: ChatGPT drew the arms 13 degrees from the body; the game skeleton's A pose (bl_refviews APOSE) is 46
+    degrees. --fit-arms then turns the arms 33 degrees OUTWARD and drags every cloth near the fist with them.
+    FIX A (source): the sheet request now asks for straight arms at 45 degrees with a clear gap to the body (in
+    practice ChatGPT gives about 25; the fit turns 18 - 25 degrees, which holds).
+    FIX B (bl_hd_finish.py fit_arm): only vertices joined to the hand by mesh edges inside the arm zone move (zone:
+    0.9 around the arm axis, not more than 0.4 towards the body below the first 30 % of the arm; a second walk from
+    the forearm takes the inner side of a thick arm up to 0.65; fade at the shoulder so chest cloth stays). Log
+    line "fit arm ...: LOD0 n of m zone vertices belong to the arm" + the two arm directions. skin_weights: an arm
+    vertex takes arm bones only, other vertices never a forearm / hand bone (ARMS list, log "arm masks").
+    Tried and REJECTED: inward limit 0.7 everywhere (skirt torn again), shoulder zone to 40 % (ruffle dragged).
+  - CAUSE 2 (shield): no rule in the request. FIX: fixed shield paragraph (same outline / size / emblem as the
+    portrait, flat on the outside of the left forearm, edge-on in front and back views, face-on and undistorted in
+    the left side view). Look at the side view before a build; ask for "ONE correction: the shield" when wrong.
+    The shield stays part of the one surface (L_ELBO object in the original).
+  - Request texts: out/hdm_ref/turnaround_prompt.txt (turnaround + right profile). Use them for every new character.
+  - New script out/hdm_ref/portrait_refinish.sh <CLS> <VARIANT> <folder> <hue> <name> = the build from the finish
+    step on (1 minute), for changes in bl_hd_finish.py. portrait_ref.sh holds the SESSION scratchpad path: set it
+    again in a new session (sed the id).
+  - ChatGPT download: a picture with two variants opens a menu at the viewer's download arrow: click "Download
+    image" (first entry). Check the newest file in Downloads (size, time) after EVERY download before copying it.
+    Old narrow-arm sheets kept as src/turnaround_narrow.png / right_narrow.png (yellow, blue).
+  - NEXT: Archer x4 (02 red, 21 gre, 62 blu, 66 yel; ref_original in Archer_YEL / _BLU / _RED, GRE needs
+    bl_refviews first; no shield paragraph, bow stays out: "no weapon"), then a game run of the Valkyries (ask first).
+- 2026-12-22 about 1:10 PM: ALL FOUR ARCHERS from their portraits (66 yel, 62 blu, 02 red, 21 gre): folders
+  Gauntlet_HD/Characters/Archer_P, Archer_BLU_P, Archer_RED_P, Archer_GRE_P; game files
+  out/models_p/players/arc/{yel00,blu00,red00,gre00}; sheet out/hdm_ref/archer_4colours_portrait.jpg (sent to the
+  user). NOT run in the game. QuadriFlow worked on all four (25,400 - 31,500 quads); arm turns 10 - 22 degrees.
+  Archer_GRE/ref_original made with bl_refviews (ARC GRE00). Archer uses the default bone names (L_SHOULD / L_WRIST).
+  Green tint mask = 0 % on both green characters (hd_maps --hue 120 finds nothing: not looked at).
+  - New helper out/hdm_ref/grab.sh <dest png>: waits for a fresh ChatGPT download and copies it (run it after every
+    download click; "Your image is saved" toast = the click worked).
+  - Poses (compare/poses.png) were looked at only for the yellow Valkyrie.
+  - NEXT: game runs (ask first): GT_TESTCLASS for Valkyrie and Archer with GT_HDMODEL=out/models_p; then Wizard,
+    Dwarf, Sorceress, Knight, Jester (their A pose / ref_original first: Dwarf and Sorceress use LEFTU#0 ... names,
+    Knight's bl_refviews shows scattered parts). Green Valkyrie retopology retry. tools/hdchar still uncommitted.
+- 2026-12-22 afternoon: GAME TEST + FIXES of the 8 portrait models (user: "test and fix the imperfections").
+  - Game runs (second monitor, hud_test_run.py, GT_TESTCLASS=1 / 3, GT_HDMODEL=out/models_p, input_hubwar): yellow
+    Valkyrie (24 parts replaced, 33 bones) and yellow Archer (17 parts, 34 bones) load and animate in the Tower hub at
+    60 fps, weapon in the hand. Only the yellow variants were run (GT_TESTCLASS picks the class, not the colour).
+  - DEFECT 1, all eight: the RIGHT cheek had a black patch and a second face line, hood / hair colour on skin.
+    Wrong guesses first: right drawing misaligned (it is 8-12 % narrower than the shape, but that was not it), front
+    drawing off-centre (a row fit of front / back made the body blotchy: reverted). Found by baking each view alone
+    (each one is right): the FRONT drawing has things beside the face that the shape does not (a hair lock), and the
+    front view painted them at a grazing angle onto the cheek. Fixes in tools/hdchar/hd_texture.py:
+    (a) fit_rows: side views are mapped per picture row onto the shape's outline (--nofit = off);
+    (b) the front/side crossover moved from about 80 to about 60 degrees (--cross 0.43), and the front / back view stops
+        there where a side view sees the surface;
+    (c) where front / back and a side view disagree in colour (> 0.18) on a surface the side view sees, front / back
+        give way unless they see it nearly head-on (--headon 0.7; 0.85 gave a second eye on the cheek; --nodisagree = off).
+    New script out/hdm_ref/portrait_retex.sh <CLS> <VARIANT> <folder> <hue> <name> (hd_texture + refinish, 3 minutes).
+    All eight re-textured; sheets out/hdm_ref/{valkyrie,archer}_4colours_portrait.jpg, heads_side.png.
+  - DEFECT 2, green Valkyrie: QuadriFlow CANCELLED on every try, also another Hunyuan seed (SEED=7) and a clean
+    manifold voxel copy. Cause: the holes of the curly hair. bl_hd_prepare.py now adds tries with a cleaned voxel copy
+    at 0.02 / 0.035 / 0.05 / 0.07 (largest island, non-manifold vertices cut, holes closed); 0.05 worked: 24,174 quads,
+    3.7 M texels (was 1.4 M). portrait_build.sh takes env SEED.
+  - DEFECT 3, green tint mask 0 %: the drawn greens sit at hue 70-90, not 120. Green characters use hue 82
+    (Archer 14.4 %, Valkyrie 3.2 % = only her bikini and arm guards are green).
+  - NOT fixed: yellow Archer, right side under the arm, blotchy cloth (no view sees it); yellow Valkyrie skirt flaps
+    spread wide in jump poses (compare/poses.png; fine in the hub shots); the other colours not run in the game.
+  - NEXT: Wizard, Dwarf, Sorceress, Knight, Jester from their portraits.
+- 2026-12-22 about 3:15 PM: ALL FOUR WIZARDS from their portraits (50 yel pharaoh, 52 blu, 61 red, 86 gre; 59 = the
+  elderly wizard with the winged staff, not one of the four colours, not built). Folders Gauntlet_HD/Characters/
+  Wizard_P, Wizard_BLU_P, Wizard_RED_P, Wizard_GRE_P; frames in Wizard_<COL>_ref/ref_original; game files
+  out/models_p/players/wiz/{yel00,blu00,red00,gre00}; sheets out/hdm_ref/wizard_4colours_portrait.jpg, _poses.jpg
+  (sent). Hub run hdm23 (GT_TESTCLASS=2): yel00 loads, 16 parts replaced, 34 bones, 60 fps. QuadriFlow worked on all
+  four (26,760 - 29,100 quads). All ten poses hold on all four.
+  - READER BUG FIXED (bl_char.py node_object): a costume's node table can have extra leading nodes (Wizard BLU / RED /
+    GRE: two GEOMETRY nodes), parts were matched by index = two bones off = "scattered parts". Now matched by name.
+    This was also the Knight problem (KNI YEL00 assembles now).
+  - Wizard skeleton rests with the elbows bent 90 degrees. bl_refviews.apply_apose now straightens an elbow that is
+    bent more than 40 degrees (ARMS table; other classes unchanged). So compare/views.png (rest pose) shows bent arms.
+  - bl_refviews new options: --hide-frame (hidden parts are left out of the frame) and --sym-x (frame symmetric about
+    x = 0). Wizard frames: --hide CFXPGLOW --hide-frame --sym-x (the effect card and the long open left hand pushed
+    the centre 0.18 - 0.5 off the body).
+  - Build: HIDE=CFXPGLOW bash out/hdm_ref/portrait_build.sh WIZ <VAR> Wizard_<COL>_P Wizard_<COL>_ref <hue> <name>
+    (HIDE = --skip in bl_hd_finish, --keep in bl_gtm; also in portrait_refinish.sh). Sheet request: "no wand, no
+    staff, no magic glow", blue: "sleeves close-fitting".
+  - Right arm stretch 0.70 - 0.78, left 0.82 - 0.94: the original right fist sits on the wrist joint, the open left
+    hand reaches 0.3 further. Arms look a little short. Not changed (the weapon hangs on the hand bone).
+  - Checked and dropped: scaling by armpit height for tall headdresses (pharaoh hat = only 3 % against the
+    bare-headed Wizards).
+  - NEXT: Dwarf (53 + 46 54 89), Sorceress, Knight (43 49 82 + ?), Jester: find their roster numbers by looking at
+    the pictures; Dwarf / Sorceress arm bones are LEFTU#0 / RIGHT#0 (FIT= and SOFT= env, find the hand bone names).
+- 2026-12-22 about 4:15 PM: ALL FOUR DWARVES from their portraits (89 yel, 46 blu, 54 red, 53 gre). Folders
+  Dwarf_P, Dwarf_BLU_P, Dwarf_RED_P, Dwarf_GRE_P; frames Dwarf_<COL>_ref/ref_original (bl_refviews, no extra
+  options); game files out/models_p/players/dwf/*; sheets out/hdm_ref/dwarf_4colours_portrait.jpg, _poses.jpg (sent).
+  Hub run hdm24 (GT_TESTCLASS=4): yellow visible with cape and hammer, 60 fps. QuadriFlow worked on all four.
+  - Build: FIT="LEFTU#0:LEFTHAND,RIGHT#0:RIGHTHAN" SOFT="LEFTL#0,RIGHT#2" bash out/hdm_ref/portrait_build.sh DWF
+    <VAR> Dwarf_<COL>_P Dwarf_<COL>_ref <hue> <name>. bl_refviews ARMS table has the LEFTU#0 / RIGHT#0 names too
+    (same names for Sorceress, Knight, Jester).
+  - NEW hd_texture option --sidex <x> (env SIDEX in portrait_build.sh / portrait_retex.sh): side views do not paint
+    further than x from the centre line. Thick arms held out at 45 degrees are end-on in the side drawing, so belt,
+    straps and beard landed on the arms (dark patches, blue and green Dwarf). SIDEX=1.0 for the Dwarves (body half
+    width 0.8 - 1.0); blue and green re-textured with it, yellow and red did not need it. Use it for the next
+    wide-armed classes when patches show.
+  - Sheet request for Dwarves: "short and very stocky dwarf build (about three and a half heads tall, big head,
+    short thick legs)", "No hammer, no weapon".
+  - NEXT: Sorceress (24 yel, 85 blu, 22 red, 76 gre), Knight (49 yel, 32 blu, 82 red, 43 gre), Jester (28 yel,
+    40 blu, 00 red, 11 gre). Knights: shield paragraph (no shield in the sheet).
+- 2026-12-22 about 5:35 PM: ALL FOUR SORCERESSES from their portraits (24 yel, 85 blu, 22 red, 76 gre). Folders
+  Sorceress_P, Sorceress_BLU_P, Sorceress_RED_P, Sorceress_GRE_P; frames Sorceress_<COL>_ref/ref_original; game files
+  out/models_p/players/sor/*; sheets out/hdm_ref/sorceress_4colours_portrait.jpg, _poses.jpg (sent). Hub run hdm25
+  (GT_TESTCLASS=6): yellow visible, 60 fps. QuadriFlow worked on all four. Rest pose = fists at the chest (bent
+  elbows, like the Wizard), so compare/views.png shows that.
+  - Build: SIDEX=0.8 FIT="LEFTU#0:LEFTHAND,RIGHT#0:RIGHTHAN" SOFT="LEFTL#0,RIGHT#2" bash out/hdm_ref/
+    portrait_build.sh SOR <VAR> Sorceress_<COL>_P Sorceress_<COL>_ref <hue> <name>; red also
+    NOSKIN="BRADE01,BRADE02,BRADE03,HAIR01,HAIR02".
+  - --sidex now does a second thing in hd_texture: body texels that lie inside (or just beside) the arm's outline in
+    a side view do not take that view (the side drawing has the near arm in front of the hip = skin patches on the
+    hips of all four). Use SIDEX for every further class (value = body half width, a bit more).
+  - NEW env NOSKIN=<bones> (portrait_build.sh, portrait_refinish.sh): --skip in bl_hd_finish without --keep in
+    bl_gtm. Red Sorceress: the original has a thin ponytail on the BRADE bones that swings to horizontal; the big
+    drawn hair on those bones became a tent in the bend poses. With NOSKIN the hair follows head and back.
+  - Left as is: blue wears the long dress of her portrait (the original is short); it stretches a little in the run
+    poses but does not tear.
+  - NEXT: Knight (49 yel, 32 blu, 82 red, 43 gre; shields: no shield in the sheet), Jester (28 yel, 40 blu, 00 red,
+    11 gre).
+- 2026-12-22 about 6:35 PM: ALL FOUR KNIGHTS from their portraits (49 yel, 32 blu, 82 red, 43 gre). Folders Knight_P,
+  Knight_BLU_P, Knight_RED_P, Knight_GRE_P; frames Knight_<COL>_ref/ref_original (yellow made with --hide
+  HAIR01,HAIR02,HAIR03,HAIR04,HAIR05 --hide-frame: his ponytail chain sticks out 1.6 behind); game files
+  out/models_p/players/kni/*; sheets out/hdm_ref/knight_4colours_portrait.jpg, _poses.jpg (sent). Hub run hdm26
+  (GT_TESTCLASS=5): yellow visible with cloak and mace, 60 fps. QuadriFlow worked on all four.
+  - Build: SIDEX=1.0 NOSKIN="HAIR01,HAIR02,HAIR03,HAIR04,HAIR05" FIT="LEFTU#0:LEFTHAND,RIGHT#0:RIGHTHAN"
+    SOFT="LEFTL#0,RIGHT#2" bash out/hdm_ref/portrait_build.sh KNI <VAR> Knight_<COL>_P Knight_<COL>_ref <hue> <name>.
+  - Sheets asked with "No shield, no mace, no weapon" (the game model has no shield part) and for cloaks "the cloak
+    hangs behind the body and does not cover the arms".
+  - NEXT: Jester (28 yel, 40 blu, 00 red, 11 gre), last class. Then nothing is committed yet: ask before any push.
+- 2026-12-22 about 5:00 PM (clock time; the times in the entries above from "3:15 PM" on were estimated about 2.5
+  hours too late): ALL FOUR JESTERS from their portraits (28 yel, 40 blu, 00 red, 11 gre). Folders Jester_P,
+  Jester_BLU_P, Jester_RED_P, Jester_GRE_P; frames Jester_<COL>_ref/ref_original; game files
+  out/models_p/players/jes/*; sheets out/hdm_ref/jester_4colours_portrait.jpg, _poses.jpg, ingame_jes_yel.jpg (sent).
+  Hub run hdm27 (GT_TESTCLASS=7): yellow visible, wand in the hand, 60 fps. QuadriFlow worked on all four.
+  - The Jester's wand is NOT a weapon object and has no node of its own: it is part of the LEFTHAND part (RHEND is
+    only a bone). Frames: bl_refviews ... --hide LEFTHAND --hide-frame --sym-x (the wand reaches 1.9 in front and
+    pushed the frame centre 0.95 off). Build with HIDE=LEFTHAND: no HD weights on that bone and the game keeps
+    drawing the original hand + wand; the HD fist of the portrait sits around the small original hand.
+  - Build: HIDE=LEFTHAND SIDEX=1.0 FIT="LEFTU#0:LEFTHAND,RIGHT#0:RIGHTHAN" SOFT="LEFTL#0,RIGHT#2" bash
+    out/hdm_ref/portrait_build.sh JES <VAR> Jester_<COL>_P Jester_<COL>_ref <hue> <name>.
+  - A ChatGPT picture with two variants: the viewer's download button opens a menu, click "Download image"
+    (1016,59). grab.sh must print GRABBED right after; check the colour of the saved picture (a stale download of
+    another colour was copied once by hand).
+  - STATUS: portrait models exist for Valkyrie, Archer, Wizard, Dwarf, Sorceress, Knight, Jester, 4 colours each
+    (28 .gtm in out/models_p/players). Only the yellow of each class ran in the game. Nothing committed or pushed.
+    Open: yellow Archer blotchy cloth under the right arm; yellow Valkyrie skirt flaps in jump poses; unlockable
+    costumes (minotaur, falconess, tigress, ogre, unicorn, jackal ...) and the Warrior from his portraits if wanted;
+    the blue / red / green of each class in the game.
+- 2026-12-22 about 6:50 PM: HAIR SWAY IN THE ENGINE + HAIR REGION + GAME PICTURE WITH FOLDS + 3 bug fixes (user: "fix
+  the bugs, hair physics, clothing detail, hair must not clip into clothes"). All 32 portrait models rebuilt
+  (out/models_p, now "GTM3" files, 4096 pictures). Nothing committed or pushed. Exe built (out/gauntlet.exe), NOT installed.
+  - ENGINE (runtime/src/hdmesh.c, read its header): GTM3 = GTM2 + one sway byte per vertex + a trailer (head bone,
+    skull centre, largest sway). Per player one damped spring (k 150, damping 8) on a point of the head in WORLD space
+    (view matrix 0xB885A0 saved per FLUSH event in blkv); offset = lag / (0.3 + lag) x largest sway x vertex sway.
+    GT_HDM_SWAY=<factor>, 0 = off. GTM2 files still load. Hub runs hdm28 - hdm31 (Sorceress red / blue, Valkyrie,
+    Dwarf): 60 fps, lag 0.3 - 0.4 while running, no glitch.
+  - HAIR REGION (bl_hd_finish.hair_region): the portrait mesh is ONE surface, so hair is found by colour: seeds =
+    vertices behind / above the skull (skull centre from the mesh's face front, not from the HEAD bone: the Archer's
+    bone lies 0.3 behind her head), 3 colour clusters, one flood per cluster; a cluster that runs over the body or
+    takes > 30 % is dropped (hood, collar); fitted arms (shield) are never hair. Hair vertices follow HEAD near the
+    skull and the nearest SPINE part further down, never an arm. Sway per vertex grows with the distance from the
+    skull and is capped at 0.8 x the gap to the non-hair surface, so swaying hair cannot reach the body.
+    Options (env in portrait_build / refinish / relite): SWAY=<factor> (0 = no hair region), HEADR=<factor>,
+    SWAYLOW=1 (helmet / horns in the hair colour stay still: used for Dwarf BLU + RED, Knight RED, Valkyrie BLU + RED).
+    Check picture per character: compare/hair.png (bl_swayview.py: red = hair, green = sway; row 2 = largest sway
+    applied). No hair found (by design or missed): all Wizards, Knight YEL / BLU / GRE, Valkyrie RED (curls under
+    the hat), Archer curls below the hair tie. Tried and removed: a "hanging hair behind the body" pass (took the
+    Dwarf's cape folds), cutting the faces between hair and arm (no visible gain).
+  - GAME PICTURE (hd_maps.py writes work/basecolor_game.png, bl_gtm.py takes it, --tex default now 4096): the game
+    lights per vertex and has no normal map, so cavities (AO bake, blur normalised inside the UV islands) and the
+    normal slope are shaded into the colour, plus local contrast (more on cloth) and a fine sharpen. The reference
+    drawings are sharp enough: an SDXL tile detail pass on them changed almost nothing (dropped).
+  - BUGS: yellow Valkyrie skirt: SKIRT=1 (--loose-skirt: loose cloth leaves the knee / ankle bones for thigh +
+    pelvis); short thick arms (Wizards): fit_arm thins an arm by sqrt(stretch) when stretch < 0.92; yellow Archer
+    re-textured with SIDEX=1.0 (flank still a little patchy). Red Sorceress arm / hair strap in bend poses: the
+    fused arm-to-flank surface, NOT fixed.
+  - Scripts: out/hdm_ref/portrait_relite.sh (no bake, 35 s), relite_class.sh <Class> ... (all four colours with the
+    class's settings; ONLY="BLU00 RED00" limits), hair_check.sh. A model of another colour as player 1 for a test:
+    bl_gtm.py ... out/models_t --variant YEL00 (a plain file copy has the wrong part names: 0 parts replaced).
+  - OPEN: only yellow variants (and red / blue Sorceress) ran in the game; install needs the user's OK
+    (out/install_copy.py); select-screen models still original.
+- 2026-12-22 about 6:45 PM: JESTER / MEDUSA / FALCONESS + the missed items (user: "fix the not fixed or missed",
+  "I did not see Jester or Medusa", "I also didn't notice Falconess", "Medusa is missing 2 other color variants").
+  - MISTAKE FOUND: the four "Jesters" of 5:00 PM were built from roster portraits 28 / 40 / 00 / 11, which are the
+    HYENA (bank players/hye), and put on the Jester's skeleton. The real Jester portraits are NOT in the roster
+    folder: out/portrait/gpt/user2/jester.png (yellow, the user's own) and out/portrait/gpt/jesters/blue.png, red.png
+    (half skull), green.png; Medusa = out/portrait/gpt/user2/medusa.png (one picture; her colours differ only in the
+    leggings). Folders renamed Jester*_P -> Hyena*_P; new Jester_P / _BLU_P / _RED_P / _GRE_P from the right portraits.
+  - Secret characters use their base class's skeleton (FAL = VAL names, MED = SOR, HYE = JES) and bank variants
+    YEL / BLU / RED / GRE (no "00"): game files out/models_p/players/{med,fal,hye}/{yel,blu,red,gre}.gtm. Test run:
+    GT_TESTCLASS=9 (fal) / 14 (med) / 15 (hye) with GT_ALLCHARS=1 (else the run stays on the select screen).
+    bl_char.build_meshes: an empty part (MED, HYE) no longer stops the load. Frames <Name>_<COL>_ref/ref_original
+    (Hyena: --hide LEFTHAND --hide-frame --sym-x like the Jester).
+  - Jester x4: HIDE=LEFTHAND SIDEX=1.0 FIT/SOFT as before, no HEADR (that was for the Hyena's head). Hub run hdm32:
+    17 parts replaced, 60 fps. Medusa: SIDEX=0.8, NOSKIN=BRADE01,BRADE02,BRADE03,HAIR01,HAIR02, HAIRFLOOR=1.3 (snake
+    hair has the skin's colour: the flood ran over a shoulder); blue / red / green = out/hdm_ref/medusa_colours.py
+    (copies Medusa_P, recolours the lemon leggings texels of faces below the hips; gold bracers stay) + relite. Hub run
+    hdm33: 18 parts, 60 fps. Falconess x4: Valkyrie settings, sheet request with "wings folded, hanging straight down
+    behind the back" + the shield rule; the wings count as hair and sway. Hub run hdm34 (yellow): 16 parts, 60 fps.
+  - ChatGPT download: after opening the viewer wait 2-3 s before the download click (a click at once does nothing and
+    grab.sh then copies the previous picture: blue + green Falconess were copies, caught by the colour count).
+    Check EVERY saved picture's colour.
+  - HAIR FINDER (bl_hd_finish.hair_region), new: the skull centre is clamped to mesh top - 1 radius (the head bone is
+    no measure of the portrait's head height: Wizards had 0 seeds); --head-drop <radii> under a tall hat (red
+    Valkyrie 0.8); the flood steps over a band of another colour behind the head (hair tie; never in front: it ran
+    over the chest of the blond red Archer); --hair-tol, --hair-back (yellow Archer 0.09 / 0.004: thick ponytail
+    lying on the back), --hair-floor (Medusa 1.3, green Archer 3.6), --hair-low (green Archer 0.05). Env names
+    HEADDROP HAIRTOL HAIRBACK HAIRFLOOR HAIRLOW; the per-character values are in out/hdm_ref/relite_class.sh.
+    Now with hair: red Wizard (long hair; the beard on the chest stays still), red Valkyrie curls, whole yellow
+    Archer ponytail, green Archer curls. Yellow / blue / green Wizards have a hat / hood / bald head: none expected.
+  - NEVER edit a script a background build is running (bash reads it while it runs), and check the syntax of
+    bl_hd_finish.py after every edit (python -c "import ast; ...") : a missing bracket stopped the blue Jester's
+    last step silently (the build's pipe hides the exit code).
+  - NOT FIXED: blue Sorceress dress (tried --loose-skirt: her boots tore, put back; the stretch is small); red
+    Sorceress armpit web when the arm is raised; Wizard arms a little short; yellow Archer flank slightly patchy.
+- 2026-12-22 about 7:05 PM: STATE AT CONTEXT CLEAR (user: "im ready to clear the context").
+  - DONE this round: Jester x4 (real portraits), Medusa x4, Falconess x4 (sheets out/hdm_ref/jester_4colours.jpg,
+    medusa_4colours.jpg, falconess_4colours.jpg; hub runs hdm32 / hdm33 / hdm34 fine, previews
+    out/hdm_ref/ingame_{jes,med,fal}_new.jpg). Hair rebuild of Wizard / Valkyrie / Archer / Warrior checked;
+    green Archer got HAIRFLOOR=3.6 HAIRLOW=0.05 (new option --hair-low). portrait_build.sh now passes HEADDROP,
+    HAIRTOL, HAIRBACK, HAIRFLOOR (HAIRLOW only in portrait_relite.sh / portrait_refinish.sh: add it).
+  - RUNNING when the context was cleared: out/hdm_ref/queue_b.sh, the four Hyenas on the HYE skeleton
+    (out/models_p/players/hye/{yel,blu,red,gre}.gtm; yellow was done 6:48 PM, about 4 min each). CHECK that all four
+    files exist, look at Hyena*_P/compare/views.png, add Hyena to a sheet, hub run GT_TESTCLASS=15 GT_ALLCHARS=1.
+    The sheets of Jester / Medusa / Falconess were NOT yet sent to the user (SendUserFile).
+  - NEW USER REQUEST (6:55 PM), NOT STARTED: "make sure every character actually holds their weapon dont let it
+    just float or clip though their hands also lets make the new models more higher quailty even with the new
+    look they still look not that clean".
+    (1) Weapon grip for EVERY class and colour. bl_closeup.py --weapon only knows the Warrior (object WEAP_HOLD
+        drawn on R_WRIST). Plan: make it general (per class: the weapon object's name in the bank and the hand
+        bone; list nodes with the scratch lister idea: K.load(game, cls, "YEL").nodes, bank ch.bank.by_name),
+        render rhand / lhand close-ups in READY, RUN1, attack poses for all 44 models, then tune --fit-arms /
+        PALM per model where the handle floats or cuts through the fist. Jester's wand is part of LEFTHAND (kept
+        original, HIDE=LEFTHAND): check that the HD arm ends inside it.
+    (2) "Not that clean": my reading = shape noise and smeared texture. Ideas, none tried: more Hunyuan steps /
+        octree resolution in hd_shape.py, higher LOD0 triangle count (now about 42-55 k), 4096 texture and a
+        sharper bake in hd_texture.py, upscaled turnaround tiles before the shape step. Ask the user for one
+        picture of what looks unclean if a first try does not satisfy.
+  - Still open from before: red Sorceress armpit web, Wizard arms short, yellow Archer flank, blue Sorceress dress.
+  - Nothing committed, nothing pushed, exe not installed (out/gauntlet.exe has the hair spring).
+- 2026-12-22 about 7:20 PM (new context): HYENA NECKLACE, WEAPON GRIP, QUALITY TEST. Nothing committed / pushed / installed.
+  - Hyena: queue_b finished (4 files). User: "is that a necklace ... looks strange". The sheets had a bead necklace
+    that the shape sank into the fur. Painted out of all four sheets (scratch denecklace.py; originals kept as
+    src/turnaround_necklace.png, right_necklace.png) and rebuilt: out/hdm_ref/queue_c.sh (log queue_c.log).
+  - Sheets Jester / Medusa / Falconess sent (SendUserFile). Hyena sheet: NOT yet made / sent.
+  - WEAPON FACTS (measured on the original models): every class has the bank object WEAP_HOLD, drawn with the hand
+    bone's matrix; weapon hand = RIGHT (R_WRIST / RIGHTHAN) for all, LEFT for the Archer (bow). Jester / Hyena:
+    WEAP_HOLD is a flat quad; the wand / bone is part of the LEFTHAND object (part 0 = the hand, other parts = wand).
+    The wrist bone is at the wrist: the game's hand part and the handle lie up to 0.24 beyond it.
+  - NEW TOOLS (tools/hdchar): bl_closeup.py works on every skeleton (ALIAS names; regions rgrip / lgrip / larm ...;
+    --weapon-bone L|R; --keep NODE shows kept original parts in the HD rows); bl_gripmeasure.py (hidden = share of
+    the handle under the HD skin); bl_hd_grip.py (moves the fist onto the handle, closes it round; --own 1 for a
+    weapon inside the hand object); bl_hd_wand.py (adds the wand to the HD model so the game's box hand is not
+    drawn). bl_char.load: secret characters get their base class's animations (ANIM_OF). Scripts out/hdm_ref:
+    grip_check.sh (sheets in out/hdm_ref/grip/<Class>/), grip_measure.sh, grip_fix.sh (hd_before_grip.blend = file
+    before the fix), post_grip.sh (grip + wand; TO BE CALLED from portrait_build / refinish / relite: NOT wired in yet).
+  - GRIP FIX APPLIED to 36 models (9 classes x 4, log out/hdm_ref/grip/fix.log, game files in out/models_p written):
+    hidden went from 0.00 - 0.50 to 0.51 - 1.00. A rebuild / relite of a model loses it until post_grip.sh is wired in.
+  - JESTER / HYENA DEFECT (open): with --keep LEFTHAND the game draws its own box hand + wand next to the HD fist,
+    and the HD left arm was fitted to the middle of the WAND (fit_arm takes the hand object's box) = arm 0.9 too
+    long. Fix prepared: bl_hd_finish.py --hand-parts LEFTHAND:1 (only the hand part counts for fit and weights);
+    then refinish Jester x4 + Hyena x4 WITHOUT HIDE=LEFTHAND, with post_grip.sh, bl_gtm.py without --keep.
+    Scripts still to change: portrait_build.sh / portrait_refinish.sh / portrait_relite.sh (pass HANDPARTS, call
+    post_grip.sh before bl_compare), relite_class.sh (Jester / Hyena: HANDPARTS=LEFTHAND:1 in place of HIDE).
+  - SHIELDS (user: "every character that holds a shield ... clean and not clipped into clothing"): Valkyrie sheets
+    out/hdm_ref/grip/Valkyrie/larm*.png. Yellow has almost no shield (a bracer lump), green is a blob, blue / red are
+    small but readable; the original has a large kite shield. NOT fixed. Falconess not yet looked at.
+  - QUALITY TEST 1 (yellow Warrior copy Gauntlet_HD/Characters/Warrior_Q): hd_texture.py --guard 6 --fill-normal 0.3
+    (new options, default off: texels near occlusion edges are not painted by that view). Result WORSE: 17 - 24 % of
+    the texels dropped and filled as blocks. Rejected. Test 2 (--guard 2.5 --guard-depth 0.12) was running.
+    Seen in the close-ups (out/hdm_ref/q_before): colour bleeding at overlaps (skin rags on cloth edges, hair
+    outlines on skin), crease dents on arms, torn cloth edges. Hunyuan3D-Paint (texgen) is not built / not downloaded.
+- 2026-12-22 about 8:15 PM: GRIP WIRED IN, JESTER / HYENA HAND, QUALITY RESULT 1. Nothing committed / pushed / installed.
+  - Grip check after the fix (out/hdm_ref/grip/<Class>/rgrip.png, Archer lgrip.png), all 36 looked at: every hand is
+    on its handle. Dwarf fists are lumpy (blue / red / green) but hold. Wizard book hand and Archer in a game shot:
+    not yet checked.
+  - portrait_build.sh / portrait_refinish.sh / portrait_relite.sh now call out/hdm_ref/post_grip.sh after the last
+    bl_hd_finish.py (the finish step always starts from master.blend, so the grip must be redone each time) and pass
+    HANDPARTS -> --hand-parts. relite_class.sh: Jester / Hyena use HANDPARTS=LEFTHAND:1, no HIDE=LEFTHAND any more.
+    bl_swayview.py runs BEFORE post_grip.sh (the wand's vertices have no hair values: ValueError).
+  - HAND / WAND SPLIT IS BY PLACE, NOT BY PART NUMBER: a strip (face) belongs to the hand when all its points are
+    within 0.42 of the hand bone (bl_gripmeasure.sub_object / HAND_R, bl_hd_finish --hand-parts). The parts differ
+    per colour: yellow Jester = hand, stick, head, hat; blue = cuff, hand, stick ...; green = hand AND stick in one
+    part (with part numbers the green Jester lost his stick and kept a floating skull).
+  - TRAP: relite_class.sh / the portrait scripts filter their output with grep and the pipe hides a failed
+    bl_hd_finish.py: the later steps then run on the OLD hd.blend ("wand: has the weapon already" = that case).
+  - SHIELDS: the original shield is a flat cut-out picture (two quads, 32 x 32 with alpha) on the L_ELBO object
+    (Valkyrie parts tex 18 / 17, Falconess tex 13 / 14). hdmesh.c has no alpha test for HD pieces, so it cannot be
+    added like the wand. The HD models only have what Hunyuan made of the drawn shield: a lump (yellow / green
+    Valkyrie, all Falconess) or a small round one (red Valkyrie). OPEN, needs the user's choice (see end of session).
+  - QUALITY: (1) occlusion guard / per-texel visibility (--guard, --texvis, --fill-normal in hd_texture.py, all off
+    by default): no visible gain, not used. (2) tools/hdchar/hd_upviews.py (new; gt-hd venv, model
+    Projects/gt-hd/models/4xTextureDAT2_otf.safetensors): the views 1024 -> 4096 before hd_texture.py. Texture
+    edge detail x3 (Laplacian variance 41 -> 130), same layout. Before / after picture of the yellow Warrior sent.
+    The drawn figure is only about 800 px tall in the sheet: that was the limit, not the 4096 texture.
+  - The four Warriors' textures were made BEFORE the 2026-12-22 projection changes (fit_rows, --cross 0.43,
+    disagree rule). To reproduce them: hd_texture.py --nofit --cross 0.17 --nodisagree (1.2 % of the texels differ);
+    with today's defaults the Warrior gets hair smears on the forehead and yellow in the dreadlocks.
+  - Test folders (delete when done): Gauntlet_HD/Characters/Warrior_Q (texture tests), Warrior_Q2 (octree 768 shape).
+- 2026-12-22 about 9:00 PM: STATE AT STOP (waiting for the user's answers). Nothing committed / pushed / installed.
+  DONE this session:
+  - Task 1: Hyena x4 rebuilt without the necklace (queue_c.sh), then relit with the hand fix. Hub run hdm35
+    (GT_TESTCLASS=15 GT_ALLCHARS=1): "players/hye/yel: 42 bones, 2 pictures", Hyena shown, bone in the left fist, one
+    left hand. Hub run hdm36 (Jester, GT_TESTCLASS=7): 4 pictures, wand with skull head in the left fist.
+  - Task 2: sheets sent: Jester, Medusa, Falconess, Hyena (out/hdm_ref/hyena_4colours.jpg).
+  - Task 3: all 44 models hold their weapon (36 by grip_fix.sh, Jester x4 + Hyena x4 by relite with HANDPARTS).
+    Sheets out/hdm_ref/grip/<Class>/. Measured hidden share of the handle: 0.42 - 1.00 (before 0.00 - 0.50).
+  - Task 4, first step: before / after of the yellow Warrior sent (hd_upviews.py, test folder Warrior_Q).
+  OPEN:
+  - Task 4 rollout NOT started (waits for the user's verdict on the before / after). Plan per model: project once
+    with the plain views and compare with the existing work/basecolor.png (settings are right when < 2 % of the
+    texels differ by > 40; Warriors need --nofit --cross 0.17 --nodisagree; SIDEX per class as in the queue
+    scripts), then hd_upviews.py -> hd_texture.py with ref_hd4 -> portrait_relite.sh. About 5 - 7 minutes a model.
+    Shape noise (torn cloth edges, dents): nothing tried that works. Octree 768 test (scratch q2.sh, Warrior_Q2) was
+    started together with another job and both were stopped by the system for low memory: run it ALONE.
+  - Shields (Valkyrie x4, Falconess x4): needs the user's choice, see the SHIELDS note above.
+  - Wizard book hand / CFXPGLOW and the Archer's bow hand in a game shot: not checked.
+  - Task 5 not started: red Sorceress armpit, Wizard arms short, yellow Archer flank, blue Sorceress dress.
+  - Tools changed without a full regression: bl_closeup.py, bl_char.py (ANIM_OF), bl_hd_finish.py (--hand-parts),
+    hd_texture.py (new options, default off). New: bl_gripmeasure.py, bl_hd_grip.py, bl_hd_wand.py, hd_upviews.py.
+
+- 2026-12-22 about 11:00 PM: FEET, SHIELDS, TEXTURE ROLLOUT. Nothing committed / pushed / installed.
+  - FEET (user: Jester's feet were in the ground): NEW tools/hdchar/bl_hd_feet.py <game> <hd.blend> [--dry]: per leg,
+    HD sole onto the original sole of that leg in READY:0 (leg scaled along its height, hip fixed, all LODs, a second
+    run changes nothing). Last step of out/hdm_ref/post_grip.sh, so every build / relite does it. All 44 done with
+    out/hdm_ref/feet_fix.sh (log feet_fix.log; before-file work/hd_before_feet.blend). Soles were up to 0.49 below
+    the original (Jester 0.38 - 0.49, Sorceress 0.16 - 0.32, Medusa 0.15 - 0.27, Hyena 0.23 - 0.26, Dwarf / Knight
+    0.05 - 0.11, others < 0.1); now within 0.01. Hub run hdm37 (Jester): whole shoe on the ground.
+    Do NOT measure against the lowest original part: that is the DUMMY part at z 0.
+  - SHIELDS (user: own object; blue Valkyrie's all blue): NEW tools/hdchar/hd_shieldcut.py (cuts the drawn shield
+    out of the sheet's profile view: box, --poly by hand, --round, --hue-from/--hue-to) and
+    tools/hdchar/bl_hd_shield.py (slab with the picture's outline on L_ELBO at the original shield's place, material
+    shield_tex = work/shield_tex.png, all LODs). Per character: src/shield.png + src/shield_share.txt (height as a
+    share of the figure); post_grip.sh runs it when src/shield.png is there. Done for Valkyrie x4 + Falconess x4
+    (out/hdm_ref/shield_fix.sh, before-file work/hd_before_shield.blend). Sheets out/hdm_ref/shield/<Class>/.
+    Blue Valkyrie: green band -> blue in the shield AND in src/turnaround.png, right.png, views, ref_hd (originals
+    *_green.bak). Hub runs hdm38 (GT_TESTCLASS=1 = Valkyrie; 3 is the Archer) and hdm39 (9 Falconess): shield shown,
+    "2 pictures". OPEN: the generated lump of the old shield is still on the forearm under the new shield.
+  - TEXTURE ROLLOUT (user approved the Warrior before / after): out/hdm_ref/tex_up.sh <Class> ... (finds the old
+    projection settings per model, enlarges the views, projects, relite_class.sh). work/basecolor_before_up.png =
+    texture before, work/tex_up.done = done marker, NOMATCH = model left as it is. Logs out/hdm_ref/tex_up_*.log.
+    Run it ALONE. Started with the Warriors.
+  - Still open: shape noise; Wizard book hand / CFXPGLOW and Archer bow hand in a game shot; task 5 (red Sorceress
+    armpit, Wizard arms short, yellow Archer flank, blue Sorceress dress); delete test folders Warrior_Q, Warrior_Q2.
+  - USER REQUESTS (2026-12-22 evening), order agreed:
+    1. Texture rollout (running). 2. "PS1 look": the engine draws HD models with base colour + the game's vertex
+    light only; normal.png / orm.png are baked but unused. Build per-pixel lighting with normal map + specular in
+    runtime/src/hdmesh.c (bl_gtm.py must export tangents and the two maps); show a Warrior before / after in game at
+    full resolution. 3. PHYSICS: chains of particles (Verlet, length constraints, body capsules from our skeleton)
+    in place of the one spring per player. The user wants it for HAIR AND CLOTHING on all classes (capes, skirts,
+    robes, loincloths, sashes, beards), not only the Jester's hat tips / bells (those are just the first test).
+    Own code; the other port (meathax/gauntletdarkleg, hero_cloth.h) was read for the technique only.
+  - 2026-12-22 late evening:
+    - Texture rollout: Warriors done (tex_up_Warrior.log), other ten classes running (out/hdm_ref/tex_up_rest.log,
+      ends with TEX_UP_DONE; machine is slow meanwhile: a 1080p hub run made 15 fps, give test runs 170 s).
+    - DOUBLE FACE on the Warriors (user saw it in a test run): the profile drawing's eye / cheek sat on the temple,
+      in the OLD textures too. Cause: --nofit (side views not fitted to the outline). Fix: Warriors are projected
+      with "--cross 0.17 --nodisagree" WITHOUT --nofit (work/tex_up.done says so; work/basecolor_up_nofit.png = the
+      version with the double face). Yellow verified (compare/face.png), blue / red / green running.
+      tex_up.sh still lists the old --nofit settings as candidates: a matched model with --nofit needs this fix too.
+    - NORMAL-MAP LIGHTING (engine, built into out/gauntlet.exe only; out/gauntlet_before_nmap.exe = build before;
+      source copies before the change in %TEMP%: gpu_d3d11_before_nmap.c, hdmesh_before_nmap.c):
+      hdmesh.c loads <key>_<n>_n.png (normal map, Blender bake) and <key>_<n>_o.png (R occlusion, G roughness,
+      B metal) beside the model's pictures, makes tangents at load, sends normal / tangent / the part's light per
+      vertex (a10, a11, a12); gpu_d3d11.c PsKey.hdm + block in gen_ps: light ratio of mapped to smooth normal +
+      highlight; maps on t11 / t12. GT_HDM_NMAP=0 off (also percent), GT_HDM_SPEC percent. Only the yellow Warrior
+      has maps so far (out/models_p/players/war/yel00_0_n.png, _0_o.png, copied by hand from work/normal.png,
+      work/orm.png at 2048). Hub run hdm40: renders right, more relief. TO DO: same-frame before / after for the
+      user, tuning, metal channel of orm.png is 0 everywhere, export the maps for all models (bl_gtm.py or a script;
+      do not edit bl_gtm.py while the rollout runs), fps check without the rollout.
+    - HAIR WAVE (first physics step, engine only, in out/gauntlet.exe): the hair spring is a row of SW_N = 4 masses,
+      each hanging on the one before; a vertex takes the lag of the mass at its place along the hair (swt byte made
+      at load = distance from the head point / largest). GT_HDM_CHAIN=0 = the old one mass. Hub run hdm42 (Medusa,
+      GT_TESTCLASS=14 GT_ALLCHARS=1): draws right, 55 - 58 fps at 720p with the rollout running. Not yet judged in
+      motion by the user. NEXT for physics (user wants hair AND clothing on all classes): the build tool must mark
+      cloth (skirts, loincloths, capes, sashes, robes, beards, the Jester's hat tips) with SWAY weights and a group
+      per piece with its own bone and anchor point (GTM4: group byte per vertex + group table); the engine then runs
+      one row of masses per group, plus body capsules against clipping. Medusa's leg shows through her dress when
+      she runs (seen in hdm42): check with the cloth work.
+    - USER FINDINGS late evening (all open):
+      a. Medusa / Sorceress walk: torso left, hips right. It is the game's own walk (original model has the same
+         pose, scratch med_walk_cmp.jpg; same before and after the leg fit). User asked whether it can be fixed:
+         plan = soften the counter-twist between hip and torso bones in hdmesh.c for HD models only (switch).
+      b. Hair wave made Medusa's short snakes flop: swt now = (distance - nearest) / SW_LEN 2.5, later masses stiffer.
+      c. DOUBLE FEATURES still: yellow Warrior shows two ears in the 3/4 view, Medusa two left eyes (compare/face.png).
+         Tests (scratch t_war30, t_med25: --cross 0.30 / 0.25) change nothing, so it is not the front / side
+         hand-over: the profile drawing sits shifted on the head against the front drawing (or the shape has a second
+         ear bump: look at the Warrior's bare shape). Plan: in hd_texture.py register each side view to the
+         front-painted head (render the front-coloured texels in the side view, find the shift of the head that
+         matches best, move the side view's head by it), then check every class's face.png for doubles.
+         Preview without a relite: scratch prev.py <hd.blend> <png> <out blend>, then bl_compare.py --set face.
+      d. Medusa's legs do not match the original (user): original = ankle-length sheath dress with a yellow inner
+         panel and heeled shoes; our sheet (src/turnaround.png) = short loincloth panels, scaly legs with yellow
+         stripes, bare clawed feet. Needs a new sheet + rebuild of the four Medusas IF the user wants the original's
+         leg / dress design (asked; the standing rule is "our portraits, not the original look").
+      Medusa_*_P/work/basecolor_before_up.png was made by hand (= texture before the rollout).
+      d2. CORRECTION by the user: Medusa's leg / dress DESIGN stays as it is (no new sheet). What they meant: the leg
+         POSITION in the walk looks different from the original. Checked (bl_closeup regions legs / legsside, new;
+         scratch med_legs2.jpg; scratch wstat.py lists bones and vertex counts): leg bones and weights are right
+         (knee z 1.98, upper legs 1290 / 1084 vertices, lower 3291 / 3414) and the stride follows the original. The
+         difference: 3346 vertices from z 2.0 to 3.96 (hips + the loincloth panels) are rigid on ROOT, so the skirt
+         hangs still down to knee height and hides the thighs' swing; only the lower legs seem to move. The HD knee
+         bends at 40 % of the leg, above the drawn knee. Fix belongs to the cloth work: panels follow the thighs
+         (cloth rows + thigh capsules), maybe a leg fit like --fit-arms in bl_hd_finish.py (not while the rollout runs).
+    - FPS (user: sluggish test runs): measured at 1080p. HD model costs 1.2 ms (LOD1, 18604 vertices) / 2.4 ms (LOD0)
+      a frame (new log line "[hdmodel] time per model and frame"). Alternating runs with / without the HD model:
+      the drop (38 - 58 fps) does not follow the model, the lighting or the hair motion; it follows the background
+      texture job (CPU, GPU, disk). Its bash processes were set to BelowNormal priority. TO DO: clean runs when the
+      job is done; later, for slow PCs, skinning on the GPU.
+    - WORDING: the user took "rollout" for a release. Say "texture job". Nothing is released until all HD
+      characters and the fps are right (user).
+    - HEAD FIX + NEW TEXTURE JOB (about 9:45 PM): the doubles are paint, not shape (bare-shape renders: one ear).
+      hd_texture.py --headz already existed (on the head the side views give blurred colour only) but the newer
+      build scripts never passed it. Changed: the blur applies only to the FRONT part of the head (hair / snakes
+      behind keep their drawing). Tests (scratch t_warhz, t_medhz, before that change): Warrior one ear, Medusa one
+      eye per side; her profile has no painted eye any more (shape only).
+      tex_up.sh job STOPPED after 20 models (Jester, Valkyrie, Wizard, Archer x4 done, Dwarf matched, Dwarf blue cut
+      off in its relite). NEW out/hdm_ref/tex_up2.sh = tex_up.sh + --headz <HEAD bone height - 0.2 per class> and
+      never --nofit; reuses work/tex_up.done settings; marker work/tex_up2.done; log out/hdm_ref/tex_up2.log, ends
+      with TEX_UP2_DONE. Running for all 11 classes, order Medusa Warrior Sorceress Valkyrie Falconess Jester Hyena
+      Wizard Archer Dwarf Knight, at BelowNormal priority. Expect about 4 hours.
+      CHECK when done: every class's compare/face.png (doubles gone? Hyena / Falconess muzzle and beak sides not
+      too blurred? profile eyes), then normal maps: normal_detail.png was made from the OLD paint and may still
+      carry the doubled features (Medusa's relief showed two eye bumps) - see whether relite renews it.
+      portrait_build.sh still has no --headz: add it (per class value as in tex_up2.sh) when the job is done.
+    - HEAD FIX, SECOND VERSION (about 11 PM). USER on the --headz test: "his ear is now in his hair and his [ear] is
+      the same color as his hair also his side of his face is a diffrent skin color". Cause seen (scratch
+      war_ear_cmp.jpg): the profile drawing lands too far forward on the head: its ear on the cheek, hair paint on the
+      shape's ear, its eye beside the front view's; the --headz blur only smeared that. FIX: hd_texture.py
+      --headreg <head height> (copy before: %TEMP%\hd_texture_before_headreg.py): above that height each side view
+      is moved onto the front view's painting: search of shift (+-9 %), width (0.80 - 1.26) and height (+-3 %) for
+      the best luminance match where both views see the head (facing > 0.3 each), accepted when the mismatch falls
+      under 93 %; then the side view takes the front view's colour balance there. Warrior: mismatch 0.090 -> 0.053
+      (left), 0.098 -> 0.053 (right); Medusa 0.161 -> 0.100, 0.150 -> 0.112. Renders from five sides (scratch
+      reg_heads.jpg; bl_closeup regions headl / headr / headl45 / headr45 are new): one ear per side in skin colour,
+      no second eye, even skin. The width often ends at the end of its range (poorly held by the narrow band): watch
+      it on the other classes.
+      tex_up2.sh now passes --headreg (not --headz). First tex_up2 job stopped before it changed anything; RESTARTED,
+      order Warrior Medusa Sorceress Valkyrie Falconess Jester Hyena Wizard Archer Dwarf Knight, BelowNormal, log
+      out/hdm_ref/tex_up2.log (grep "register" for each model's numbers), ends with TEX_UP2_DONE. About 4 - 5 hours.
+    - WALK (Medusa / Sorceress): hdmesh.c keeps GT_HDM_TWIST percent (default 50, 100 = off) of the chest's turn and
+      side tilt against the hips (bones ROOT / UPPERTOR, everything above the waist turned about the waist joint;
+      forward lean whole). Built into out/gauntlet.exe. NOT yet seen working: runs tw100 / tw50 never loaded the HD
+      model (machine busy, the class select came late). Repeat with more time; the log line "chest against hips"
+      gives the largest angles.
+    - HEAD FIX, THIRD VERSION (about 1:30 AM, 2026-12-23). USER on the second version: "his right side looks good his
+      left side still has two ears also medusa looks like she has two chins". Found with a debug view (scratch
+      regview.py; hd_texture.py --regdebug <prefix> writes the same per view and stops): the outline fit alone puts
+      the drawn ear within a third of an ear's width of the shape's ear; the second version (side view matched to
+      the FRONT drawing in the band both see) moved the Warrior's right profile 215 px = the second ear. DROPPED.
+      NOW in hd_texture.py --headreg <head height>:
+        1. each side view is moved onto the SHAPE: the head's triangles are drawn shaded in the view (1400 px) at
+           the place the drawing is sampled; agreement = correlation of the edge strength of that picture with the
+           edge strength of the drawing; search width 0.92 - 1.08, shift +-3 %, up / down +-2 %; used only when the
+           agreement rises by 0.02 AND reaches 0.2 (Medusa's profiles: 0.15 - 0.17 = no measure, they put a patch
+           of cheek on her snakes; left alone now). Warrior: left 0.26 -> 0.37, right 0.10 -> 0.27.
+        2. on the head the front view keeps the whole face: crossover at most 0.17 above the head height (Medusa
+           at 0.43 had the profile's mouth on her cheek, the Warrior at 0.30 a second brow).
+        3. side views take the front view's colour balance on the head, limited to 0.9 - 1.1.
+        4. --headreg-front (Medusa only, set in tex_up2.sh): the front view is moved up / down on the head, at most
+           1.5 % (her drawn jaw line lay under the shape's chin = "two chins"; found 19.7 px of 1536 up).
+           Tried on the front view and REJECTED: size 0.90 - 1.20 (ran to the range's end both ways, spoiled both
+           faces), free shift (53 px sideways on the Warrior).
+      Renders (scratch heads_v3.jpg, sent): Warrior one ear per side, Medusa one mouth / chin, no patch.
+      Still there: a dark streak on the Warrior's right cheek (front view at a grazing angle; old).
+      tex_up2.sh job RESTARTED with this (markers of the two Warriors of the stopped job removed first), order
+      Warrior Medusa Sorceress Valkyrie Falconess Jester Hyena Wizard Archer Dwarf Knight, log
+      out/hdm_ref/tex_up2.log ("register" lines per model), ends with TEX_UP2_DONE, about 5 hours (about 6:30 AM).
+      CHECK every class's head from five sides when done (bl_closeup regions head, headl45, headl, headr45, headr).
+    - WALK: works (run tw50, GT_ALLCHARS=1 was missing before): log "chest against hips, largest in 600 frames:
+      26.5 / 58.5 / 14.0 degrees about x / y / z (left-right axis z)". Shots out/shots_tw50 (50 % kept) and
+      out/shots_tw100 (off) NOT yet compared by eye.
+
+- STATE AT CONTEXT CLEAR (2026-12-22, 10:45 PM; the times "11 PM" / "1:30 AM" in the entries just above are wrong
+  guesses, all of this happened between 6 PM and 10:45 PM on 2026-12-22)
+  - USER on the third head fix (scratch heads_v3.jpg): "this looks terrible lets clear so you can start fresh".
+    So the whole --headreg line of work is REJECTED as a result. No head fix is accepted yet. What the user has
+    named on heads so far: Warrior two faces / two ears, ear in hair colour, side of the face another skin colour;
+    Medusa two faces, two chins. Do not present another head render as fixed without looking at it at full size
+    from five sides, both painted and against the user's words.
+  - NO background job is running (tex_up2.sh stopped by me, task ended). Nothing committed, pushed or installed.
+  - WHAT THE STOPPED JOB LEFT (tex_up2.log):
+      Warrior yel / blu / red / gre: re-textured AND relit with the rejected third version (work/tex_up2.done,
+        game files in out/models_p/players/war rewritten 10:36 - 10:38 PM). On blu / red / gre the search ran to
+        the end of its range (shift 122.9 px, down -81.9 px = the limits): their registration is NOT to be trusted.
+        Back to the version before: work/basecolor_up_nofit.png is the first sharper version (double face),
+        work/basecolor_before_up.png the texture before any of this session's sharpening. The fit version without
+        --headreg (the one the user saw with "two ears") has no saved copy: remake with
+        hd_texture.py ... ref_hd4 ... --cross 0.17 --nodisagree, then relite_class.sh Warrior.
+      Medusa yel: work/basecolor.png re-textured (rejected version, --headreg-front), NOT relit: hd.blend and the
+        game files are still the old ones. Marker work/tex_up2.done exists: delete it before any new run.
+      Medusa blu: NOMATCH (6.98 %), untouched. All other classes untouched by tex_up2.
+      Older tex_up.sh job (sharper textures, no head fix): Jester, Valkyrie, Wizard, Archer x4 done and relit;
+        Dwarf yel relit, Dwarf blu cut off in its relite (check it), Dwarf red / gre matched but not done;
+        Knight, Sorceress, Falconess, Medusa, Hyena not started. NONE of these 20 was looked at afterwards.
+  - TOOLS AS THEY ARE NOW: tools/hdchar/hd_texture.py has --headreg, --headreg-front, --regdebug (and the head
+    crossover cap) - all only active with --headreg; without it the projector behaves as before
+    (copy from before all of it: %TEMP%\hd_texture_before_headreg.py). out/hdm_ref/tex_up2.sh passes --headreg:
+    do not run it as it is. bl_closeup.py has regions head, headl, headr, headl45, headr45, legs, legsside.
+    Scratch tools: regview.py (shape drawn shaded over a side drawing), prev.py, wstat.py, headz.py in
+    %USERPROFILE%\AppData\Local\Temp\claude\s\134107823818\scratchpad (may be gone after a reboot).
+  - FACTS LEARNED (keep): the doubles are paint, not shape (bare shape has one ear). The outline fit puts the
+    drawn ear within about a third of an ear's width of the shape's ear. Matching a side drawing to the FRONT
+    drawing moved it 215 px (wrong). Matching to the shape's relief is only stable when the agreement is high
+    (yellow Warrior 0.27 - 0.37); elsewhere it runs to the range limits. Changing the front view's size or
+    shifting it sideways spoils faces. Medusa's drawn jaw line lies about 1 % under the shape's chin.
+    IDEA NOT TRIED: fix the drawings, not the projection - a new turnaround per head whose profile matches the
+    front (same ear / eye height), or paint the head from the front view only and mirror one clean profile.
+  - ENGINE (dev build out/gauntlet.exe only): normal map / highlight lighting (only yellow Warrior has maps);
+    hair as a row of 4 masses; walk softening GT_HDM_TWIST (default 50, 100 = off) for Medusa / Sorceress, draws
+    right, not judged by eye; timer line "[hdmodel] time per model and frame".
+  - FPS: the game holds 60 fps at 1080p with the HD model when no build job runs (1.2 ms a frame at LOD1); the
+    drops came from the background texture jobs. Clean confirmation run still to do. The user wants fps right
+    before anything is released. Say "texture job", never "rollout" (the user read it as a release).
+  - OPEN, in the user's order of complaint: heads (above); Medusa leg position (loincloth rigid on ROOT hides the
+    thighs, knee bends at 40 %: cloth must follow the thighs + leg fit); walk; physics for hair AND clothing on
+    all classes; lighting maps for all models; shield leftover lump on the forearm; task 5 of the first request
+    (red Sorceress armpit, Wizard arms short, yellow Archer flank, blue Sorceress dress); test folders
+    Gauntlet_HD/Characters/Warrior_Q, Warrior_Q2 to delete (check the paths first).
+
+- 2026-12-22 about 11:10 PM: HEADS, NEW ROUTE "render and repaint" - USER on the yellow Warrior: "looks good now".
+  - Why the old route failed (seen in renders): the shape's face is nearly flat (weak nose, no ear relief), the
+    texture carries the whole face, and a turnaround profile is its own drawing: no projection puts it on the shape.
+  - Route: tools/hdchar/hd_headviews.py (NEW). `render <lod0_apose.obj> <texture> <folder> --headz Z --res 1024
+    --size 1.25` writes <view>_color.png / _clay.png / _mask.png for the views front, l45, r45, left, right, l135,
+    r135, back (+ top = 60 degrees up, rendered AFTER the first bake so the face in it is already clean). Each render
+    goes to ChatGPT (one chat per head) with a finished neighbour picture as second image ("repaint image 1 ...
+    STRICT: same camera, outline, position of everything ... must overlay pixel for pixel"; texts are in the chat
+    "Repaint Character Head"); result saved as <folder>/<view>_paint.png. `bake <obj> <texture in> <folder>
+    <texture out> --headz Z --blendz Z2 --res 1024 --size 1.25` puts them on the texture. --headz MUST be the
+    render's value (it sets the framing); --blendz is where the new paint starts (Warrior 4.33, ramp 0.25).
+  - Front view = the ORIGINAL render copied to front_paint.png: ChatGPT's front repaint changed the face (softer,
+    brown eyes) - not used.
+  - Bake rules that were needed (all defaults now): picture fitted to the render it was painted over (affine, head
+    rows; silhouettes alone were worse); order front, l45, r45, left, right, l135, r135, back, top; weight = facing
+    to the power 14; a view does not paint where an earlier view looks head-on (0.78 - 0.93; rear and top views
+    0.35 - 0.60: their hair is fuller than the shape and landed on the neck); no paint under facing 0.35; guard
+    10 px next to depth steps; texels no view paints are filled from painted neighbours (old paint there = black
+    cracks). Tried and off: optical flow between views (--reg, ran to its limit), "earlier view keeps all it paints"
+    (the front drawing's grazing smears came back), profiles before the 45 degree views (sideburn blob).
+  - Warrior yellow: pictures kept in Gauntlet_HD/Characters/Warrior_P/head/; work/basecolor.png = new texture
+    (base work/basecolor_fit.png = hd_texture.py ref_hd4 --cross 0.17 --nodisagree; rejected one kept as
+    work/basecolor_headreg_rejected.png); relite of YEL00 DONE (ONLY=YEL00 relite_class.sh Warrior; RELITE_DONE WAR YEL00; result not yet looked at).
+    Known small flaws the user saw listed and accepted: yellow smudge under the left jaw, tick at the right ear
+    lobe, right profile's eye a pale streak, neck rings / shoulders below the head still old paint, hair behind the
+    crown rough.
+  - ChatGPT download: share button of the picture -> find the "Download" button by name EVERY time (its number
+    changes). By guessing the number I clicked "Copy link" once: a PUBLIC link to the top-view picture exists
+    (user asked whether to delete it: Settings > Data controls > Shared links; no answer yet - do not delete
+    without it).
+  - NEXT: Medusa (Medusa_P, --headz 4.61; base work/basecolor_fit.png = hd_texture.py ref_hd4 --sidex 0.8, being
+    made), show it, then Warrior BLU / RED / GRE (their work/basecolor.png is the rejected --headreg version:
+    remake the base first), then the other classes. About 20 minutes a head. No commit / push / exe install
+    without asking.
+
+- 2026-12-22 about 11:50 PM: MEDUSA HEAD (yellow) made by the same "render and repaint" route; sheet sent to the
+  user, WAITING for the verdict. Nothing installed: `Medusa_P/work/basecolor.png` is still the old file.
+  - Result texture: `Medusa_P/work/basecolor_head_new.png`; pictures in `Medusa_P/head/` (10 views, incl. `low`).
+  - Her snakes throw the automatic view centre off, so `hd_headviews.py` got `--centre x,y,z` (same value in
+    render and bake). Medusa: `--headz 4.61 --res 1024 --size 1.6 --centre 0.03,0.5,5.15`.
+  - Bake: `--blendz 4.25 --views front,l45,r45,left,right,l135,r135,back,top,low --rear-lo 0.6 --rear-hi 0.85`.
+  - Unlike the Warrior, the FRONT picture is ChatGPT's repaint too (the original front had smeared snake tips;
+    its repainted face matched the side paintings and came out cleaner).
+  - Known flaws: a pale torn patch under the chin (seen only from below; lower blendz and looser limits did not
+    remove it, cause not found); a few snake tips still streaky from behind; ChatGPT drew extra snake heads in
+    the rear views.
+  - ChatGPT chat for Medusa: "Repaint Character Image" (new chat, same tab). No share link was made this time.
+  - NEXT after a yes: copy basecolor_head_new.png over work/basecolor.png, delete work/tex_up2.done only if a new
+    tex_up2 run is wanted, `ONLY=YEL00 bash out/hdm_ref/relite_class.sh Medusa`, look at the compare sheets
+    (Warrior YEL00 sheets also still unseen). Then Warrior BLU / RED / GRE, then the other classes.
+
+- 2026-12-23 about 12:05 AM: MEDUSA HEAD, second version after the user's "fix flaws" and "she has 3 eyebrows".
+  Sheet sent, WAITING for the verdict; still nothing installed (`work/basecolor.png` is the old file).
+  - Result: `Medusa_P/work/basecolor_head_new.png` (replaced); pictures in `Medusa_P/head/` (replaced; `*_v1` =
+    first round of the rear views).
+  - Three eyebrows: the extra dark line under each brow was in ChatGPT's own front and l45 paintings. Asked for an
+    image edit it returns a useless close-up; told "do NOT zoom, return the WHOLE picture" it delivers a file
+    (button "Download file" beside the file name) with only that line removed. Local inpainting looked blurred.
+  - Patch under the chin: the top and low views had the level views' facing power (14), far too weak on slanted
+    surfaces. New option `--el-power` (default 4) for views from above or below.
+  - Stray snake heads in the hair: l135, r135 and back repainted from the baked render ("only bodies inside the
+    hair mass"), and the rear views now come before the profiles in the bake order.
+  - Bake now: `--blendz 4.25 --views front,l45,r45,back,l135,r135,left,right,top,low --rear-lo 0.6 --rear-hi 0.85`.
+  - Left: a few small red marks in the hair seen from the rear left, a small pale spot left under the chin.
+
+- 2026-12-23 about 12:20 AM: USER "yes good to go" on Medusa's second head. Installed: `Medusa_P/work/basecolor.png`
+  = the new head texture (old one = `basecolor_headreg_rejected.png`), `ONLY=YEL00 relite_class.sh Medusa` done
+  (RELITE_DONE MED YEL), compare/face.png looked at: good. Warrior YEL00 compare sheets looked at too: good.
+  Neither was run in game. Public ChatGPT link from the Warrior session: still NOT answered, do not delete.
+  - NOW: Warrior BLU / RED / GRE heads. Each colour is its own shape and face (BLU brown hair + short beard,
+    RED blond + stubble, GRE curly + eye patch + beard), so each needs its own full set of repaints.
+    Done for all three: `work/basecolor_headreg_rejected.png` (copy of the old basecolor.png) and
+    `work/basecolor_fit.png` (`--cross 0.17 --nodisagree`, no headreg); head views rendered
+    (`--headz 4.52 --res 1024 --size 1.25`) into scratch `...\scratchpad\wBLU`, `wRED`, `wGRE` (each has grab.sh).
+    Order per head: l45 (ref front render), r45, left, right, l135, r135, back, bake, top, low if needed.
+    Prompt additions learned on Medusa: "ONE eyebrow per eye", "Return the WHOLE picture, no zoom, no crop".
+    Do not pipe hd_headviews.py into `head -1`: it stops after the first view.
+
+- 2026-12-23 about 12:55 AM: WARRIOR BLU / RED / GRE HEADS made by the "render and repaint" route and installed
+  (user's "yes good to go" covered them). Sheets sent to the user (before / new, 9 sides each); no verdict yet.
+  - Each: `Warrior_<COL>_P/work/basecolor.png` = new head texture (rejected one kept as
+    `work/basecolor_headreg_rejected.png`, base `work/basecolor_fit.png`), pictures in `Warrior_<COL>_P/head/`,
+    relit with `ONLY=<COL>00 bash out/hdm_ref/relite_class.sh Warrior` (RELITE_DONE WAR BLU00 and RED00 seen; GRE00
+    was started last - check its log line). Compare sheets of the three NOT looked at yet. No game run.
+  - Settings, all three: render and bake `--headz 4.52 --res 1024 --size 1.25`; bake `--blendz 4.33 --views
+    front,l45,r45,back,l135,r135,left,right,top --rear-lo 0.6 --rear-hi 0.85` (rear views before the profiles:
+    with the profiles first the rear hair kept white holes).
+  - Front picture: BLU and GRE = the original front render; RED = ChatGPT's repaint (the original gave a dark
+    strip on the chin; the repaint matched the side paintings).
+  - ChatGPT sometimes returns two pictures for one request: the share button then opens a menu ("This image" /
+    "All images"); pick the second picture, then "This image". Adding "Return ONE picture" to the request stopped it.
+  - One chat per head (all named "Repaint Character Head"). No share link was made.
+  - Small flaws seen: BLU a few torn lock edges at the back of the neck; RED loose hair flakes at the lower back
+    edge of the hair; GRE small light gaps between curls at the sides (shape, not paint).
+  - NEXT: the other classes' heads, same route (about 20 minutes a head). Still open: the user's answer on the
+    public ChatGPT link (do not delete without it). No commit / push / exe install without asking.
+
+## 2026-12-23 about 1:20 AM: VALKYRIE YELLOW HEAD - FEATHERS REMOVED (user: "remove feathers makes it easier"), NOT INSTALLED
+
+- With feathers the right side never baked clean (thin feather plates). The user chose to drop the feathers.
+- New tools in tools/hdchar (prototypes, moved from the scratch folder):
+  - `feather_cut.py <obj> <texture> <obj out> 3.6 0.06 4`: thin plates and cream-white vertices above z 3.6 are relaxed
+    into a membrane (same vertex count, faces, UVs). Writes `<obj out>.moved.npy`.
+  - `stalk_cut.py <obj> <obj out> 0.045`: leftover stalks (feather that bridged head and shoulder) are pinched to zero area.
+  - `feather_base.py <obj> <moved.npy> <texture> <out>`: feather texels get the colour of the nearest clean surface.
+- `hd_headviews.py` got `--bg-cut` (default 22, background-coloured picture pixels do not paint) and `--bg-all`.
+- Everything is kept in `Gauntlet_HD/Characters/Valkyrie_P/head_nofeather/`: `nf_c.obj` (shape without feathers),
+  `base_nf.png` (base), the paintings (`*_paint.png`, ChatGPT, no feathers; right and r135 are mirrors of left and l135),
+  `n5.png` (best texture so far).
+- Bake: `hd_headviews.py bake nf_c.obj base_nf.png <paintings> out.png --headz 4.52 --res 1024 --size 1.4 --blendz 3.5
+  --ramp 0.1 --bg-all --guard 3 --views front,l45,r45,back,l135,r135,left,right,top --rear-lo 0.6 --rear-hi 0.85`.
+  The Valkyrie's face lies lower than the Warrior's: blendz 4.33 only painted from the brows up.
+- State: hair, crown, back, three-quarter views and chest are clean. OPEN: in the exact front view a hard vertical line
+  runs down each cheek and the jaw is doubled (a step in the shape where the feather plates met the cheek); a thin
+  leftover strand behind the neck in profile.
+- NOT installed: `work/basecolor.png` and `work/master.blend` are untouched. To install, the LOD0 object in
+  `work/master.blend` needs the vertex positions of `nf_c.obj` (bl_hd_finish reads master.blend, not the obj; weights.npy
+  and hairmask.npy are per vertex, so the count must stay), then the texture, then `ONLY=YEL00 relite_class.sh Valkyrie`.
+  Keep copies of master.blend and basecolor.png first. The normal map still holds the feather relief.
+- ChatGPT chat "Repaint Character Image" holds the Valkyrie paintings. The public-link question is still unanswered.
+
+## 2026-12-23 2:20 AM: VALKYRIE YELLOW, ROUND 2 (still NOT installed) + RULE: NO DOUBLED FACE PARTS
+
+- USER RULE (2026-12-23): no doubled eyes, noses, mouths, ears on any character. Look at every view at full size
+  (face crops) before showing or installing. A double is a blocker.
+- Cause of doubles: two paintings never agree on where an eye or mouth sits (ChatGPT moves parts inside the picture,
+  the affine fit cannot follow), so any blend of two views on the face shows a second part from some side.
+- Fix in `hd_headviews.py bake`: `--strip 0.5,0.165,0.03` (centre, half-width, fade, fractions of the picture): the
+  first view (front) paints ONLY this upright strip (eyes, brows, nose, mouth, parting, pendant) and no other view
+  paints in it. Checked on the Valkyrie: one of each part in all views. Use it for every head from now on; the strip
+  must hold the whole mouth and both eyes (0.12 was too narrow: the mouth corner doubled).
+- Also new: `--tone` (later views scaled to the earlier views' tone; small effect).
+- Shape: `feather_cut.py` with env `BIH=1` (bending-free fill) gives a rounder head than the plain membrane, which
+  left a step beside each cheek (hard line in the front view). Current shape = `head_nofeather/nf_e.obj`
+  (moved mask `nf_d.obj.moved.npy`, base `base_nfe.png`). Paintings for it: `head_nofeather/round2/`
+  (front and l45 are clean-up repaints on the new shape; the others are round 1). Best texture: `n12.png`.
+- Bake: `hd_headviews.py bake nf_e.obj base_nfe.png round2 out.png --headz 4.52 --res 1024 --size 1.4 --blendz 3.5
+  --ramp 0.1 --bg-all --guard 3 --strip 0.5,0.165,0.03 --tone --rear-lo 0.6 --rear-hi 0.85
+  --views front,l45,r45,back,l135,r135,left,right,top`.
+- OPEN: torn flat patches along the jaw, under the chin and on the neck, a small black hole on the left cheek, a
+  light strand behind the neck. Plan: clean-up repaints of r45, left, right (and front / l45 again from the strip
+  bake), then bake again. ChatGPT said "out of usage until 3:49 AM" at 1:50 AM: wait, do not work around it.
+- New `tools/hdchar/bl_setverts.py <master.blend> <old obj> <new obj> <out blend>`: moves the LOD0 vertices of a
+  master.blend to an edited obj. Tested on a copy (25155 vertices, 1807 moved). Install order when the head is good:
+  copies of work/master.blend, work/lod0_apose.obj, work/basecolor.png; bl_setverts into work/master.blend; new obj
+  over work/lod0_apose.obj; texture over work/basecolor.png; `ONLY=YEL00 bash out/hdm_ref/relite_class.sh Valkyrie`.
+
+## VALKYRIE YELLOW HEAD DONE, INSTALLED, RELIT (2026-12-23, 4:30 AM) + CAUSE OF "SCRAPS": TEXTURE LAYOUT FOLDS
+
+- State: yellow Valkyrie without feathers is installed in `Valkyrie_P/work/` (shape, layout, texture, normal, ao) and
+  relit (`ONLY=YEL00 relite_class.sh Valkyrie`). Sheet sent to the user (before / new / rear / game model). All nine
+  views checked at full size: one of each eye, nose, mouth, ear. No commit, no push, no exe install, no game run.
+- Copies of the old state in `Valkyrie_P/work/`: `master_feathers.blend`, `lod0_apose_feathers.obj`,
+  `basecolor_before_head.png`, `normal_feathers.png`, `ao_before_uv.png`.
+- Kept in `Valkyrie_P/head_nofeather/`: `nf_i.obj` (final shape and layout), `n21.png` (final texture),
+  `base_nfi.png`, `quads.npy`, `round3/` (final paintings + their fit renders).
+- Round 3 = clean-up paintings of front, l45, r45, left from ChatGPT (render of the bake, "fix only these flaws, face
+  parts must not move, no earrings, no feathers, nothing new"). right = mirror of left.
+- Bake settings: `--headz 4.52 --res 1024 --size 1.4 --blendz 3.5 --ramp 0.1 --bg-all --guard 3
+  --strip 0.5,0.165,0.03 --tone --fill3d --rear-lo 0.6 --rear-hi 0.85
+  --views front,l45,r45,back,l135,r135,left,right,top`.
+- `--fill3d` now fills EVERY texel that is not fully painted from the nearest painted surface (before: only those
+  the fill in the texture had left out; that fill takes colour from whatever lies beside the texel in the texture).
+- New `tools/hdchar/pinch_smooth.py <obj before stalk_cut> <obj after> <obj out> [rings] [zmax]`: relaxes the lumps
+  that stay where a stalk was pinched off. Used for the chest (zmax 4.0) and her left jaw. On her right jaw it made
+  things worse, so that side keeps the unsmoothed shape (mixed by hand: x > 0 and z > 4 from the smoothed one).
+- **Cause of the scraps behind the right ear and on the jaw (the same in every bake, whatever the views or the
+  fill):** the texture layout of the generated model folds over itself. Two parts of the surface (ear and the hair
+  behind it) used the same texels. 103 such face pairs on the Valkyrie's head. Other models have this too; on a head
+  that shows scraps that no painting explains, check this first.
+- Fix = new tools:
+  - `tools/hdchar/bl_quads.py <master.blend> <obj> <quads.npy>`: the model file's faces as obj vertex numbers. Make
+    it from the UNEDITED pair (after stalk_cut several vertices share one place and cannot be matched by place).
+  - `tools/hdchar/uv_unfold.py <obj in> <obj out> --maps a.png,b.png,... --quads quads.npy`: moves the smaller patch
+    of each overlapping pair to free space in the layout (whole quads; new `vt` lines only) and copies the texels in
+    every map given. Run it on its own result 3-4 times (each pass leaves fewer pairs; 2 stayed, no visible effect).
+    Maps here: the base colour before the bake, `normal.png`, `ao.png` (the others are made again by the relight).
+  - `tools/hdchar/bl_setuv.py <master.blend> <obj> <out blend> [quads.npy]`: gives LOD0 the obj's layout.
+- Install order for a head with a shape edit and a layout fix: copies; `bl_quads.py` (unedited pair);
+  `uv_unfold.py` passes on the edited obj and map copies; `feather_base.py`; bake; `bl_setverts.py` (unedited blend,
+  unedited obj, new obj); `bl_setuv.py` with quads.npy; new obj, texture, normal.png, ao.png into work; relight.
+- Trap: a Blender script that does not end through `bl_common.main()` gives "FAIL: Blender ended without a result
+  file" and changes nothing; `| grep` or `| tail` hides that. Check the "OK" line.
+- Left as it is: a small nick on the right cheek (three-quarter view), thin dark stalk lines behind the neck (zero
+  area, seen only in a profile close-up), faint scuff lines on the cheek in the relit model.
+- Open: the user's answer on the public ChatGPT link (delete or keep). Next: heads of the other classes, always
+  with `--strip`; Valkyrie BLU / RED / GRE have their own shapes.
+
+## VALKYRIE BLUE HEAD DONE, INSTALLED, RELIT (2026-12-23, 5:15 AM)
+
+- `Valkyrie_BLU_P`: head repainted by the "render and repaint" route (wings and band kept, no shape change). Model
+  files installed in `work/` (master.blend with the unfolded layout, lod0_apose.obj, basecolor.png, normal.png,
+  ao.png), relit with `ONLY=BLU00 bash out/hdm_ref/relite_class.sh Valkyrie` (RELITE_DONE). `compare/face.png` viewed:
+  one of each eye, eyebrow, nose, mouth, ear in front, three-quarter and profile. No game run, no exe, no commit.
+- Backups in `work/`: `master_before_head.blend`, `lod0_apose_before_head.obj`, `basecolor_before_head.png`,
+  `normal_before_uv.png`, `ao_before_uv.png`.
+- Kept in `Valkyrie_BLU_P/head/`: `round1/` (nine first paintings), `round2/` (clean-up of front, l45, r45, left,
+  right), `round3/` (brow-tail fix of r45, right), `head_uv.obj` (layout after 5 `uv_unfold.py` passes, 506 folded
+  pairs -> 2), `quads.npy`, `b4_base.png` (bake of round 2, the base of the last bake), `b6.png` (final texture),
+  `sheet_before_new.jpg`.
+- Final bake: `hd_headviews.py bake head_uv.obj b4_base.png <round3 folder with the renders> b6.png --headz 4.55
+  --res 1024 --size 1.4 --blendz 3.9 --ramp 0.1 --bg-all --guard 3 --strip 0.5,0.2,0.03 --strip-hard 4.235,4.33,0.065
+  --tone --fill3d --rear-lo 0.6 --rear-hi 0.85 --fit-range 2.5 --views front,l45,r45,back,l135,r135,left,right,top`.
+- New options in `tools/hdchar/hd_headviews.py` (not committed):
+  - `--fit-range 2.5`: the painter drew the profiles 7-10 % too large; with the old limit the fit was dropped and
+    the picture used unfitted (seams everywhere).
+  - `--strip-hard zlo,zhi,half`: a box (nose) where no other view paints at all; the three-quarter painting put a
+    dark wedge beside the nostril. Height in the render: z = 4.45 - (y - 477) * 0.00141 for these render settings.
+- What went wrong and how it was solved:
+  - Doubled outer brow end on her right: the front painting's brow ends at the temple, the three-quarter painting
+    drew a longer tail above it. Solved by a third round: "remove the stray upper strand, do not make the brow
+    longer" for r45 and right. A wider strip alone did not help.
+  - Each clean-up round brings the fit of a painting to its render near zero (round 2: under 1 px for front, left,
+    right). Two rounds are normal; plan three for the side that has the longer brow.
+- Leftovers (small): seam steps in the gold band beside the centre point, a small tear in the left wing fan, the
+  wing base fans are painted on the hair at the back (belongs to the wings).
+- Next: Valkyrie RED / GRE, then the other classes. Same order: `uv_unfold.py` passes on copies, render, nine
+  paintings, bake with `--fit-range 2.5`, clean-up rounds, full-size count of face parts, install, relight.
+- ChatGPT chat for this head: "Character Repaint" (.../c/6b2b94b3-9714-83e9-a497-c81d5c3856c7).
+- OPEN QUESTION still not answered: delete the one public ChatGPT link from the Warrior session? Do not delete
+  without a yes.
+
+## VALKYRIE RED HEAD: FIRST PAINTINGS DONE, NOT INSTALLED, CLEAN-UP ROUND NEXT (2026-12-23, 6:20 AM)
+
+- `Valkyrie_RED_P/work/` is UNTOUCHED. Nothing installed, nothing relit.
+- Done: layout unfolded on copies (1 `uv_unfold.py` pass, 40 folded pairs -> 0), nine views rendered
+  (`--headz 4.42 --res 1024 --size 1.4`), nine paintings from ChatGPT (chat "Repaint Character Portrait",
+  .../c/6b2b9ec3-828c-83e9-960c-af30e570b0e0), first bake.
+- Kept in `Valkyrie_RED_P/head/`: `round1/` (nine paintings), `head_uv.obj` + `quads.npy` (layout-fixed shape),
+  `uv_base.png`, `uv_normal.png`, `uv_ao.png` (maps with the layout move applied; install these with the obj),
+  `b2_first_bake.png`.
+- First bake: `--blendz 3.8 --strip 0.52,0.155,0.03 --fit-range 2.5`, other options as for the blue head.
+  Front, left three-quarter and left profile: one of each face part, seams as expected before a clean-up round.
+- CORRECTION (6:30 AM): the shape is NOT the problem. The clay renders (`<view>_clay.png` from the render step)
+  show one normal face from the right; the lump beside it in r45 is the hair of the far side. The broken right
+  side of the first bake comes from the paintings: the painter moved and enlarged the face in r45 and right, and
+  the fit to the render could not follow. Next step is the usual clean-up round (render the bake, ask for a repaint
+  of exactly that picture) for front, l45, r45, left, right, then a third round where a brow or the nose is doubled.
+  Look at the clay render first whenever a view looks doubled: it tells shape from texture.
+- Tool fixes this session (not committed): `bl_quads.py` takes vertex numbers by order when blend and obj agree
+  (matching by place failed on vertices that share a place); `uv_unfold.py` picks the quad's own two triangles
+  (a fin triangle on three of its corners made "a quad ... does not match two triangles"). `bl_setuv.py` still
+  tries all four corner triples: check its result line on this head.
+- Per-head recipe that now works with few steps in the browser: one batch = download, close, upload next view,
+  type, Enter, eleven 10 s waits, find the share buttons; then `grab.sh <view>`; then one batch to open the share
+  panel of the newest picture.
+
+## STATE AT CONTEXT CLEAR (2026-12-23, 7:05 AM)
+
+- DONE this session: Valkyrie yellow (no feathers) and Valkyrie blue heads, installed (model files only), relit, sheets
+  sent. No exe install, no commit, no push. No game run.
+- IN WORK: Valkyrie red. `Valkyrie_RED_P/work/` is UNTOUCHED. In `Valkyrie_RED_P/head/`: `round1/` and `round2/`
+  paintings (round 2 = clean-up of front, l45, r45, left, right; fits to the render under 7 px), `renders_round2/`
+  (the `<view>_color.png` / `_mask.png` the round 2 paintings must be fitted to: copy both sets into one folder for a
+  bake), `head_uv.obj`, `quads.npy`, `uv_base.png` / `uv_normal.png` / `uv_ao.png`, `b2_first_bake.png` (base of the
+  later bakes), `b4_second_bake.png`, `b4_faces.jpg` (right, r45, front, l45, left of that bake),
+  `front_alone_and_r45_alone.jpg`.
+- Red Valkyrie is NOT good enough yet: one of each face part in every view, but hard seams with shifted skin on
+  both cheeks (worst from her right), a tan streak under her right eye, a cut through her left eye in the left
+  profile. Do not install, do not show as done.
+- What the tests showed (`front_alone_and_r45_alone.jpg`): the front painting alone and the r45 painting alone each
+  give a clean face. The damage is only where views meet. Second clean-up round changed almost nothing, so more
+  rounds will not help here. Tried without gain: strip 0.52,0.155,0.03; strip 0.52,0.135,0.07 with
+  `--strip-hard 4.0,4.15,0.07`.
+- Ideas not tried yet, in the order I would try them:
+  1. The tan streak under the eye is where the front view does not paint (edge guard beside the nose) and the others
+     are blocked: print which rule leaves those texels (guard, `blk`, strip) and let `--fill3d` or the front view
+     take them (`--guard 0` inside the strip).
+  2. Give the three-quarter views the cheeks whole: front only a narrow strip (half about 0.09: eyes inner part,
+     nose, mouth), and switch the "earlier view blocks" rule off outside the strip for l45 / r45 (`--prior` lower or
+     `--own-lo/--own-hi` higher), so one painting covers a cheek from strip edge to ear.
+  3. Her face is small in the frame (about 210 px wide at `--size 1.4`). Render and paint the face views again at
+     `--size 0.9` centred on the face (`--centre`), keep the wide views for hair and cap. Larger faces came back
+     better aligned on the other heads.
+- Remaining heads after red: Valkyrie GRE, Archer, Wizard, Dwarf, Sorceress, Knight, Jester, Hyena, Falconess,
+  Medusa BLU / RED / GRE. Check each for folded layout first (`uv_unfold.py`), look at the clay renders before
+  blaming the shape.
+- Tool changes not committed: `hd_headviews.py` (`--fit-range`, `--strip-hard`, fill3d for all partly painted
+  texels), `uv_unfold.py` (quad pairing), `bl_quads.py` (numbers by order), new `bl_setuv.py`, `pinch_smooth.py`.
+- Browser: ChatGPT tab still open on the red Valkyrie chat; close it when the browser work is done.
+- OPEN QUESTION, not answered: delete the one public ChatGPT link from the Warrior session? Do not delete without a yes.
+
+- 2026-12-23, 7:15 AM: the public ChatGPT link from the Warrior session is DELETED (user said yes). Settings, Data
+  controls, Shared links now shows "You have no shared links". The open question above is closed.
+
+- 2026-12-23 afternoon: RED VALKYRIE HEAD DONE, "2 SHIELDS" FIX ON ALL 8 SHIELD CHARACTERS. Nothing committed /
+  pushed, no exe install, no game run.
+  - USER SCOPE CHANGE: finish red Valkyrie only; then show how EACH character looks in game; repaint other heads
+    only when the user asks (green Valkyrie and the other classes are NOT to be repainted on my own).
+  - RED HEAD (installed in work/, relit): clean-up paintings painted over ONE bake fit under ~1 px, so hard ownership
+    only made tone seams. Final bake = soft blend: `--power 4 --prior-face 0 --tone-local 40 --boost 0.544,0.075,0.05,12`
+    (paintings head/round3, texture head/k3_final.png, shape head/head_final.obj). New hd_headviews.py options:
+    --why, --owners, --tone-local, --prior-face, --boost, --strip-power / --strip-floor. Tan streak = a groove in the
+    mesh beside the nose bridge: tools/hdchar/groove_fill.py. Game picture: face lies in many small layout patches,
+    so in the face box normal / ao are flat (face_maps_smooth.py) and hd_maps.py does no local contrast there
+    (relite_class.sh sets HDMAPS_ISLANDS=1 HDMAPS_FACEBOX=... for ValkyrieRED00). bl_setuv.py: fin triangles.
+    Sheet: Valkyrie_RED_P/head/sheet_before_new.jpg. Backups work/*_before_head.*, *_before_uv.png.
+  - "2 SHIELDS" (user: one floats, one is attached; "do this with all the other shield characters"):
+    (1) the separately built shield hung in the air beside the arm: bl_hd_shield.py took the original's plane as the
+    lower limit; now it lies on the HD forearm (85th percentile of the forearm in its footprint).
+    (2) the generated shape still carried the old shield fused to the left forearm on ALL 8 (Valkyrie x4, Falconess
+    x4). NEW tools/hdchar/plate_cut.py (auto: forearm axis + radius measured on the RIGHT forearm by weights.npy
+    columns 20 / 21, mirrored; what is outside = plate, relaxed into a membrane, then smoothed; above the elbow by
+    distance to the mirrored right side), mirror_paint.py (paint in a capsule from the other side), foreign_paint.py
+    (grey / red paint in hair -> nearest hair paint), face_maps_smooth.py with FACEMAPS_MASK. Batch:
+    out/hdm_ref/shield_lump_cut.sh <folders> (originals in <char>/shield_cut/*_with_shield.*), then relite_class.sh.
+    weights.npy columns: 14 / 15 / 16 = left upper arm / forearm (L_ELBO) / hand, 19 / 20 / 21 = right.
+  - KNOWN, NOT FIXED: the body paint has limb pictures projected through (a fist on each hip of red Valkyrie, bracer
+    paint in the hair on her right side); the mouth area of the red head is flat (lips thin in the right profile).
+  - Gauntlet_HD/Scripts/ copies of the changed tools are NOT synced yet.
+  - LATER THE SAME DAY (user: "fix the not fixed issues so we can test the characters in game"):
+    - Red Valkyrie: fists painted on both hips removed (foreign_paint.py pants, two boxes x 0.36..0.83 and
+      -0.67..-0.20, z 1.45..2.76; cloth = hue 3..8 sat > 180, skin = hue >= 9 sat >= 105; NOT grey: the silver bikini
+      is in the box), bracer / rim paint in the lower hair removed (hair, box x -0.85..1.0 z 2.95..3.5 FP_Y=0.10,2;
+      then hairstrict on the left lock x 0.2..0.62 z 3.05..3.45 FP_Y=0.15,2), lips: tools/hdchar/lip_bump.py
+      (0.11 4.14 0.035 0.03 0.15). Files in Valkyrie_RED_P/fix2/ (before-files there). Relit.
+    - FINDING: her painted face is turned a little to her left (eyes centred near x 0.125, shape's middle 0.075;
+      the shape itself is symmetric within 1 - 3 cm). So the right profile shows little of the mouth. Only a new
+      set of face paintings would change that. NOT done (user decides on repaints).
+    - The other 7: shield paint left on the flank / hip / cloak behind the arm removed with a larger mirror_paint
+      (capsule from cx + 0.30, radius 0.8 x forearm length, fade 0.10; shield_cut/basecolor_noshield2.png). Relit.
+    - STILL THERE on most models (old fault of the body paint, both sides): a fist / bracer picture projected onto
+      the hip or the cloak behind the hanging arms.
+
+## HAND COPIES ON HIPS: sharp repaint route (2026-12-23, afternoon)
+
+Problem: texture painting put the hanging arm (arm strip, cuff, fist) on the flank / hip of nearly every HD character;
+visible in game when the arm moves. The user rejected automatic fills (`tools/hdchar/limb_copy.py`: "blurry, smudged").
+Working route, approved look on the Valkyries:
+1. `bash out/hdm_ref/hip_render_all.sh <scratch folder>`: per character `hip/armless.obj`, `hip/centre.txt`,
+   `hip/left_color.png`, `hip/right_color.png` (arm-less side renders, 1024, size 2.0) + upload copies `<cls>_<col>_<side>.png`.
+2. ChatGPT chat "Image Retouching" (upload render, ask to remove arm strip / cuff / fist and continue clothing and skin,
+   "pixel for pixel on the original 1024 x 1024 render", final PNG file). Download the file card (find "Download" by
+   name), `bash out/hdm_ref/grab.sh "<character>/hip/<view>_paint.png"`.
+3. `bash out/hdm_ref/hip_check.sh <Character folder>` = `tools/hdchar/hip_apply.py` (only pixels the painting changed
+   go onto the texture, the rest keeps its sharp paint) -> `hip/basecolor_hip.png` + `hip/check/row.jpg` (six angles). View it.
+4. Good: `cp hip/basecolor_hip.png work/basecolor.png`, `ONLY="YEL00 ..." bash out/hdm_ref/relite_class.sh <Class>`.
+   A back blotch (blue Valkyrie) took a second pass with views l135 / r135 rendered from basecolor_hip.png
+   (`hip_apply.py ... --views l135,r135`).
+Done and relit + recorded: Valkyrie yel, blu, gre (red was cleaned by hand earlier). Paintings applied to
+hip/basecolor_hip.png only (not installed yet): Warrior yel, blu. Queue order: war, wiz, arc, dwf, kni, sor, jes, fal, med, hye.
+IMPORTANT: every character except the three Valkyries still has the REJECTED smudged paint in hd.blend / basecolor_game.png /
+out/models_p gtm (work/basecolor.png itself is the original paint again) -> relight every character after its repaint,
+or at the latest before any recording. `work/basecolor_before_limb_v1.png` = original paint.
+Game recording: `out/play_all.sh` (skips existing out/play/<tag>.mp4; rebuild out/models_c_<col> copies when a model
+changed: bl_gtm.py ... --variant YEL00). Old recordings: out/play_smudge, out/play_before_limb.
+Page for the user (private artifact "HD character play test", slug 758fb6a3-2f44-4a84-ba7f-95e6b127acbd): files staged
+in out/play_page. Open question to the user: shield moved clear of the fist now shows a gap to the forearm (bl_hd_shield.py
+hand clearance) - move back halfway? No commit, push or exe install without asking.
+
+### HAND COPIES + QUIVERS: progress (2026-12-23, about 1:30 PM)
+
+- Hip repaint cycle now runs as ONE browser batch a picture: scroll to the last `_fixed.png` card, click its hidden
+  "Download file", upload the next render, prompt, wait 130 s, find the new card. Between batches
+  `bash out/hdm_ref/grab2.sh "<Character>/hip/<left|right>_paint.png"` (newest download after the stamp
+  `out/hdm_ref/.grab_stamp`: grab after EVERY download, before the next click). After the right side:
+  `bash out/hdm_ref/hip_check.sh <Character> [--graze -1]` (check row is now 60 % size).
+- DONE and installed (work/basecolor.png), relit, recorded: Valkyrie yel / blu / gre, Warrior x4, Wizard x4, Archer x4.
+  Painted + checked clean, NOT yet installed: Dwarf_P, Dwarf_BLU_P, Dwarf_RED_P. Next: dwf_gre (left was sent when
+  ChatGPT ran out of usage: "out of usage until 4:03 PM"; do not work round the limit), then kni, sor, jes, fal, med,
+  hye. 31 of 86 side pictures done.
+- `out/finish_class.sh <Name:cls:id> ...` = install hip paint of a class, relight, re-record (lock out/.finish_busy;
+  no pgrep in Git Bash: wait on `ps -ef | grep "[p]lay_some.sh"`). `out/play_some.sh "<Name:cls:id> ..."` moves old
+  recordings to out/play_smudge, rebuilds the colour copies, records. `out/play_all.sh` takes CLS from the environment.
+- Dwarf is shorter than headz 4.4: hd_headviews.Head now falls back to the top 0.6 (hip renders of the Dwarves made).
+  hip_apply.py: background colour in a painting never goes onto the model (nearest painted colour instead);
+  `--graze` = facing limit (default 0.2). Grey / yellow speckles in the Dwarf's arm-less check are holes and loose
+  cape bits where the arm's faces were cut out, not paint.
+- USER (about 1:05 PM): "clothing is sticking to skin and accessories like the Archers arrows are phased into the leg".
+  Cause: one fused shell; weights = nearest original part + smoothing, so a quiver is half hips, half thigh and bends.
+  NEW: `tools/hdchar/piece_mask.py <character> <BONE> <view> "x,y ..."` (polygon in the arm-less hip render) writes
+  work/piece_<BONE>.npy (+ .jpg check); bl_hd_finish.py binds those LOD0 vertices to that one bone (log "piece ...").
+  Archers: yel + blu quiver on ROOT_PEL, gre + red on L_HIP; rebuilt; close-ups out/hdm_ref/cloth/arc3 (before /
+  after rows, bl_closeup hipsside): quiver stays solid; a stretched web remains where it meets the thigh (yel, blu)
+  and the arrow tops splay a little (gre). Before-blends: out/hdm_ref/cloth/arc*_before.blend.
+  OPEN: skirts welded to the thighs (needs the hem cut free = the cloth work above); in the run poses the Archers'
+  forearms look flat and twisted (seen in the same close-ups, all four colours): not yet looked into.
+- Page (private) version 1798049926-d96c: + Warriors, Wizards. Yellow Valkyrie shield (share 0.28, halfway clearance):
+  no verdict from the user yet.
+- About 2:00 PM: page version 1798050680-c6ed = + Archers (clean hips, solid quivers) + quiver.jpg before / after.
+  Skirt test on Archer_BLU_P with SKIRT=1 (loose skirt): 2128 vertices moved, close-ups out/hdm_ref/cloth/sk1 show
+  hardly any change; blue Archer put back on the standard build. The mesh HAS a real skirt flare with an underside
+  (out/hdm_ref/cloth/blu/sheet.jpg, views "lowl" / "lowb" are new in hd_headviews.VIEWS), so "clothing sticks to
+  skin" is weights, not a missing gap: ask the user which character / moment they mean before more work.
+  Archer left forearms (bow arm) look like a flat strip in READY / RUN (out/hdm_ref/cloth/arm/sheet.jpg, blue and
+  red; the Warrior's arms are fine): open, not looked into.
+  Forearm test: SOFT=NONE (no elbow softening) on Archer_BLU_P changes nothing (out/hdm_ref/cloth/arm2): not the softening; blue Archer back on the standard build.
+- USER (about 1:50 PM): blue + green Wizard arms look deformed; green Valkyrie has white spots in the hair and a
+  strange spot on the chest; "the redrawing we did with the warriors ... look better than everyone else ... should we
+  continue" -> "Let's keep going then we seem to get way better results": the ChatGPT repaint goes on for EVERY
+  character (heads and bodies), the earlier "only when asked" limit is lifted.
+  ORDER agreed in my answer: green Valkyrie first, then the remaining hand-copy sides, then class by class.
+  - NEW tools/hdchar/hair_specks.py <character>: grey bright texels on hair faces (hairmask.npy, any vertex; plus the
+    crown) take the nearest hair colour -> work/basecolor_nospeck.png. Valkyrie_GRE_P: 35039 texels, five head views
+    checked clean (out/hdm_ref/cloth/vg_specks2.jpg), NOT yet installed as work/basecolor.png.
+  - Green Valkyrie torso (out/hdm_ref/cloth/vg_chest/sheet.jpg): smeared bikini edges at the armpits, dark scratch on
+    her right ribs, smeared belt buckle, green smudges under the belt. Prepared: Valkyrie_GRE_P/torso (armless.obj,
+    centre.txt 0,0,3.30, front / l45 / r45 _color.png at 1024 from basecolor_nospeck.png), upload copies in the
+    scratch hip folder val_gre_torso_<view>.png. hip_apply.py has --dir (default hip): after the paintings
+    `hip_apply.py <char> work/basecolor_nospeck.png <out> --dir torso --views front,l45,r45`.
+  - Wizards: out/hdm_ref/cloth/wiz/sheet.jpg (too small to judge the arms; blue Wizard's robe stretches into a long
+    slab behind him in RUN1): open.
+  - Wizard arms looked at closer (out/hdm_ref/cloth/wiz2/sheet.jpg, wiz3/sheet.jpg, wiz_apose.jpg): rest-pose shapes
+    are sound. BLUE = paint: his right sleeve is light blue (left dark blue), fists partly dark blue -> repaint.
+    GREEN = right forearm looks wrung (ridged, thin) in READY / RUN, same with hd_before_grip.blend, fists painted
+    green; forearm weights are on the arm bones like the yellow Wizard's (which looks fine), so not a wrong bone.
+    fit_arm only lines up the arm's axis, not its roll: a roll offset between the generated arm and the game's
+    forearm is the suspect (not proven). Same look on the Archers' left forearms.
+    Test --hard-wrist (new option in bl_hd_finish.py, env HARDWRIST=1 in portrait_relite.sh; narrow step of the hand weight): forearm unchanged, fist torn (out/hdm_ref/cloth/wiz4) -> NOT the wrist turn; option left in, unused. Green Wizard back on the standard build.
+- USER (about 2:20 PM): "Let's continue the work from this morning, the one I canceled" = the HEAD repaints (Valkyrie
+  GRE, then Archer, Wizard, Dwarf, Sorceress, Knight, Jester, Hyena, Falconess, Medusa BLU / RED / GRE), route as in
+  the Warrior / Valkyrie entries above (render, ChatGPT per view, bake, clean-up rounds, count face parts, install).
+  - Valkyrie_GRE_P/head prepared: uv_base.png (= work/basecolor_nospeck.png: hip paint clean + hair specks gone),
+    uv_normal.png, uv_ao.png, quads.npy, head_uv.obj (2 uv_unfold passes: 42 patches -> 4 that stay), renders/
+    (front, l45, r45, left, right, l135, r135, back at `--headz 4.42 --res 1024 --size 1.6`), upload copies in the
+    scratch hip folder vg_head_<view>.png. Seen in the renders: r45 shows the gold mask TWICE (a second mask piece
+    in the hair on her right), dark cracks on the right cheek and shoulder. Torso views (front, l45, r45) are
+    prepared too (see above); do the head first, then render the torso again from the new texture.
+  - Order when ChatGPT is back (4:03 PM): green Valkyrie head + torso, then the hand-copy sides (dwf_gre, kni, sor,
+    jes, fal, med, hye), then the other heads.
+- USER (about 2:25 PM): "Make sure to cover the heads, face, hair and body I want them to look as good as all the
+  warriors". SCOPE of the repaint per character = head, face, hair AND body (torso, hips, legs, arms where paint is
+  smeared or wrong); the four Warriors are the quality bar. Body = the hip_apply.py route with more views
+  (`--dir <folder> --views ...`), head = the hd_headviews.py bake route.
+- 2:41 PM: hip paint installed in work/basecolor.png for Dwarf_P / _BLU_P / _RED_P (not relit yet). out/hdm_ref/prep_head.sh <Character> [size] [base] prepares <char>/head (maps, quads, 3 unfold passes, eight renders, headz.txt); running in the background for Archer x4, Wizard x4, Dwarf x4 (log out/hdm_ref/prep_heads.log). Dwarf_GRE_P's head prep uses the paint BEFORE its hip repaint: run it again after.
+- ChatGPT limit: the notice now says out of usage until 4:33 PM (was 4:03). Tested a new instant chat ("Retouch Game Image", .../c/6b2c243d-3a30-83e9-814a-73085c443334) with dwf_gre_left.png: answer "not enough usage available on your plan to create images right now ... after 4:33 PM". So no pictures before 4:33 PM; dwf_gre_left still to do.
+- GEMINI TEST (3:00 PM, user: "see if Gemini can do this"): gemini.google.com/app (tab 1802062838, chat
+  .../app/324f9fdcc638d48e), upload through the hidden file input, same prompt as ChatGPT ("Edit this image. ...").
+  Takes about 4 minutes a picture; download = picture's "More options" -> "Download" (never "Share"). Result is
+  2048 x 2048 with a DARKER grey background (141, gradient): resize to 1024 (fits within 1 px), then put it on the
+  original background (outside the render's figure = original pixels; Gemini's own grey inside the figure -> 200 so
+  hip_apply's guard fills it). Done for Dwarf_GRE_P/hip/left_paint.png (raw in hip/gemini/); hand copy gone, crisp.
+  Picture sent to the user: out/hdm_ref/cloth/gemini_test_green_dwarf.jpg. Waiting for the verdict.
+- 3:45 PM: Gemini route in use until ChatGPT is back (user: 'keep going until we can use chat gpt'). RULES learned: ONE picture per chat (second one in a chat: 'tool limit'), ONE request at a time (parallel tabs fail), after 'Download' wait 20 s before leaving the page. Per picture: navigate /app, find file input, upload, click box (560,636), prompt, Return, wait ~160 s, click More (881,375), Download (845,415), wait 20 s; then bash out/hdm_ref/gem_grab.sh <Character> <left|right>. Done by Gemini: Dwarf_GRE (check clean), Knight yel (clean), blu (hands gone, upper cloth still blocky), red (clean), gre. Dwarf finish_class started (log out/hdm_ref/cloth/finish_dwf.log).
+  Gemini results so far: Sorceress yel clean, blu clean, red LEFT clean but RIGHT side skirt blocky (redo sor_red_right with ChatGPT). Knight_BLU upper cloth blocky (redo with body repaint).
+  4:23 PM: Gemini done + checked clean: Sorceress gre, Jester yel (the big 'outline differs' number there was the background, render is fine). Sorceress finish_class running (log finish_sor.log); Dwarf + Knight installed, relit, recorded (videos not yet on the page). Next Gemini pictures: jes_blu_right, jes_red, jes_gre, fal, med, hye.
+  Jester_BLU: hand copies gone, skirt petals on both sides still blotchy white/blue (redo jes_blu with ChatGPT).
+- 4:42 PM ChatGPT back. Green Valkyrie head goes in the chat 'Image Retouching' (two images per request: the view + a finished neighbour as style reference; result vg_head_<view>_fixed.png -> grab2.sh into Valkyrie_GRE_P/head/round1/<view>_paint.png). l45 DONE and viewed at full size: one mask, two eyes, one nose, one mouth, no doubles, very good. Next r45, left, right, l135, r135, back. Gemini continues the hip sides in parallel (jes done, now fal_yel_left; then fal, med, hye). CAUTION: download + grab one at a time (grab2 takes the newest download).
+  4:53 PM: Jester red / gre painted (checks not viewed yet: Jester_RED_P, Jester_GRE_P hip/check/row.jpg), Falconess yel both sides painted. Valkyrie_GRE head round1: l45, r45, left done and viewed clean; right sent. RULES: never put a zoom between Gemini's More click and Download click (download then fails); ChatGPT hidden Download button: scroll_to + hover the preview ref, then click.
+  5:02 PM: Valkyrie_GRE head round1 all 7 views painted; first bake head/b1.png (round1 + renders, front_paint = original front render): --headz 4.42 --res 1024 --size 1.6 --blendz 3.8 --ramp 0.1 --bg-all --guard 3 --strip 0.5,0.2,0.03 --tone --fill3d --rear-lo 0.6 --rear-hi 0.85 --fit-range 2.5. Renders of it in head/r_b1 (sheet.jpg): hair very good; front face has dark cracks (old front render), right profile patchy (fit shift -16.6 px), top smeared. Round 2 = repaint r_b1 front,l45,r45,left,right,top (upload copies scratchpad hip/vg2_<view>.png) into head/round2.
+  5:09 PM: round2 front_paint clean (one of each part). right profile: painter uncovers the cheek (hair pulled back), model has hair over cheek/ear/jaw -> skin paint lands on hair = patches. Asking again with the clay render (scratchpad hip/vg_shape_right.png) as shape reference. Falconess yel/blu/red both sides + gre left painted by Gemini.
+  5:14 PM: Jester x4 installed, relit, recorded (FINISH_DONE). Falconess x4 painted by Gemini (yel/blu rows viewed: hand copies gone; red/gre rows to view), not installed. Medusa yel left grabbed. Valkyrie_GRE round2: front + right done (right needed the clay render as shape reference: works), r45 sent with clay reference; left, l45, top still to do.
+  5:17 PM: GEMINI LIMIT REACHED, resets 6:13 PM (never click Upgrade). Medusa yel both sides grabbed. Still for Gemini: med blu/red/gre (6), hye x8. User (5:15 PM): fine to use both painters to go faster; plan = Gemini paints heads too once hip sides are done, ONE painter per character (style). Falconess finish_class running (bbg06ncs3). Valkyrie_GRE round2 done: front, right, r45, top; left + l45 next.
+  5:24 PM: Valkyrie_GRE head: round2 all six done (clay render as 2nd image = good fit, under 6 px). LESSON: a second bake on top of b1 with only front views + --fill3d wrecked the back hair -> always ONE bake from uv_base with all nine best paintings (folder head/merge = original renders + round1 back/l135/r135 + round2 others). b3 = hard blend (cheek seams, stray mask piece), b4 = soft blend '--tone --tone-local 40 --power 4 --prior-face 0' (better: one of each face part; thin tan arcs on cheeks, tone patch on l45/r45 cheek). Round 3 = repaint r_b4 front,l45,r45 (scratchpad hip/vg3_<view>.png) into head/round3, then rebake from uv_base.
+  6:02 PM: Valkyrie_GRE head bakes: FACE SEAMS SOLVED by '--strip 0.5,0.19,0.03 --strip-power 2 --strip-floor 0.15' (front owns all it sees in the face strip; the cheek strips were side views painting a steep cheek facet) + '--el-power 1' + low view. head/b13.png = best so far (merge folder: round1 back/l135/r135, round2 left/right/top, mix = round2 hair + round3 skin for front/l45/r45, low). OPEN: band under the jaw (owned by low view): painting 1 had a shadow (dark jaw line), painting 2 no shadow (pale band, hard edges). Do NOT ask for a shadow under the chin. A low-only bake on top of b13 wrecked other areas (deleted). Next: clean-up painting of r_b13 low (scratchpad hip/vg4_low.png) 'blend the pale band into the skin around it', rebake all ten views from uv_base.
+  6:14 PM: GREEN VALKYRIE HEAD DONE: head/b20.png installed in Valkyrie_GRE_P/work (basecolor.png, normal.png = uv_normal,
+  ao.png = uv_ao, lod0_apose.obj = head_uv.obj, master.blend via bl_setuv.py + quads.npy; backups work/*_before_head.*),
+  relit (ONLY=GRE00 relite_class.sh Valkyrie), sheets out/show/valkyrie_green_head.jpg + _face.jpg SENT to the user.
+  Recording started 6:11 PM: `play_some.sh "Valkyrie:val:1"` (log out/play_val_head.log), detached.
+  RECIPE (head): b18 = one bake from uv_base of merge/ (ten views, low last) with
+  `--strip 0.5,0.19,0.03 --strip-power 2 --strip-floor 0.15 --el-power 1 --tone --power 4 --prior-face 0 --fill3d
+  --rear-lo 0.6 --rear-hi 0.85 --fit-range 2.5 --blendz 3.8 --ramp 0.1 --bg-all --guard 3` (NO --tone-local: it pulls
+  paint back to the old torn texture). UNDER-CHIN BAND (texels only the low view paints; painter's tone never matches
+  the jaw shading round it): tools/hdchar/chin_fill.py <head> <render folder> = low render with the band filled column
+  by column chin tone -> neck tone (needs r_own/low_color.png from a bake with --owners); pass 1 in the full bake,
+  pass 2 baked low-only on top (b19, damages hair elsewhere), then ONLY the band texels taken from b19 (marker bake:
+  band painted magenta, head/mark/) -> b20. tools/hdchar/skin_mix.py = skin from one painting, rest from another.
+  hip/armless.obj + hip/basecolor_hip.png of Valkyrie_GRE_P are in the OLD layout now (do not reinstall them).
+  TORSO: torso/armless.obj rebuilt from the new obj, views front,l45,r45,left,right,back rendered (centre 0,0,3.30,
+  size 2.0, headz 4.4); loose arm/hair fragments float beside the body: apply paint only inside the body.
+  vgt_front sent to ChatGPT 6:13 PM (file vgt_front_fixed.png); then l45, r45; apply:
+  `hip_apply.py <char> work/basecolor.png <out> --dir torso --views front,l45,r45`.
+  Gemini still "Limit reached - Resets 6:13 PM" at 6:12 PM; next there: med_blu_left.
+  6:40 PM: CHATGPT OUT OF USAGE UNTIL 9:37 PM (no work-round). Green Valkyrie torso, STEPWISE method (works): front
+  painting -> torso/t1.png (hip_apply --dir torso --views front); render armless l45 from it (torso2/), painter repaints
+  ONLY the still-faulty side, apply with hip_apply (--dir torso2 --views l45, base t1) -> torso2/a.png = t2.png: front +
+  her right side clean. STILL TO DO at 9:37 PM: send scratch hip/vgu_r45.png (= torso2/r45_color.png, render of t2)
+  with the "other side" prompt (file vgu_r45_fixed.png) -> torso2/r45_paint.png -> hip_apply "$D" torso2/t2.png
+  torso2/t3.png --dir torso2 --views r45; check front/l45/r45/left/right with arms (lod0_apose.obj); then install t3 as
+  work/basecolor.png, relight, record, show. Three separate paintings applied together = torn seams (do not).
+  tex_keep.py not useful here (it protected stretched side texels). Back + legs + arms still to repaint after.
+  Gemini: now mode "Auto" (not Neon), about 1 min a picture, downloads are .jpeg (grab2.sh takes them now); window is
+  1568 wide: More = click (998,253), then find "Download menu item", click its ref. Refs after navigate: file input
+  ref_108, textbox ref_114 (one batch: download + navigate + find + upload + type + Return works).
+  Medusa x4 painted by Gemini, hip_check rows viewed: all clean (out/hdm_ref/med_rows.jpg). Next: finish_class Medusa.
+  Hyena: hye_yel_left sent 6:38 PM. Valkyrie recording with the new green head done (out/play/play_val_gre*).
+- 7:20 PM (12-23): Hyena x4 painted by Gemini (rows clean, out/hdm_ref/hye_rows.jpg), Medusa + Hyena finish_class DONE
+  (installed, relit, recorded). PLAY PAGE SPLIT (256 MB cap per artifact): page 1 slug 758fb6a3-... (Valkyrie, Warrior,
+  Wizard, Archer, Dwarf + green Valkyrie head sheets), page 2 slug 702d28a8-e08f-46cd-9466-7addc10500b5 (Knight,
+  Sorceress, Jester), page 3 slug be35a31d-09a2-4265-b5ac-ef309ee55513 (Falconess, Medusa, Hyena). Staging: scratch
+  play_page, play_page2, play_page3; copies out/play_page*. Red Valkyrie recording failed (angles sheet ValueError,
+  sizes 1009 vs 901): page 1 still shows her old video.
+  GEMINI HEAD TEST = yellow Archer (Archer_P/head): PASSED. Per view one fresh chat, three uploads: render
+  (scratch hip/ay_head_<view>.png), clay render (ay_shape_<view>.png), finished front painting (ay_ref_front.png).
+  Paintings land in head/renders/<view>_paint.png via `gem_grab.sh Archer_P <view> head/renders` (new
+  out/hdm_ref/gem_fit.sh = same fit for a raw file already in <dir>/gemini). Texture had a ghost second face on the
+  cheek (shape is fine: clay). First bake head/b1.png (recipe above, --headz 4.17 --size 1.5 --blendz 3.55, eight
+  views): one face in every view, front clean; dark streak on her right cheek (r45, right), jaw marks (l45, left),
+  yellow streaks in hair -> clean-up round on r_b1 r45,right,l45,left (scratch hip/ay2_<view>.png), then low view.
+  TRAP: run gem_grab only AFTER the download batch has returned (a grab in parallel took the previous file again).
+  Gemini refs with 3 uploads: file input ref_108, textbox ref_114, More ref_171, Download ref_202 (check each time).
+- 7:55 PM (12-23): YELLOW ARCHER HEAD DONE (Gemini), installed in Archer_P/work (basecolor = head/b10.png, normal /
+  ao = head/uv_*, obj = head/head_uv.obj, master.blend via bl_setuv; backups work/*_before_head.*), relit
+  (ONLY=YEL00), sheets out/show/archer_yellow_face.jpg + _rear.jpg SENT. Not recorded yet. Full-size count done.
+  Clean-up round = r_b1 renders of r45,right,l45,left repainted (two uploads: render + clay; refs More ref_169,
+  Download ref_200; whole picture in ONE batch incl. download works). Bake folder head/merge.
+  LESSON (narrow face): the front --strip (0.19 half) reached the jaw side; the front painting's dark jaw contour
+  landed on the cheek as a streak, in every strip variant. FIX = NO --strip at all:
+  `--el-power 1 --tone --power 4 --prior-face 0 --fill3d --rear-lo 0.6 --rear-hi 0.85 --fit-range 2.5 --blendz 3.55
+  --ramp 0.1 --bg-all --guard 3` (works when the side paintings fit within ~3 px). Try this first on the next heads.
+  Left over: yellow streak in the ponytail on her right, smeared wrap top (top view not painted), pale spot under
+  the chin, body below the scarf still old paint. Archer_P/hip files are in the OLD layout now.
+  NEXT: Archer BLU / RED / GRE heads on Gemini (same prompts, colours changed), then Wizard, Dwarf...; 9:37 PM ChatGPT:
+  green Valkyrie torso r45.
+
+### Note 2026-12-23, 8:40 PM: blue Archer head installed (Gemini)
+- `Archer_BLU_P/work` changed: basecolor = `head/b27.png`, normal/ao = `head/uv_*.png`, obj = `head/head_uv.obj`, master.blend rebuilt; backups `*_before_head.*`; relit BLU00. Not recorded. Sheets `out/show/archer_blue_face.jpg`, `archer_blue_rear.jpg` sent. `Archer_BLU_P/hip` now OLD layout.
+- This head has a FLAT, WIDE face; the painter draws a rounder face with a pointed chin, so views disagree (doubled face without strip). What worked, in order:
+  1. Round 1: 8 views (render + clay + front reference).
+  2. Front painting edited: "remove hair strands beside cheeks, skin out to the hood rim" (front owns the face).
+  3. Bake with `--strip 0.5,0.16,0.05 --strip-power 2 --strip-floor 0.45 --strip-soft 0.2` (NEW option `--strip-soft` in hd_headviews.py: strip opens to the side views where the front sees the surface badly; without it dark wedges under the cheeks).
+  4. Side views r45/right/l45/left: clean-up on the bake's render with "features stay EXACTLY, model has a flat narrow face, fix only tears"; then a second local repair of r45/right and of the front render (eye speck).
+  5. `tools/hdchar/chin_patch.py <bake render> <paint in> <paint out> box box` on r45 and right (painter's slim chin left cloak blue on the jaw), three bake rounds.
+- New helper `out/hdm_ref/head_bake.sh <Character> <paint folder> <name> [extra options]` = bake + render + faces.jpg/rear.jpg.
+- Left over: faint line beside her right eye in front view, blue strips in the ponytail from behind, low view (under the chin) stretched.
+- Next: Archer RED (headz 4.15), GRE (4.16, earrings/tattoo), then Wizard, Dwarf... ChatGPT limit ends 9:37 PM: green Valkyrie torso r45.
+
+### Note 2026-12-23, 9:15 PM: red Archer head installed (Gemini), FAST ROUTE
+- `Archer_RED_P/work` changed (head `head/b1.png`), backups `*_before_head.*`, relit RED00, not recorded. Sheets `out/show/archer_red_*.jpg` sent. `hip/` now OLD layout.
+- FAST ROUTE (use for every next head, ~35 min): 1) front view painted (render + clay; prompt asks: skin fills the whole face shape, no hair strands on cheeks, no pointed chin). 2) `head_bake.sh <Char> renders f1 --views front --strip 0.5,0.16,0.05 --strip-power 2 --strip-floor 0.45 --strip-soft 0.2` (front alone; rest filled). 3) the other 7 views are painted ON the renders `r_f1/<view>_color.png` (+ clay + front painting): "the FACE is finished, keep EXACTLY; everything else is smeared colour: repaint hair, ribbons..."; grab into `head/r_f1`. 4) merge folder = r_f1 files + renders/front_*; one bake with the same strip options. 5) `out/hdm_ref/head_install.sh <Char> <Class> <COL00> <bake> <show name>`.
+- Left over red: earring hoop doubled from r45/l45 (front painting's hoop + side painting's hoop), dark specks on the shoulder plate, crown (top view) smeared, faint see-through ribbon ghosts in the hair.
+
+### Green Archer head (2026-12-23, 9:30 PM)
+Archer_GRE_P head installed with the FAST ROUTE (Gemini, front first, 7 views on the f1 bake, one bake b1). basecolor = head/b1.png, backups work/*_before_head.*, relit GRE00. Parts counted in r_b1 and r_game: nothing doubled. Left over: right hoop reads as two rings from the side, gold bits in the hair from behind, dark mark under the chin from below. All four Archer heads are now done. Next: Wizard heads (prep_head done for all four), same route.
+Browser note: long browser_batch calls (10 waits) lost their reply three times; the actions still ran. Keep batches short (send + 1 wait), wait with a shell sleep, then screenshot + find. After a navigate, check with a screenshot that the prompt box has focus before Return (one time a click opened the image editor instead).
+
+### Yellow Wizard head (2026-12-23, 9:55 PM)
+Wizard_P head installed (Gemini fast route, bake b1, relit YEL00, backups work/*_before_head.*). Counted in r_b1 and r_game: nothing doubled. Left over: stripes cross a little on side/back of the cloth, small gold flecks. Blue Wizard: front painted (head/renders/front_paint.png), f1 bake made, side views next (scratchpad hip\wb1_<view>.png + wb_shape_<view>.png + wb_ref_front.png).
+
+### 10:45 PM (12-23): blue Wizard head, green Valkyrie torso, both painters
+- Wizard_BLU_P head installed (bake b4, relit BLU00). NEW for characters with wide shoulders/mantle: add a painted TOP view
+  (r_b1/top_color.png + top_clay.png -> Gemini -> gem_grab <Char> top head/merge; copy top_color/top_mask into merge) and
+  bake with `--power 20 --views front,l45,r45,back,l135,r135,left,right,top`. Without top the shoulder tops are stretched
+  smears; power 4 blends disagreeing views into mud and doubles small things (earring). Left over: mantle from behind
+  darker/busier than the old one. One rear view (l135) came back turned (22 % outline) -> redo with "TRACE THE SECOND IMAGE
+  EXACTLY ... NO face" wording (worked, 4.6 %).
+- Valkyrie_GRE_P torso: ChatGPT r45 applied -> torso2/t3.png, checked from 8 angles (torso3/), INSTALLED as
+  work/basecolor.png (backup work/basecolor_before_torso.png), relit GRE00. Legs/arms still old paint. Not recorded yet.
+- ChatGPT is back (about 5 min a picture). It paints the DWARVES (one painter per character). Dwarf prep_head redone with
+  size 2.0 (1.5 cut beards/green face). Dwarf_P: front done (renders/front_paint.png via grab2 + gem_fit), f1 bake made,
+  dy1_r45 sent 10:35 PM (file dy_r45_fixed.png). Flow per view: grab2.sh "<char>/head/r_f1/gemini/<view>_raw.png" then
+  gem_fit.sh Dwarf_P <view> head/r_f1. Grab a Gemini download BEFORE triggering a ChatGPT download (both land in Downloads).
+- Next for Gemini: Wizard_RED_P, Wizard_GRE_P (staged wr_*, wg_*).
+
+### 10:35 PM (12-23): user feedback on Gemini heads
+- User: "blue wizard has two ears" -> TRUE, my count missed a faint second ear behind his right ear. Cause: model head has no
+  ear shape, each painting put the ear elsewhere; worst was r135 (also back, top drew ears). Fix = hair copied over the ear
+  in merge/r135_paint.png (ellipse 655,298 r 75x64, roll +150), back_paint, top_paint (originals *_paint_ear.png);
+  r45 ear covered with roll -80. `--owners <png>` + render showed which view owned the patch. Bake b9 INSTALLED, sheet sent.
+  LESSON: enlarge each ear area 2x in right/r135/left/l135 before counting.
+- User: "hair is not looking good for gemini renders", "red archers hair looks bad also" (rear: dark holes, red strips,
+  ropey curls). Plan: hair views go to ChatGPT. Sent ar2_back (= Archer_RED_P/head/r_b1/back_color) + ar_shape_back,
+  file ar_back_fixed.png; then l135, r135, left, right (staged hip\ar2_<view>.png); rebake merge with new paintings.
+- Dwarf_P r45 grabbed (0.23 %). Gemini limit resets 11:13 PM.
+
+### 11:00 PM (12-23): red Archer hair redone with ChatGPT (INSTALLED, bake b4)
+- All 7 non-front views repainted by ChatGPT in chat "Image Retouching" (ar_<view>_fixed.png; old paintings kept as
+  merge/<view>_paint_v1.png). Rear prompts: "NO holes, NO dark pits, NO red strips inside the hair"; side prompts keep
+  the face EXACTLY. Bake: standard strip options + `--power 12`.
+- Hoops were doubled/tripled (each view paints the hoop elsewhere; model has no hoop shape). Fix: hoop inpainted out of
+  front, r45, left paintings (originals merge/*_paint_hoop.png); right hoop comes from right, left hoop from l45.
+- Game-lit rear still showed pits = AO of dents in the hair mesh. Fix: head/uv_ao.png lifted to >= 0.88 on blond texels
+  (HSV mask from b4.png; original head/uv_ao_orig.png), then head_install again. head_install is safe to rerun.
+- TODO same hair treatment where the user finds hair bad (he named Gemini heads in general): Archer YEL/BLU/GRE,
+  Wizard YEL (cloth), Wizard BLU ok. Type prompts in 3 short chunks (one long type call detached once).
+- Dwarf_P: front + r45 done on ChatGPT; next right, l45, left, l135, r135, back.
+
+### 11:45 PM (12-23): ribbons
+- User: "missing ribbon" (red Archer), "green archer also missing ribbon on the back just like red". My "NO red strips"
+  prompt removed the hair ribbon. RULE: old look (head/r_before/<view>_color.png) shows what the character wears; ribbons,
+  ties, leaf strips STAY, only painted cleanly. Send the old render as reference.
+- Archer_RED_P fixed: ChatGPT added knot + two tails to back, l135, r135 (ar_<view>_ribbon.png; no-ribbon versions kept as
+  merge/<view>_paint_noribbon.png). Back alone gave a torn ribbon: all three rear views need it. Bake b5 INSTALLED, shown.
+- NEXT: Archer_GRE_P rear hair on ChatGPT with green leaf ribbons kept (staged ag2_<view> = r_b1 render,
+  ag_old_<view> = old look, ag_shape_<view>); then AO lift on hair; then Dwarf_P l45, left, l135, r135, back.
+
+### 12:20 AM (12-24): green Archer rear hair + ORDER CHANGE
+- Archer_GRE_P: back, l135, r135 repainted by ChatGPT with leaf ribbons (old look sent as reference), AO lift on brown
+  hair texels (head/uv_ao_orig.png = original), bake b2 (--power 12) INSTALLED, sheet sent. Left: right hoop two rings.
+- User: "after archer do the sorcerss" -> ORDER: Sorceress x4 (ChatGPT), then Dwarves, rest. User asked who is left: 30
+  heads (Wizard RED/GRE, Dwarf x4, Sorceress x4, Knight x4, Jester x4, Hyena x4, Falconess x4, Medusa x4).
+- Sorceress prep_head done for all four at size 2.0 (Sorceress_P headz 4.81). Staged sy_head_<view>, sy_shape_<view>.
+  Front request sent 12:15 AM (sy_front_fixed.png). She wears: two hanging white hair strands, gold ear wings, white+gold
+  collar, choker with green gem: all must stay.
+
+### 1:05 AM (12-24): Sorceress_P front done, method notes
+- ChatGPT redrew her outline twice (collar narrower). What worked: "detail-enhancement EDIT of this exact image, do NOT
+  redraw, keep every shape/edge; paint inside the shapes; overlaid all outlines must coincide" (sy_front_fixed3.png).
+  Use this wording for all Sorceress views.
+- White hair/collar is close to the grey background: gem_fit.sh now has FLOOD=1 (background = only what is connected to
+  the picture border; model pixels the painting misses take the nearest painted colour). Bake Sorceress with --bg-cut 0.
+  `FLOOD=1 bash out/hdm_ref/gem_fit.sh Sorceress_P <view> head/renders` ; front v1/v2 kept as gemini/front_raw_v1|v2.
+- f1 baked, staged hip\sy1_<view>.png (8 incl. top) + hip\sy_ref_front.png. r45 request sent 1:05 AM (sy_r45_fixed.png).
+  Wide collar: paint top view too, final bake --power 20 with top in --views.
+
+### 12:05 AM (12-24; clock times in the three notes above are ~2.5 h ahead, real time checked with date): ChatGPT limit until 2:41 AM; Knight_P head on Gemini INSTALLED
+- ChatGPT: "out of usage until Dec 24, 2:41 AM" hit while sy_l45 was requested (request NOT painted: resend). Sorceress_P
+  has front (renders) + r45 (r_f1, 2.44 %) only. Left: l45, right, left, l135, r135, back, top.
+- User 1:30 AM: "make sure its the same art style like we been doing on chat gpt" -> every Gemini request carries a
+  finished ChatGPT painting as style reference (hip\sy_ref_front.png) and I compare before using.
+- Knight_P (hood, no hair -> Gemini): prep 1.5 (headz 4.90). Gemini needs the clay shape image too or it narrows the
+  hood (l45 first try 14 %): upload ky1_<view> + ky_shape_<view> + ky_ref_front. Painted front, r45, l45, right, left,
+  back; l135/r135 not needed. Bake m1 (merge, --power 12, six views) INSTALLED YEL00, sheets sent
+  (knight_yellow_face/rear). Open: Gemini added gold trim bands down the hood back (old look plain) - user asked.
+- Gemini page: browser_batch over ~2.5 min times out; wait 80 s per batch. More-options at (882,374) with uploads shown,
+  then find "Download menu item". Refs after navigate: file input ref_107, textbox ref_113 (sometimes 108/114: find).
+
+### 12:50 AM (12-24, real clock): Knight_BLU_P head on Gemini INSTALLED (bake m2), sheets sent
+- Better Gemini recipe (keeps the old look): upload the ORIGINAL render k?_head_<view> + k?_shape_<view> + painted front
+  (k?_ref_front) per view, not the smeared f1 render. Views front, r45, l45, right, left, back; l135/r135 not needed.
+- Grey steel = background grey: fit every view with FLOOD=1 gem_fit.sh (raw files in r_f1/gemini) and bake --bg-cut 0,
+  else white blotches on steel.
+- NEVER run the grab in the same step as the download click: a failed click made gem_grab take the previous file
+  (left picture as back -> eye on the back of the head). Check the click result first, check outline % (<4).
+- Left for Gemini: Knight_GRE_P (great helm; staged kg_head/kg_shape). Knight_RED_P (viking hair+beard) -> ChatGPT.
+- ChatGPT reopens 2:41 AM: resend Sorceress l45 (hip\sy1_l45.png + sy_ref_front.png), then right, left, l135, r135,
+  back, top; grab with out/hdm_ref/sor_grab.sh Sorceress_P <view>.
+
+## STATE AT CONTEXT CLEAR (2026-12-24, about 12:50 AM real clock)
+Nothing committed, nothing pushed, no exe install. Game not running at every check. Rules as in the notes above:
+count eyes/noses/mouths/ears at full size before showing; show each finished head; never the user's name anywhere.
+
+DONE THIS SESSION (heads INSTALLED, sheets sent): Wizard_BLU (b9), Archer_RED (b5, ribbon), Archer_GRE (b2, leaf
+ribbons, AO lift), Knight_P yellow (m1, Gemini), Knight_BLU_P (m2, Gemini).
+
+IN PROGRESS 1: Knight_GRE_P (Gemini, tab gemini.google.com/app, fresh chat per picture).
+- User (12:35-12:45 AM): "green knight helmet does not look good the leather on the sides doesnt look good and his
+  visor clips into itself" / "it looks bad still" / "make the leather wider around the helmet" / then on the new right
+  view: "perfect now it looks good on gemini". The user watches the Gemini tab live.
+- Cause: old texture had TWO eye-slit frames overlapping at the side; Gemini copied it. Approved design: ONE eye-slit
+  frame (front painting), top third riveted steel + band, below it ONE WIDE brown leather guard (rivets, stitched edge)
+  wrapping the whole side and back from just behind the frame, band down to helm bottom.
+- Files: front painted = head/renders/front_paint.png (FLOOD fitted). head/r_f1 = front-only bake (--bg-cut 0);
+  APPROVED right view = head/r_f1/right_paint.png (copy out/hdm_ref/stage_keep/kg_right_approved.png).
+  Old rejected paintings (two frames) = head/r_old/*_paint.png: do not use. r_f1/r45|l45|left _paint.png are still the
+  OLD rejected ones if present: repaint them.
+- Next: same request for left, r45, l45, back: upload hip\kg1_<view>.png (front-only bake render) + hip\kg_shape_<view>.png
+  + hip\kg_design.jpg (also the approved right view as 4th image for consistency). Prompt = the approved one: "front edge
+  already painted; side/back smeared; top third riveted steel + band; ONE WIDE brown leather guard wraps the whole side
+  and back from just behind the eye slit frame, band down to bottom; only ONE eye slit frame, no second slit; outline
+  unchanged". Back view: leather guard across the whole back, no slit. Then FLOOD=1 gem_fit each, copy into head/merge
+  with renders/front_*, bake `head_bake.sh Knight_GRE_P merge m1 <strip opts> --power 12 --bg-cut 0 --views
+  front,l45,r45,left,right,back`, check one frame only from every view, `head_install.sh Knight_GRE_P Knight GRE00 m1
+  knight_green`, send sheets. Scratchpad hip\ files may be gone after a clear: restage from head/renders and
+  out/hdm_ref/stage_keep (kg_design.jpg, *_ref_front.png).
+
+IN PROGRESS 2: Sorceress_P (ChatGPT only, hair; chat "Image Retouching" chatgpt.com/c/6b2bf7da-cb50-83e9-a064-a0bbd8de0422).
+- ChatGPT out of usage until 2:41 AM 12-24 (do not work round it). Front (renders, v3) + r45 (r_f1) painted.
+  Left: l45 (request was NOT painted, resend), right, left, l135, r135, back, top. See notes "Sorceress_P front done"
+  and "sor_grab.sh". Then Sorceress BLU/RED/GRE (prep 2.0 done), Knight_RED_P (viking, hair -> ChatGPT, prep done).
+
+OPEN QUESTIONS to the user (unanswered): yellow Knight hood back got gold trim bands (old look plain): keep? ;
+Gemini style vs ChatGPT style on Knights: user said the green right view "looks good on gemini".
+ORDER after that: Dwarf x4 (yellow has front, r45, right), Wizard RED/GRE, Jester, Hyena, Falconess, Medusa x4, bodies.
+
+### Green Knight head INSTALLED (2026-12-24, 12:55 AM, Gemini, bake m6)
+- left, r45, l45, back painted in the approved design (fits 0.2 - 0.6 %). Installed in Knight_GRE_P/work, relit GRE00, sheets
+  out/show/knight_green_face.jpg + _rear.jpg sent. Parts counted at full size: one frame, one slit, one guard edge.
+- Bake lessons: `--tone` tinted the grey steel green, and the automatic fit moved the left painting 27 px although its outline
+  already matched. NEW out/hdm_ref/head_bake_notone.sh (head_bake.sh without --tone) + `--noalign`. NEW options in
+  hd_headviews.py: `--fill-views l45,r45 --fill-below 0.002` = those views only paint what earlier views left empty (they put
+  a second guard edge and ghost rivets on the leather). Order: front,left,right,back,l45,r45.
+- Left over: small brown patches on the cloak top under the guard; cloak folds do not meet exactly.
+- NEXT: Wizard_RED_P has long hair + beard -> ChatGPT (user rejected Gemini hair). Gemini only for heads without hair. At 2:41 AM: Sorceress_P l45.
+
+### Green Wizard head INSTALLED (2026-12-24, 1:15 AM, Gemini: bald, so no hair problem; texture head/s10.png)
+- Relit GRE00, sheets out/show/wizard_green_*.jpg sent, parts counted at full size: nothing doubled.
+- RECIPE THAT WORKED (about 15 min a head): front painted -> f1 bake (front only) -> right, left, r45, l45 painted over r_f1
+  (4th upload = old render for ear / hoop place) -> back over the bake of those -> top over that bake.
+  Bake: head_bake_notone.sh ... --power 12 --noalign --views front,l45,r45,back,left,right --fill-views left,right
+  --fill-below 0.002. The side paintings put the eye further back = second eye; three-quarter views must own the temples.
+- Top view + small patches go on with hip_apply.py --dir head/fix --views top,low --size <headz size> --smooth --graze 0.05
+  (NEW --smooth = angle from smoothed normals, no chips on cloth; head/fix = armless.obj copy of head_uv.obj + centre.txt
+  = Head().c). Take from the top painting only cloak and crown, not the rear rim (rows under 340) and not the face.
+- NEW out/hdm_ref/wait_grab.sh <Character> <view> <dir>: waits for the download, then gem_grab.
+- Wizard_RED_P (hair + beard) stays for ChatGPT.
+
+### Jesters IN PROGRESS (2026-12-24, about 1:25 AM, Gemini: no hair on any of the four)
+- All four prepared at --size 2.0 and 2048 px (faces are small under the tall hats): bake with RES=2048 head_bake_notone.sh.
+  Uploads staged as <scratch>/hip/j{y,b,r,g}_{head,shape}_<view>.png. Old heads have doubled mouth corners / eye holes.
+- Jester_P: front painted (0.51 %), f1 baked with --strip 0.5,0.11,0.04 --noalign; r45 sent; then l45, right, left, back.
+- Teeth stood out 5 cm as a spike in profile = shape fault. NEW tools/hdchar/front_clamp.py -> head/head_teeth.obj (6 vertices).
+  Before install: bl_setverts.py on master.blend with it, then use head_teeth.obj as head_uv.obj. NOT installed yet.
+- A failed download click made the grab take an old duplicate: wait_grab.sh now rejects pictures over 15 % outline difference.
+
+### Yellow Jester head INSTALLED (2026-12-24, about 1:35 AM), sheets out/show/jester_yellow_face|rear.jpg, sent to the user
+- Texture head/s6.png; count passed in nine views on basecolor_game.png. Backups work/*_before_head.*.
+- Order: front -> f1 -> r45, l45 over f1 -> bake s1 -> right, left, back over s1 -> final bake s5 -> jaw patch s6.
+- Final bake: RES=2048 head_bake_notone.sh Jester_P merge s5 --views front,l45,r45,back,left,right --fill-views left,right --fill-below 0.15
+  --floor 0.2 --tol 0.04 --strip 0.5,0.11,0.04 --strip-power 2 --strip-floor 0.45 --strip-soft 0.2 --power 12 --noalign --bg-cut 0 --guard 4.
+  fill-below 0.15 (not 0.002) takes the brightness step between side and back away; safe here, side faces fitted.
+- White teeth: refit all paintings with FLOOD=1 gem_fit.sh, or grey cells and specks come into them.
+- Jaw corners: NEW tools/hdchar/fix_box.py (paintings back inside a box) + hip_apply.py --dir head/fix --smooth --graze 0.05.
+- head_install.sh now applies a shape fix when head/head_uv_spike.obj (shape before) exists (bl_setverts.py).
+- Left over: hem step at the neck in the front view; hood sides more orange than the old ones.
+
+### USER'S OVERNIGHT ORDER (2026-12-24, about 1:45 AM; the user sleeps and says when they are back)
+"continue working on all the remaining characters make sure to switch between chat gpt and gemini whenever usage is reached make
+sure the clothing looks good just like the head draws you are doing run test runs with screen shots capturing all angles of the character"
+- So: heads AND clothes (body repaint, same quality as the heads) for every character; game test runs with engine-dump screenshots from
+  all angles are now ALLOWED (second monitor, no desktop capture, first check that the user's own game is not running).
+- A service at its limit: go on with the other one, come back when it opens. Never Upgrade.
+- Still valid: no commit, no push, no exe install without asking; count parts in every view before installing; show each finished one.
+
+### Blue Jester IN PROGRESS: front, r45, l45 (head/r_f1), right, left (head/r_s1) painted; back being painted; strip centre 0.58
+- NEW tools/hdchar/nose_lift.py: his mesh nose sat 0.07 too low (grin on the nose's underside); head_uv.obj has it, head_uv_spike.obj = before.
+- Blue Jester head INSTALLED (2:00 AM, texture head/s6.png, count passed, sheets jester_blue_face|rear.jpg sent). NEW tools/hdchar/fix_inpaint.py
+  (pale strays filled, then hip_apply --dir head/fix). Gemini sometimes never saves a chat (download does nothing): reload, send again.
+- Red Jester: skull half mask, has REAL ears (one a side), very short hair; front sent to Gemini. Then green. Then game test of the class:
+  `bash out/play_some.sh "Jester:jes:7"` (Tower hub, second monitor, writes out/play/play_jes_<col>_angles.jpg).
+- Red Jester IN PROGRESS: mask ledge laid back with front_clamp (head_uv_spike.obj = before), front + r45 paintings fitted in head/renders, l45 sent.
+  Gemini refused "menacing skull" wording once; "ivory skull-shaped carnival half mask" works.
+- Red Jester head INSTALLED (texture head/s6.png, paintings in head/renders, count passed, sheets sent). The back view had painted a second
+  ear-like lobe behind each ear: ALWAYS look behind the ears in l135/r135. NEW out/hdm_ref/spots.sh: paints out marks on a bake
+  (`spots.sh <Char> <bake in> <bake out> "<view> x,y;x,y;.." ...`) and renders all nine views; it writes centre.txt itself.
+- Green Jester IN PROGRESS: front painted (0.99 %), bake f1 (strip centre 0.48), no shape fix needed; r45 sent.
+- Green Jester head INSTALLED (2:20 AM, head/s6.png, count passed, sheets sent). ALL 4 JESTER HEADS DONE. Helpers: out/hdm_ref/s1.sh, s5.sh, spots.sh.
+  Jester game test started (play_some "Jester:jes:7"). Next: Jester clothes (whole-body renders with hd_headviews, applied with hip_apply),
+  and from 2:41 AM Sorceress on ChatGPT.
+- CLOTHES ROUTE (works, 2:27 AM): out/hdm_ref/body.sh stage/apply. Uploads: render + shape + src/turnaround.png (character sheet, hip/<x>_sheet.png);
+  prompt lists every garment from the sheet. One view at a time: u front, u back, u r45, u l45, then l (legs) the same. Textures body/t1.png, t2.png ...
+  Install = copy to work/basecolor.png (backup work/basecolor_before_body.png) + ONLY="BLU00" relite_class.sh. Jester_BLU_P: t1 (u front) done.
+- 2:31 AM: Jester game test done (4 colours, 60 fps, sheets out/play/play_jes_*_angles.jpg sent). Jester_BLU_P clothes: body/t2.png = u front + u back applied;
+  u r45 sent to Gemini twice (it hangs at "Creating your image", first time more than 2 min). Staged: by_uf, br_uf, bg_uf (hip/, front views of the others).
+  A second Gemini tab is open (1802062964) to run two paintings at once.
+- Two Gemini tabs at once DO work (2:33 AM). A picture that takes more than 2 min is dead: new chat, shorter prompt. Jester_GRE_P clothes: body/t1.png
+  (u front) done, looks excellent; next u back, r45, l45 (staged bg_ub).
+- 2:38 AM: clothes: Jester_BLU_P body/t3.png (u front, back, r45 applied), next u l45 (staged bb_ul); Jester_GRE_P body/t2.png (u front, back), next u r45
+  (staged bg_ur), then l45, then legs. body.sh now writes scratch now_<Character>_<view>.png, so two characters can be applied at once.
+  Grab one download fully before clicking the next Download (both land in Downloads).
+- 2:40 AM: Jester_BLU_P torso complete (body/t4.png, all four views), legs front sent (bb_lf). Jester_GRE_P body/t3.png (u front, back, r45), u l45 sent (bg_ul).
+  NEW out/hdm_ref/pair.sh: applies two grabbed body paintings in parallel and stages the next views (scratch pair.png). Gemini's Download entry is at
+  (853,414) after More (882,374). r45 / l45 paint slightly over the green vest buttons: at the end apply the front painting once more with a high facing limit.
+- 2:50 AM: Jester_BLU_P CLOTHES DONE (body/t8.png, 8 paintings) -> work/basecolor.png (old one: basecolor_before_body.png), relit + installed.
+  Jester_GRE_P body/t6.png (torso complete, legs front + back), legs r45 sent (bg_lr), then l l45. Jester_RED_P u front sent (br_uf).
+  Sorceress_P: l45 done; renders/ redone at 2048; s1 baked (front,l45,r45; strip 0.515); staged hip/sy_2{right,left,back,l135,r135,top}.png:
+  use those for the remaining views (paintings go to head/renders, FLOOD). Next: right.
+- 3:05 AM: Jester_GRE_P CLOTHES DONE + installed (body/t8.png). Jester_RED_P body/t1.png (u front); u back hangs on Gemini when the hips show from behind:
+  use the close crop `CZ=3.75 SZ=2.2 body.sh stage ...` and the same CZ/SZ in apply. Jester_P body/t1.png (u front), u back sent (by_ub, same crop).
+  NEW tools/hdchar/fit_align.py (whole-picture scale/shift onto the render's outline), called by gem_fit.sh when FLOOD=1.
+  Sorceress_P: right 3.27 %, left 3.47 %; s2 baked (5 views); back sent (sy_3back), then l135/r135/top from hip/sy_3*.png.
+  Head prep done: Hyena, Falconess, Medusa x4 (size 2.0; Gemini may paint them, no human hair). Sorceress_BLU_P prep FAILS: uv_unfold finds no free
+  space for a 363 x 399 texel patch: needs a "move at smaller scale" option in tools/hdchar/uv_unfold.py. RED (sr_*) / GRE (sg_*) Sorceress staged in hip.
+- 3:15 AM: Medusa BLU/RED/GRE HEADS DONE + installed WITHOUT painting: same mesh as Medusa_P, NEW tools/hdchar/copy_top.py copies the approved yellow
+  head (faces above z 3.9) (old textures: work/basecolor_before_head.png). For Medusa clothes: paint Medusa_P only, then copy to the others below z 3.9
+  keeping their leggings colour. Jester_P body/t2.png (u front, back), u r45 sent. Jester_RED_P body/t2.png (u front, back), u r45 sent (br_ur).
+- 3:25 AM: Sorceress_P back 2.56 %, s5 bake (6 views) counted: one wing a side, 2 eyes, 1 nose, 1 mouth. Still open: collar tips + inner collar patchy,
+  grey marks under the chin, nose edge in the r45 view. Then install + show. Jester_P body/t3.png (u front, back, r45), u l45 staged (by_ul).
+- 3:50 AM: Sorceress_P HEAD DONE + installed (bake s9 = 7 views with top at --power 20, then out/hdm_ref/reapply.sh put the back painting once more on
+  the collar band; low-view spot under the chin). NEW reapply.sh "<view> <box>": a finished painting again on a bake inside a box. Do NOT reapply the
+  right painting on the face (second nostril mark in front). Top view was sent cropped (rows 100-1460, columns 340-1700 of 2048).
+  uv_unfold.py now shrinks a patch that finds no space: Sorceress_BLU_P prepared (size 1.5, headz 4.83). Sorceress_RED_P front sent (sr_front_fixed).
+  Jester_P body/t5.png (upper body complete; front repainted with THIN sashes, as the model has them), l front sent (by_lf).
+  Jester_RED_P body/t3.png, u l45 failed once in Gemini, resend (br_ul).
+- 4:05 AM: ChatGPT OUT OF USAGE until Dec 27, 7:15 PM. All painting now on Gemini. Sorceress_RED_P front came from ChatGPT (last picture), fitted,
+  f1 baked; hip/sr_ref_front.png = style reference for her other views on Gemini (sr_1r45, sr_1l45 staged).
+- 4:20 AM: Jester_RED_P body/t4.png (upper body complete), l front sent (br_lf). Jester_P body/t6.png (upper + l front), next l r45 (by_lr staged), l l45; back of
+  the legs already fine. Sorceress_RED_P r45 sent on Gemini (sr_1r45 + sr_ref_front).
+- 4:40 AM: THREE Gemini tabs now (the ChatGPT tab became the third). Sorceress_RED_P: r45 fitted (1.38 %), l45 sent; Gemini hair is good when
+  sr_ref_front.png (ChatGPT front) goes along as style reference. Jester_RED_P body/t5.png (+ l front), l r45 sent; Jester_P l r45 sent.
+  Falconess/Hyena/Dwarf heads staged at 2048 (hip/{f,h,d}{y,b,r,g}_head_<view>.png). FOUND: Dwarf_P and all four Falconess heads have DOUBLED EYES
+  from three-quarter/front views; Hyena snouts torn. All need the head route.
+- 3:25 AM (real clock; the times in the notes from "3:05 AM" to "4:40 AM" above were guesses and too late): GEMINI LIMIT REACHED, resets 4:13 AM;
+  ChatGPT until Dec 27, 7:15 PM. FOUND: head outlines are mirror-symmetrical within 1-3 % (Sorceress RED, Wizard RED, Dwarf YEL/BLU/RED, Hyena, Falconess;
+  not Sorceress BLU, Knight RED, Dwarf GRE): paint r45/right only, NEW out/hdm_ref/mirror_view.sh <Char> r45 l45 makes the other side.
+  Hyena hats have two colours: mirror only the face. Sorceress_RED_P s1 = front, r45, mirrored l45: OPEN: inner jaw line + ear hint before the
+  real ear in r45/l45 (repaint r45: one smooth cheek up to the ear), then right (mirror to left), back, top.
+- 3:28 AM CLOTHES SURVEY (scratch bv_<Class>.jpg, six views in <Char>/body/r): fronts and backs of Warrior, Valkyrie, Wizard, Archer, Dwarf, Knight, Sorceress,
+  Falconess, Hyena are good; weak = three-quarter views (inner legs/boots smeared to flat colour, fists underneath, torn sashes/skirt panels,
+  forearm bands). Plan per character: u r45 + l r45 painted on Gemini (hip/c_<Char>_ur.png, c_<Char>_lr.png + _shape), mirrored to l45 where costume and outline
+  are symmetrical, else l45 painted too. FRONT repaint also for: Knight_BLU_P (torn gold lions, white specks on the tabard), back also for Knight_P (dark stains on the
+  cape), Dwarf_P (cape edge), Warrior_BLU_P (gold trim on the back flap). Jester clothes: all four DONE + installed.
+  Heads still to do: Sorceress RED (r45 redo, right, back, top), GRE, BLU; Knight RED; Dwarf x4; Wizard RED; Hyena x4; Falconess x4.
+- 3:55 AM GAME TEST OK: Jester, Medusa, Sorceress x4 colours, 60 fps, 1 model line each, all angles viewed (out/show/{jester,medusa,sorceress}_ingame.jpg,
+  jester_clothes.jpg). Sorceress RED s1b: inner jaw line painted out and stored in renders/{front,r45,l45}_paint.png (old: *_nofix.png); gold bleed under the
+  chin: one low/front spot after the final bake. sr_2{right,back,top,l135,r135}.png + _shape staged for Gemini.
+- 3:56 AM: Knight_RED_P (headz 4.94, size 2.0 so the horns fit) and Wizard_RED_P (4.14, 1.5) staged at 2048 as hip/kr_head_* / wr_head_*. Flaws to paint out:
+  red Knight has a THIRD eye opening at the side of the visor, red Wizard a SECOND eye in front of the ear (both sides).
+- 4:45 AM: Sorceress_RED_P head INSTALLED (s12), counted. New helpers in out/hdm_ref: f1.sh (front bake + stages all views as hip/<p>_1<view>), final.sh (7-view bake),
+  ref.py (hip/<p>_ref_front.png). ROUTE: front -> f1.sh -> r45 (+ l45 if not symmetrical) -> right, back -> mirror -> s5.sh NOGRAB -> top -> final.sh -> reapply/spots.
+  An ear painted further back than the model's ear = second ear: blend the ear box of the previous render into the side painting before the bake.
+  Fronts painted + f1 baked: Knight_RED, Wizard_RED, Sorceress_GRE, Sorceress_BLU. r45 done: Knight_RED, Sorceress_GRE, Sorceress_BLU.
+  Chrome uploads: at most 10.4 MB per browser_batch (all files of the batch together).
+
+### 2026-12-24, 4:52 AM - red Wizard installed, red Knight horn repaired
+- Wizard_RED_P head installed (bake s7; RELITE_DONE WIZ RED00), counted in 8 views, sheets out/show/wizard_red_{face,rear}.jpg sent.
+- Knight_RED_P: the horn at x > 0 was a collapsed sheet in the model. `tools/hdchar/horn_close.py` opens it onto the mirrored good horn (vertex
+  moves only); old shape kept as head/head_uv_spike.obj, so head_install.sh applies the shape fix by itself. The closed horn moves the render frame
+  (views are centred on the figure), so all paintings were moved with `out/hdm_ref/horn_paint.py` (old ones in head/renders_spike). Still to do:
+  right + left views, final bake, install.
+- fit_align (inside gem_fit) can make a good profile worse: look at the result, and use NOALIGN=1 with gemini/<view>_raw_noalign.png when it does.
+- In work on Gemini: Sorceress GRE/BLU sides (front, 3/4, back done), then tops.
+
+### 5:30 AM (12-24): green + blue Sorceress and red Knight heads INSTALLED; layout fault fixed
+- Sorceress_GRE_P s6, Sorceress_BLU_P s8, Knight_RED_P s9 (horn repaired). Counted in 8 views, sheets sent. All Sorceress and Knight heads done.
+- Fault found: bl_setuv.py stopped on ONE quad whose two triangles lie in different places of the texture, head_install.sh went on
+  without the new layout (red Archer since 12-23, red Knight). Fixed: that quad is split, and head_install.sh now stops with
+  "LAYOUT STEP FAILED". All 23 installed heads checked, both reds reinstalled. `out/hdm_ref/quad_check.py` lists such quads.
+- `out/hdm_ref/jaw_warp.py` = second jaw line fix (warps the painting, no smearing). reapply.sh takes ONE box per view per call.
+- Dwarf_P: s8 (ear + scalp + cape cleaned), top still to paint (`hip/dy_7top.png`), then final + install. Dwarf BLU/RED/GRE: fronts done, r45 on Gemini.
+
+### 6:15 AM (12-24): Dwarf heads done, Falconess started, Hyena in work
+- Installed and counted: Dwarf yellow (s12), blue (s7), red (s8), green (s12), Falconess yellow (s9).  All Dwarf heads are done.
+- `gem_fit.sh` uses the render's `<view>_mask.png` as the exact outline.  `reapply.sh` with `GRAZE=0.03` repairs places other views won.
+- NEW `out/hdm_ref/hat_swap.py`: Hyena hats have two colours; after `mirror_view.sh r45 l45` it exchanges the two cloth colours, so only the
+  right-hand views are painted.  Hyena: use the OLD view (`hip/h?_head_r45.png`) as first picture when the painter invents ears; only the green
+  one has ears in the shape.
+
+### 7:00 AM (12-24): heads almost done
+- Hyena x4 and Falconess RED, BLU heads installed, counted, sheets sent (Hyena yellow s8, blue s7, red s10, green s12; Falconess red s9, blue s8).
+- Falconess GRE: front, r45, l45 painted, s1 baked, `hip/fg_2right`, `fg_2back`, `fg_ref_r45` staged. Missing: right (mirror to left) and back, then s5, reapply
+  "right 1250,440,2040,1150" "left 8,440,800,1150" "top 640,60,1460,1080" (top_paint = the yellow one, already copied), then `beak_grey.sh`, install.
+- Gemini reached its limit at 6:44 AM, open again 9:13 AM. ChatGPT is out until Dec 27, 7:15 PM.
+- hip_apply.py: light grey cloth that was already there is no longer taken for background (Hyena BLU hat). fix_inpaint.py / spots.sh: several polygons in one
+  call, separated by "|". New: `side2.sh <Char> <prefix>` (r45 pick up, mirror, s1, staging), `beak_grey.sh` (cream strip on a beak to horn grey; VMAX=95
+  also takes pale grey; the polygon must follow the beak outline exactly).
+- A front painting puts the nose of a long snout on the bridge: small r45/l45 boxes on the snout tip put it right, then the TOP painting replaces the false
+  nose on the bridge ("the black lump between the eyes is a painting mistake"), then the front eyes once more with one small box each.
+- Next: clothes. c_Medusa_P and c_Hyena*_ur/_lr are staged.
+
+### 2026-12-24, about 11:00 AM: green Dwarf redo + clothes repair (no commit, no install of the exe)
+- Green Dwarf = BALD with a red ponytail and green tie (user's order; the topknot was wrong). tools/hdchar/bald_dome.py made the shape, head/s9.png is the
+  installed texture, uv_normal / uv_ao flattened where the topknot was (old: *_topknot.png). His select portrait (roster 53) still shows the topknot: ask.
+- Clothes: route = out/hdm_ref/body.sh (stage / apply), body_mirror.sh (EX polygons), tools/hdchar/blend_z.py (joins lower + upper paintings by height),
+  body_install.sh <Char> <Class> <COL00> body/tN.png. medusa_body_colours.py carries yellow Medusa's body to the other three.
+- Body textures INSTALLED: Medusa x4, Hyena yellow, Valkyrie yellow. READY: Warrior red t4, Archer yellow t7. IN WORK: Knight blue, Knight red.
+
+## 2026-12-24, late morning: clothes repair, second batch
+- body_mirror.sh now slides the mirrored picture to the best outline fit (figures are not centred; Knight red was 44 px off). body.sh stops when a painting was rejected.
+- INSTALLED bodies now also: Archer yellow t7, Warrior red t4, Knight red t5, Knight blue t5, Dwarf blue t2, red t2, green t2, yellow t4.
+- IN WORK: Knight yellow (t5, cloak hem back still open), Knight green (t1 = right upper side; left upper, legs open). Green Knight: arms are NOT the same (right full plate, left forearm only).
+- Prompt that keeps the crop: "retouch the first picture (cropped ...) ... The result must lie exactly on top of the first picture: same crop, do not zoom out".
+
+### 2026-12-24, before noon: clothes repair, third batch
+- Installed bodies now also: Knight yellow t6, Knight green t5, Warrior blue t4, Warrior yellow t6 (Warrior red t4 was in already). All four Knights and all four Dwarfs have new bodies.
+- Warrior green: legs, boots and right side done (body/t2.png); left side and back are being painted, both staged with CZ=1.9, so apply them with CZ=1.9 too. Next: Wizard (yellow lower r45 in work), then Valkyrie blue/red/green, Archer blue/red/green, Sorceress, Falconess, Hyena blue/red/green.
+- Gemini refused the yellow Warrior's upper left view once; not sent again. The elbow hole was patched from nearby skin with cv2.seamlessClone and applied with `NOGRAB=1 MIRRORED=1 body.sh apply`.
+- Game tests with the new bodies: Medusa and Hyena all colours clean, 60 fps. Dwarf running.
+
+### 2026-12-24, about noon: clothes repair, fourth batch, and two heads corrected
+
+- Bodies INSTALLED since the last entry: Warrior green t4, Wizard yellow t2, red t4, blue t4, green t10, Valkyrie blue t3.
+- FOUND: the red Valkyrie head (called done on 12-23) and the blue Archer head had the face paint beside the 3D face
+  (paint nose 0.07 units to her left; Archer also 0.06 too high). From her right there was no eye / nose / mouth. Fixed:
+  1. `CZ=4.4 SZ=1.2 body.sh stage <C> hd front` (any part name works; neck z 9 = keep nothing),
+  2. slide the painted face onto the nose of the clay render with cv2.remap, let the painter make it straight,
+  3. apply, then stage + paint r45, l45 (and left / back), apply, and last lay the front painting's middle over it again
+     (ellipse, blurred edge). Kept as body/hd/front_full_paint.png.
+  Results: Valkyrie_RED_P/body/h4.png, Archer_BLU_P/body/h6.png. The body work of these two continues FROM these files.
+- All other Valkyrie / Archer / Sorceress heads were rendered from five sides and looked at: one of each face part.
+- Check every head from BOTH profiles: the front view alone looked right on the two bad ones.
+- Red Valkyrie body so far: lower r45 + l45 are in h4. Open: third bra cup on her right (upper r45), arms.
+- Red Archer: t2 = legs done; upper r45 and l45 are being painted.
+- Game test Warriors: looks good. Frame rate blue 17.5, red 15.0 while bakes ran at the same time (yellow and green 60):
+  to be measured again on a quiet PC.
+- Layered skirts: front and side paintings put the cloth edges at different places. Apply the side painting last, then close
+  small dark flecks with a morphological close + inpaint (green Wizard).
+- A Gemini painting that spins for more than about 5 minutes is dead: new chat, send again.
+
+### 2026-12-24, midday: red Valkyrie approved by the user
+- Valkyrie_RED_P body/t9.png is APPROVED ("this version is perfect"): breastplate with silver clasp, round belt buckle, centred plate below the belt, stomach muscles in two columns. Do not repaint it. Installed as Valkyrie RED00.
+- Lesson: after mirroring a side painting, repaint the upper FRONT view last (`body.sh apply <Char> u front`, neck 4.0). It joins both halves, so the chest piece, the belt and the stomach line up.
+- Archer_RED_P body/t5.png installed as Archer RED00. Wizard x4 game test: 60 fps, looks good.
+- Archer_BLU_P body/t8.png is the base for the remaining upper views; Archer_GRE_P is in its first pass.
+
+### 2026-12-24, about 12:15 PM: rear-view check of every installed body (the user's rule: no skin on clothes or accessories, no doubled hands)
+- Gemini limit reached, opens again 2:13 PM. ChatGPT closed until Dec 27, 7:15 PM.
+- Side paintings leave the rear three-quarter views (l135, r135) unpainted: ALWAYS paint l135 and r135 too, then check left, l135, back, r135, right.
+- Wizard_BLU_P: hands made smaller in the MODEL (tools/hdchar/hand_scale.py 0.84, then bl_setverts.py; backups work/master_before_hands.blend and lod0_apose_before_hands.obj). body/t6 = both sides painted, one hand each. Still open: left front trim wavy (paint `l front`), then install.
+- Archer_GRE_P body/t4: legs, hips and quiver done all round; upper body open. Archer_P body/t11: cloth ends white to the tip, tassel marks on the legs removed: ready to install. Archer_BLU_P body/t11: `l r135` still to paint (request hung, send again), then `u back`.
+- Queue, all staged as hip/c_<Char>_<name>: Wizard_GRE uq, uz (skin on the cape corners) - Archer_BLU lz - Wizard_BLU lf - Warrior_RED lq (skin on the loincloth) - Valkyrie_P ub (scraps in the braid ends) - Valkyrie_BLU uq (gold strip on the feathers) - Wizard_RED uz (doubled wrist wrap) - Knight_GRE lb (cape side strips) - Dwarf_P lq (grey dashes on the cape). Then Sorceress, Falconess, Hyena colours, Valkyrie_GRE.
+- wait_grab.sh can take a picture that another program put into Downloads: go on only when it exits 0.
+
+### 2026-12-24, about 1 PM: legs of the HD models are now bent onto the skeleton (user: "all the archers left leg looks off during play tests")
+- Cause: every class's skeleton except the Dwarf's RESTS with bent knees (45-50 degrees); the generated bodies stand with straight legs and were bound as they are. Every pose lost that bend: stiff, over-long legs, trailing foot under the ground.
+- NEW tools/hdchar/bl_hd_knees.py (thigh, shin and foot moved onto the joints, all LODs, once per hd.blend), called by post_grip.sh before bl_hd_feet.py. Switched on for class ARC only so far; the other classes have the same fault and must each be compared on a copy first (long robes and skirts follow the legs).
+- Archer x4 rebuilt with it. Models from before: scratch gtm_before (temporary).
+- Warrior frame rate again on a quiet PC: 60 / 55.6 / 60 / 60. The earlier 15-18 fps was the PC being busy.
+- 2026-12-24 about 1:45 PM: GAME INSTALL UPDATED at the user's request ("update my game so i can test"):
+  gauntlet.exe by install_copy.py (build of 12-22 10:00 PM; backup gauntlet.exe.bak-2026-12-24) and the new folder
+  C:\Games\Project Gauntlet\models = copy of out/models_p (44 models, 115 files, compared equal). To take HD models out:
+  remove or rename that folder. LATER MODEL INSTALLS go to out/models_p only: copy to the game folder again when asked.
+  Archer_P t12 installed; Archer game test after the leg fix 60 fps in all four colours. Leg fix preview is better on
+  Warrior, Sorceress, Jester, Falconess, Hyena, Medusa: NOT applied, waiting for the user's yes.
+  play_some.sh takes ONE quoted argument for all classes.
+- 2026-12-24 about 2:05 PM: HD MODEL LOST AT A LEVEL LOAD, FIXED (user: "when i load into the world it reverts me back to the
+  original game model and when you return back to tower the HD model never gets restored"). Cause: hdmesh.c gp_map ran
+  while the player had no node tree (level loading), found 0 parts and cleared p->m for good. Now "nothing found" is
+  never final: the tree is searched again every 30 frames (MAP_EVERY), a bank that moved (bank_hdr) is bound again, and
+  a part hidden by an animation keeps its bone. Checked with 1 and 2 players, Tower -> A1 -> shop -> Tower:
+  out/input_lvlback1p.txt, out/input_lvlback2p.txt (GT_PADS=2), 175 s, "body parts replaced" returns after each load.
+  Uncommitted; installed (old exe gauntlet.exe.bak-2026-12-24b). TEST GAP: play_some.sh only plays the Tower.
+
+## HD models: tree, "motion blur", stutters (2026-12-24, afternoon; user's bug report bug_20261224_141038)
+- Body missing behind a faded tree: the HD mesh was drawn at the end of the traversal, after the see-through tree had written depth. hdmesh.c now posts the FLUSH when the player's last part is through, at the latest before the first see-through object (hdm_part_begin; GT_HDMLOG=2 prints the draw order).
+- "Motion blur" on the walking character: with ray traced lighting our in-between frames (GT_FG=3) reused the real frame's light, so a pale outline of the character stayed at his next place. gpu_d3d11.c passes 11 and 12 keep the real frame's view depth and fetch the light from where the surface was (GT_IPWARP=0 = old). GT_PCDUMPN=N dumps more shown pictures.
+- Shaders: compiled ones are kept in out/shaders (GT_SHADERCACHE=0: off). First start builds them (0.8 s on entering the Tower), later starts read them in 3 ms.
+- Smooth shading takes an HD model's own normals instead of joining its vertices: Tower with two HD players 44 -> 55 fps (1280x720).
+- Stalls over 100 ms with GT_FRAMELOG=1 write [stall] lines (what the game thread was doing); GT_PROF=s1,s2 writes out/prof.txt, read by out/prof_read.py.
+- OPEN: 601/336/338 ms stalls at 350 s in the user's log: cause unknown, the next log will name it. The Tower runs at about 40 fps at the user's full settings with the original models too (game thread; f_000A5F30 is 20 %).
+- Installed in C:\Games\Project Gauntlet (backup gauntlet.exe.bak-2026-12-24c). Not committed.
+
+## Archer: softer walk and run (2026-12-24, evening)
+
+The game's WALK1/WALK2 are its RUN1/RUN2 poses played slower: the shin kicks up to the horizontal behind and the thigh hardly comes forward. The HD legs followed that exactly and it looked odd.
+
+- `runtime/src/hdmesh.c` `gait_bend()` corrects the leg bones of the HD Archer (all four colours, key `/arc/`) when they are drawn: 40 percent of the knee bend over 40 degrees is kept, the thigh comes forward, the foot turns up. Full strength in WALK, 70 percent in RUN, blended over 9 frames. Attacks and every other sequence are untouched, and so are game logic and the original models.
+- `hdm_anim()` reads the playing sequence; hook at DoAnimateTree 0x16BF0, patch in `recomp/lift.py`. The player record's +0x7C is the tree's first node. The patch was also put by hand into `out/lifted/f_000.c`; a full relift has not been run since.
+- At full stick the game changes to RUN after the first step, so the run needed the correction too.
+- `GT_HDM_GAIT=<percent>` sets the strength, 0 = the game's own legs. `GT_HDMLOG=1` logs each sequence change.
+- Checked in G1 with the yellow Archer against a run without the run correction. Not checked: other colours in the game, two players, the oracle build.
+- Preview tool: `tools/hdchar/bl_gait.py`.
+
+### The softer motion for all classes (same evening, asked for by the user)
+
+- Only the Archer has a walk made from the run; the other ten classes have a real walk (swing knee 60 to 75 degrees). So they do not get the Archer's rule. What they share is the shin that kicks up behind in the RUN (knee 90 to 120).
+- Their rule in `gait_bend()`: how far the shin stands behind the vertical, over 50 degrees, scaled by how far the foot is above the other foot (none at 5 percent of the leg's length, all at 25). A foot on the ground is not moved, and a high knee in front (Jester, Dwarf) is left alone. Run 70 percent, walk 100 percent, where it changes little.
+- Two leg name sets: `L_HIP L_KNEE L_ANKLE` (arc val fal war wiz) and `LEFTU#1 LEFTL#1 LEFTHEEL/LEFTFOOT`, `RIGHT#1 RIGHT#3 RIGHTHEE/RIGHTFOO` (dwf kni sor med jes hye).
+- Tools: `out/gait_num.py` (knee and thigh angles per class), `out/gait_all.sh` (Blender previews), `out/gait_game.sh` (every class walks in G1, yellow), `out/gait_gsheet.py` (sheets).
+- NOTE for painting: the blue Wizard's robe has TWO gold bands in front and TWO behind. From l135 Gemini dropped the far one; that area of the painting was masked. Always name the number of bands in the prompt.
+
+### Yellow Valkyrie skirt repaired in the MODEL (2026-12-24, about 4:30 PM)
+- User: "clothing seams off, duplication of her foot attached to the clothing, legs broken". Cause: the generated shape had six holes in the skirt (four at knee height, two at the hips) and a shredded strip for the front cloth, so the front cloth's paint lay on the back skirt behind it and sandal straps lay on the hem corners. Paint alone could not fix it.
+- `out/skirt_fix.py` (finds the holes, makes patches, a new front cloth, their places in the texture), `tools/hdchar/bl_addcloth.py` (puts them into LOD0 of master.blend), `out/skirt_go.sh` (whole chain from the untouched copies `work/*_before_skirt.*`), `out/skirt_view.sh` (six lower views, colour and bare shape). Copy the new obj over `body/u|l/armless.obj` too: hip_apply reads that copy.
+- Lower body repainted on the new shape: left t13, right t14, front t15, back t16, then both rear angles.
+- Lesson: look at the bare shape next to the paint BEFORE painting a torn piece of cloth again.
+- `wait_grab.sh` / `grab2.sh` accept only `Gemini_Generated*` and `*.tmp` now (a picture the user downloaded had been taken by mistake; their file was not changed).
+- In the user's game since then: Warrior RED/BLU/GRE, Archer GRE, Dwarf YEL/BLU, Knight RED (all checked walking in G1). `out/tocopy.sh <cls/colNN>` copies checked models.
+- Yellow Valkyrie: rear angles painted (body/t18.png), built, walking checked (skirt swings as one cloth), copied to the user's game.
+- Yellow Sorceress: skirt was shredded strips in the shape too. `out/skirt_sorc.py` + `out/skirt_sorc_go.sh` remove the strips and hang four new cloths (front, back, two sides) from the belt; untouched copies `work/*_before_skirt.*`; unpainted texture body/t1.png. `out/sorc_view.sh <obj> <tex> <name>` = belt-to-boots views. The shapes of the other Sorceresses and of all Falconesses are whole: only their paint is wrong (skin colour on hem corners and feather tips).
+- Downloads: Chrome's .tmp is renamed after we take it, and the renamed file was then taken again for the NEXT picture (red Hyena got the blue one). wait_grab.sh now remembers md5 sums (`.grab_seen`) and removes the raw copy of a wrong picture so ap.sh cannot use it.
+
+### 2026-12-24, about 5:15 PM
+- Hyena blue/red/green: body textures t5, walked in the game, copied to the user's game.
+- Yellow Sorceress: skirt painted (t7). First game check showed thigh and skirt swinging with the arm: `fit_arm` in `bl_hd_finish.py` took the wide new skirt for the hand. It now looks again beside the body when the farthest point is straight below. `SKIRT=1` is set for SorceressYEL00 in `relite_class.sh`. Log line to check after every build with a new skirt: "generated [x ...]" must be about 0.5 sideways.
+- Green Sorceress (user: "her hair is clipping through her clothes"): the collar is a closed ring, the hair of the head ended inside it and the long hair began outside it. `out/hair_sorc.py` + `out/hair_sorc_go.sh <tN in> <tN out>` lay a lock of hair over the collar's back edge (six texture patches, points joined; originals `work/*_before_lock.*`). Then the lock is painted: `CZ=4.0 SZ=3.0 body.sh stage Sorceress_GRE_P u back`. `out/hair_view.sh <obj> <tex> <name>` shows it from five sides.
+- `bl_addcloth.py`: joins points at the same place, works without faces to remove.
+- `gcheck.sh` uses variant YEL for the secret characters; `tocopy.sh` copies all pictures of a model.
+- Yellow Sorceress: loose-skirt step also took the boots off the leg bones (thick boots count as "far from the leg"). `work/loosecloth.npy` (places of the new cloth's vertices) now limits it to the cloth, and known cloth follows the thigh 95 %. Yellow (t7) and green (t9, hair lock) walked in the game and copied. Green t10 has one more front angle; r45 is being painted, then rebuild and copy again.
+- Blue Sorceress t4, red Sorceress t4: lower body painted from front/back/left/right; upper side views in work. Falconess: rear views staged (`c_Falconess_*_lb`), base = body/t0.png.
+
+
+### 2026-12-24 evening: faces, Archer skeleton, blue Sorceress hair
+- `--chin <z>,<y>` (relite_class.sh CHIN, read the values from `out/chinview.py`): all above the jaw line follows the head bone alone; before, faces sheared when the head turned (Sorceresses, Archers).
+- `--shift-y 0.36` (all four Archers, SHIFTY): their portraits stood 0.36 in front of the original's skeleton, so arms, legs and neck turned about points behind the body (stretched neck, elbows too high). `out/fitover.py` (after bl_partdump.py --apose into out/fitprobe/) draws our mesh with the original's parts over it: look at it first when a limb moves wrongly.
+- `--hair-blend 5` (Archers; blue 3): hair goes over from head to back along its length instead of at one step (a high ponytail folded into a box).
+- Blue Sorceress: the hair wing with the ribbon moved onto the dome (`out/hair_blu.py`, masters `*_before_wing`).
+- `out/posecmp.py <out> <Char>..`: ten poses, original over ours.
+- Upper body paint of Sorceress RED/BLU needs neck z 4.3 (3.75 throws the chest away).
+
+## OPEN LIST: SUPPORTER FEEDBACK (Ko-fi message, added 2026-12-24; worked on 2026-12-26, see the last entry)
+Reporter's setup: RTX 5070, Ryzen 9850X3D, 32 GB, 4K / 60 fps, path tracing, HDR, DLAA, no frame generation, most graphics options on, HD audio.
+
+Bugs:
+- [x] (piano only, listening test open) HD audio: some sounds are shrill and hard on the ears, for example the piano in Ghost Town. The reporter is not sure that sound was remastered: check whether it is ours or the original.
+- [x] Torches / light sources: the flame disappears at some camera angles while its light stays. Also the fire in the fountain where the Burning Parchment is found.
+- [x] Fire effects (bonfires, burning things): the flicker animation looks too fast.
+- [x] Some crystals (red and orange named) have a very sharp, disorienting glow; the other colours are good. We asked the reporter for a picture.
+- [ ] (not reproduced) Blood: very rarely a puddle flickers between two kinds of puddle (after the recent blood fix).
+- [ ] (not reproduced) Online: now and then a very brief de-sync; may be their connection. We asked for a pattern.
+
+Ideas:
+- [x] Wizard / Sorceress: basic and strong attacks give off light.
+- [ ] Secret character level sync (from an earlier message; its details are not written down here, ask the user).
+- [x] Option (cheat, GT_FULLLEVELS): levels filled as for 4 players (items, loot, traps) with 1 to 3 players. Told the reporter we will try, no promise.
+- **Arms and stance (user: "arm animations look bad", "standing at an angle"):** `--elbow 0.54` in bl_hd_finish.py (ELBOW, all classes) fits shoulder -> elbow and elbow -> palm apart onto the game's bones and gives a round elbow crease; before, the arm was one straight line and folded beside the joint. bl_hd_grip.py swings the forearm with the fist. post_grip.sh: knee fit now for Archer, Warrior, Sorceress, Jester, Falconess, Hyena, Medusa. `--shift-y`: Falconess -0.28, Medusa -0.24, green Valkyrie 0.28 (`out/shiftscan.py` measures all). Check pictures: `out/stand.sh` (front + side), `out/armclose.py`, `out/posecmp.py`. Backups: out/bl_hd_finish.before_elbow.py, out/bl_hd_grip.before_elbow.py.
+- `out/relite_all.sh 2` rebuilds all colours of all classes not done yet (logs out/relite); six at once used up the memory.
+
+### 2026-12-24, 6:25 PM: arm and stance rebuild of all 44 models
+- All 44 rebuilt with the elbow fit. Archers and Sorceresses walked in the game without errors and were copied to the game folder.
+- New options in `tools/hdchar/bl_hd_finish.py`: `--armpit <z>` (flank and cloth below the shoulder joint no longer hang on the upper arm, soft blend around the armpit; Warrior and Dwarf 0.45; tried on Knights, no gain, not used) and `--scale <f>` (green Dwarf 1.22: his height still counted the removed topknot).
+- Dwarfs: `NOSKIN=BEARD1..3` and hair blend 2.6, so the beard no longer stretches into a plank. Hyenas: hair blend 2.6.
+- Do not edit `relite_class.sh` or `portrait_relite.sh` while `relite_all.sh` runs: bash reads scripts as it goes, and red and green Jester failed that way (rebuilt since). Write a new file and `mv` it.
+- The other 36 models: `out/gcheck.sh` walk running; then sheets, then `out/tocopy.sh`.
+- 7:05 PM: the other 36 walked in the game (models 3, errors 0, sheets looked at) and all 44 models are now in the game folder. Next: Gemini painting from 7:13 PM (Falconess, green Valkyrie, Sorceress leftovers, white square on blue Knight's back).
+
+### 2026-12-24, 8:30 PM: clothes, hands and arm repairs
+- Falconess x4 painted (t8), Wizard RED t7 / yellow h2, Knight GRE t9 / BLU h5, Valkyrie GRE h6, yellow Dwarf h5: all built, posed, walked, copied to the game folder.
+- Undersides of the fists carried cloth colour on ten models (Warrior BLU/RED, Wizard GRE/BLU, Archer BLU, Valkyrie RED, Falconess x4): `out/handskin.py`, built, walked, copied. Nothing else changed on the red Valkyrie the user approved.
+- `tools/hdchar/region_tone.py <obj> <in> <out> <mode> "<expr in x,y,z>"`: local recolour by place on the model. Modes hair, skin, cloth, white, grey (feathers), spot, step, `copy` (other side's paint, mirrored and laid on), `soft` (median over the neighbourhood, for specks). `out/slices.py` shows which x,y,z a part has.
+- Torn arms: yellow Valkyrie left elbow `tools/hdchar/mesh_mend.py`; blue Valkyrie left upper arm `tools/hdchar/arm_reset.py` (put back on the mirror image of the right arm). `bl_setverts.py` carries the new shape into work/master.blend; untouched copies are `work/*_before_arm.*`.
+- `out/hdm_ref/hand.sh` options KEEP, SKIN, TOP, NOTONE, FADE; `out/hdm_ref/skin_tone.py` brings painted skin to the render's skin; `out/v8.sh` eight views; `out/below.py` all models from below.
+- Gemini refused both rear three-quarter views of the green Knight; those were repaired locally. Not reworded.
+- Building now: Valkyrie yellow a3 / BLU a2, Warrior GRE a2 / yellow a3, Sorceress BLU a3 / GRE a1 / RED a2. Then poses, walk, `out/tocopy.sh`.
+
+## 2026-12-24, about 9:30 PM: all 44 HD characters finished and in the game folder
+
+All 44 player models (11 classes, 4 colours) are built, checked in ten poses and copied to the game folder; every
+installed file is identical to `out/models_p/players`. The models rebuilt this evening also passed the game walk
+("models 3 errors 0"). Overview sheets: `out/roster/roster1..4.jpg` (no player names in them). Nothing committed,
+nothing pushed, exe not changed.
+
+New since the 8:30 PM entry:
+- **Loose robes** (`ROBE` in `tools/hdchar/bl_hd_finish.py`, values per Wizard in `out/hdm_ref/relite_class.sh`):
+  `half width, z of feet top, z of belt[, strength[, share of COAT* bones moved to the legs[, share of the hips]]]`.
+  Leg weights cross-fade over the width of the robe. Blue: coat-tail bones made spikes (5th value) and the robe
+  shrank to a stalk seen from the front in a run (6th value, 0.45).
+- **Shared texture areas**: `out/uvoverlap.py <Char>` lists areas that two body parts share; `tools/hdchar/uv_mirror.py`
+  and `bl_setuv.py` give one part the texture place of the mirrored side (blue Dwarf vest / arm).
+- `tools/hdchar/region_tone.py` modes `tint`, `soft`, `copy` (the source region of `copy` is written in mirrored x).
+- `out/hdm_ref/setshape.sh <Char> <tag>` after a shape change in `body/mend.obj`; `THICKARM` 0.45 for the Warriors.
+- **Painting fit**: `gem_grab.sh`, `gem_fit.sh`, `fit_align.py` took the background colour from the top left corner; a
+  hand there spoiled the picture. They now take the greyest of the four corners. Do not name a painting folder `rr`
+  (the close-up step uses that name). `fit_align.py` overwrites the raw picture and keeps the first one as `_noalign`:
+  never run it twice on the same file; `NOALIGN=1` skips it.
+- Wizards red and green: skirts repainted from all sides (red `body/s3.png`, green `body/s7.png`).
+
+Known small leftovers: Medusa (all four) small yellow triangle at the side of the bust under the arm; red Jester smudges;
+green Wizard hairline nicks between skirt layers; blue Valkyrie cuff scraps; yellow Valkyrie yellow spill on the
+shoulders; stretched armpit skin with an arm straight up; fur/cape of red and green Knight pull up with the arm.
+Not checked: two players, oracle build, cause of the 601/336/338 ms stalls at 350 s in the play-test log.
+Questions for the user: green Dwarf select portrait still shows a topknot (redraw?); gold bands on the back of the
+yellow Knight's hood (keep?).
+
+### 2026-12-24, 9:45 PM: small flaws of the list above fixed (13 models)
+- Painted with Gemini and laid on only inside the body region: Medusa sides (`body/u5.png`, all four colours), red Jester
+  flank and shorts (`u2`), yellow Valkyrie top and shoulders (`d2`), blue Valkyrie bracers (`c7`; right one is the mirrored left).
+- New tool `tools/hdchar/region_merge.py <obj> <base> <new> <out> "<weight in x,y,z>" ["<face filter Nn>"]`: takes a new
+  texture only inside a region. Always use it after `ap.sh`, whose paint also lands on parts behind.
+- `ARMSOFT=<full radius>,<end radius>,<rounds>` in `bl_hd_finish.py`: wide weight blend round the shoulder joint, used with
+  `ARMPIT`. Values in `out/hdm_ref/relite_class.sh`: Warriors 0.45,0.95,60; red/green Knight and blue Valkyrie 0.35,0.8,40
+  with ARMPIT 0.3 (fur, cape and feather mantle stay on the shoulders when the arm goes up).
+- Left over: green Knight, one thin cloth strand beside the raised-arm side.
+- Sheets: `out/flawsheet.py` writes `out/roster/fix_*.jpg`. Walk with `out/gcheck.sh`, then `out/tocopy.sh`.
+- 13 models walked in the game (models 3, errors 0) and copied to the game folder. The first red Jester walk stopped at 122 s with a cut-off picture; the repeat ran to the end.
+- 10:20 PM: green Dwarf select portrait (roster 53) is now bald with a red ponytail and green tie, like the model (user's order). Script
+  `out/portrait/dwarf53.py`, old picture `gpt/roster/53_topknot.png`, old texture `53_topknot_texture.png`; installed in the game's
+  textures folder. Not looked at on the real select screen. A new share zip has it (see the next entry).
+- Yellow Knight hood bands: user said keep them (2026-12-24). No open art questions.
+- Green Dwarf portrait: old ponytail end at the waist removed too (user), installed again.
+
+### 2026-12-24, late evening: small leftovers done
+- Green Knight: cape no longer follows the arm. `tools/hdchar/cape_mask.py <char folder> <shoulder z>` writes `work/cape.npy`
+  (weight per vertex of `lod0_apose.obj`); `bl_hd_finish.py` uses it when it exists (cape keeps out of the arm fit, its arm
+  weights go to the upper body). `WIDE` in cape_mask.py = side where the cape hangs free of the arm; on the other side the
+  cape is joined to the arm, and a wide mask there tears the arm open.
+- Green Wizard: skirt painted from left, right, front, back (`body/gA..gD`), now `body/w8.png`. New `tools/hdchar/cloth_merge.py`
+  lays several paintings on together and fills places no view reaches along the surface (no scraps between layers).
+  New `tools/hdchar/bl_close_tris.py` closed 19 single missing triangles (old mesh: `work/master_before_holes.blend`).
+  `patch_even.py` was tried first and blurs folds; not used.
+- Both walked in the game (models 3, errors 0) and copied to the game folder.
+- New textures zip with the final green Dwarf portrait: `out/share_1224/ProjectGauntlet-HD-Textures.zip`, 2815796842 bytes,
+  sha256 2e537a2a74e2e124d60ccb8e7a3bb079158de1a1e34d86e057a81e9b3643f4f6 (made with `out/zip_swap.py`). Not uploaded.
+  After the upload `gt_hdget.py` needs the new size, SHA-256 and Drive id.
+- Nothing committed or pushed.
+
+### 2026-12-25: HD characters pack and launcher row (user request)
+- Pack: `tools/hdchar/pack.py <models> <out>` -> `out/share_1224/ProjectGauntlet-HD-Characters.zip`, 1208412223 bytes, sha256
+  35673f01f8178c381d8009ca6a35ebcfe861bff22516f51ca0af6fb7950f3ea0 (44 models; picture metadata removed, pixels the same). NOT uploaded.
+- `tools/gt_hdget.py`: part `models` (--models, --zip --as models). Its Drive id is "" until the upload. The textures entry still
+  has the old zip's size / SHA; change it together with the upload of the 12-24 textures zip.
+- `installer/setup.cpp`: HD Content page has a row "HD characters" (GT_HDMODEL, launcher key HdChrFolder), checks every model
+  and its pictures, main page line, download offers only what is missing, packs that came before a later one failed are kept.
+- `runtime/src/hdstatus.c` hds_model + hdmesh.c: models_* lines in out/hdstatus.ini; invui.c: row "HD characters" (next start).
+- Test programs: `out/launch_chr/launcher.exe`, `out/gauntlet_t13.exe`. Launcher seen with good, damaged, missing and wrong folders.
+- Licence: the first shapes came from Hunyuan3D-2. Its licence forbids giving out its results in the EU, the UK and South Korea
+  and asks for a copy of the licence for people who get Tencent's own files. The user has to decide before the upload.
+
+## 2026-12-25, about 2:20 AM: USER'S BUG LIST AFTER THE RED ARCHER PLAY TEST (stopped for the night, START HERE)
+Nothing is committed or pushed. The new game build and the launcher are NOT installed (they need the user's yes).
+The seven rebuilt models below are in `out/models_p` but NOT yet in the game folder.
+The user's words are in the seven bug reports, kept in `out/save_1225/bugs/` (the pictures show a player name: never share them uncropped).
+
+Done in code, tested, waiting for the install (test build `out/gauntlet_t14a.exe` = `out/gauntlet.exe`):
+- Stutter on G2: the blood landing search was slow next to an HD hero (`gpu_d3d11.c`, gore_cap_draw). Now 0.85 ms at worst, no long frames.
+  Shader building at the start of a level is not addressed.
+- Heroes past level 10 lost the HD model: `hdmesh.c` mesh_key() now uses `<class>/<colour>00` for every level costume.
+  Log check with a level 99 yellow Wizard is good; not looked at in pictures, other classes not run.
+- Test switches in `hle.c`: GT_TESTCOL, GT_TESTSWAP, GT_TPTOWER.
+
+Done in the models (turn sheets good; still to do: pose sheet for the Dwarf and both Archers, game check with `out/gcheck.sh`, then copy with `out/tocopy.sh`):
+- All four Valkyries: shoulders and arms (LIFT in `relite_class.sh`); pose sheets are good too.
+- Blue Dwarf: crooked helmet (HELMET). Yellow Archer: huge right thigh (THIGH). Green Archer: broken hair (strand cut, green strips painted brown).
+- Backups of the old models: `out/bk_lift/`.
+
+New HD models: Tigress, Minotaur, Jackal (4 colours each; `ANIM_OF` in `bl_char.py` now has TIG=ARC, MIN=WAR, JAC=WIZ; class ids 11, 8, 10):
+- Roster portraits (`out/portrait/gpt/roster/`): Tigress 03 red, 19 yellow, 47 blue, 67 green; Minotaur 56 blue, 70 red, 71 yellow, 81 green;
+  Jackal 88 blue, 36 yellow, 69 red, 31 green. Skeleton pictures: `Gauntlet_HD/Characters/{Tigress_RED,Minotaur_BLU,Jackal_BLU}_ref/ref_original`.
+- Minotaur blue: first build finished (`Minotaur_P`, `out/models_p/players/min/blu.gtm`), NOT looked at yet.
+- Jackal blue: sheet good (`Jackal_P/src/turnaround.png`), build stopped at the start. Run again:
+  `HIDE=CFGLOW MIRROR_OK=1 bash out/hdm_ref/portrait_build.sh JAC BLU Jackal_P Jackal_BLU_ref 235 jackal_blu`
+- Tigress red: the user rejected the first sheet ("does not look like the portait"). New sheet = `Tigress_P/src/turnaround.png`, made by
+  `out/tig_heads.py` from `body_sheet.png` + `heads.png` (heads drawn from an enlarged crop of the portrait's own face) with brighter colours.
+  Side by side: `out/save_1225/tigress_compare.jpg`, sent to the user, no answer yet. Small seams at the neck remain.
+  Missing: `Tigress_P/src/right.png` (right profile WITH the shoulder guard; Gemini lost the request twice; upload picture `out/save_1225/hip/tig_sheet.png`,
+  or mirror the left view and put the guard on it). Then: `bash out/hdm_ref/portrait_build.sh TIG RED Tigress_P Tigress_RED_ref 0 tigress_red`.
+  The forearms are white on the inside; the portrait has orange fur all round.
+- After the blue / red ones are good: the other nine colours, head and clothes painting, class cases in `relite_class.sh`.
+
+Open, cause not found: Archers' bows flicker in the Tower and the blue Archer glitches there:
+- In the user's picture the bow and the round shadow under her both show a Tower stone texture. NOT reproduced by: fresh Tower visits, the user's exact spot,
+  33 swaps in the user's order (HD and original), one G1 visit, one swap after G1. The user's session had G2, S8, G2 and lasted about 34 minutes.
+- Read so far: get_texture (`gpu_d3d11.c`) hashes the whole texture once per frame, then reuses it by address within the frame;
+  suspect = the game loading a new texture to the same address inside a frame. HD texture memory limit was not hit in the user's log lines seen.
+- After a level the pause menu needs other presses than before it: `out/input_g1sw2.txt` does one swap, then lands in Audio.
+
+Not started: better fire (G2 campfires, Tower braziers; facts in "FIRE / FLAMES" 2026-12-09, tool `tools/hdtex/fire_tex.py`), the blue Archer's missing portrait.
+At the end: new characters zip (`tools/hdchar/pack.py`), new size and SHA in `gt_hdget.py`, README line.
+
+## 2026-12-26, about 1:30 AM: NEW CHARACTERS DONE, USER'S NIGHT LIST (START HERE)
+The user went to sleep and asked for this, to be worked through without questions (still: no commit, no push, no exe install without asking):
+1. Finish the running list: Tigress (4 colours), Archers' bow flicker + blue Archer glitch in the Tower, better fire, blue Archer portrait.
+2. Then all HD characters: fix every clothing fault. No holes, no missing parts, clothing never blended into skin or accessories, nothing smudged, everything lines up.
+3. The Knights have no shields: add them.
+4. Polish all HD models so they all look good.
+5. Animations: no stretched limbs on any character.
+
+Done today: the seven repaired models (old ones in `out/bk_game_1225/`), Minotaur x4 and Jackal x4 are checked in the game and copied to the user's game folder.
+Tools made: `out/hdm_ref/recolor.py` (one colour from another through the aligned portraits), `boxfix.py` (repair paint inside a box), `forearm_fur.py`, `oneleg.py`,
+`FLANK=<half width>,<top z>` in `bl_hd_finish.py` (body below the armpit never moves with the arm), `ROBEHEM`, `GEOARM`.
+Gemini refused one Tigress back view (its content rule); not asked again, repaired locally. ChatGPT is out of usage until Dec 27, 7:15 PM.
+
+### 1:00 AM (12-26): Tigress and Knights with shields copied
+- Tigress x4 and Knight x4 are in the user's game folder, shown with portraits. Old Knights: `out/bk_game_1226/kni`. Comparison picture: `out/vsp.py <Char> <portrait NN> <out.jpg>`.
+- Shields: `out/hdm_ref/knight_shields.py` cuts them from the portraits; `bl_hd_shield.py --free --node LEFTL#0` places them (post_grip.sh does it for KNI).
+- `tools/hdchar/bl_stretch.py <hd.blend> <game> <out.png>`: stretched edges over every sequence, worst frames as pictures. Worst: Dwarf YEL/BLU, Valkyrie YEL, Knight YEL, Jackal.
+- Knight cloth faults still to fix: GREEN grey/dark patches on the cape at the upper arms, brown collar behind the helmet, ragged slits along both cape edges, cape in steps; BLUE chainmail colour in the scarf, broken badge top, spike at the rear hem in the ready pose; YELLOW brown smears hood/shoulder, dark nick mid back cape, cape in steps; RED pale smear on the helmet side, dark scratches on a horn tip.
+- ROBE only knows L_HIP/R_HIP: on Knight, Dwarf, Jester (LEFTU#1/RIGHT#1) it does nothing.
+
+### 2:30 AM (12-26): stretching, fire, bow hunt
+Stretching (all in `out/models_p`, NOT copied to the game except as noted above; old set: `out/bk_models_1226/players`):
+- No animation in any class changes a bone's length: every stretch comes from our weights. `out/hdm_ref/restretch.sh "<Class> <VAR00> <Folder>" ...` (export S first) rebuilds, scores and makes the pose sheet.
+- `bl_hd_finish.py`: `JUMP` (default 15 in `relite_class.sh`) evens out weights that jump between neighbours; `CAPE` / `APRON` hang cloth on the game's LOIN / FLAP / COAT bones; `SKIRTZ` = lowest z of a loose skirt; the crotch rule now works for every bone naming.
+- All 56 rebuilt; the score fell on all but the yellow Wizard (24338 -> 27255, looks fine). Worst left: yellow Valkyrie (skirt wedge in the crouch), Jackals (long robe, looks fine), yellow Knight.
+- To do for every rebuilt class before copying: heads count, portrait comparison (`out/vsp.py`), one game walk (`out/gcheck.sh`), back up the game's models.
+Fire (installed in the user's textures folder, 148 pictures; old ones in `out/bk_fire_1226/`):
+- Campfires (levels A F G I J): 28-frame loop, `tools/hdtex/campfire_tex.py`. The game's frames are loose pixels, their upscale was a squiggle. Each level uses some of the 28.
+- Braziers: `tools/hdtex/brazier_tex.py` (flame puff, coals, glow ball: orange, less light). Both seen in the game (G2, Tower).
+Archers' bows / blue Archer in the Tower / "no portrait": NOT reproduced, no fix.
+- The portrait file is in the game folder and shows in a fresh game. In the user's session she was the last of about 14 heroes: portrait missing, stone on bow and shadow.
+- `sSetTexture` (0xA8050) returns without binding when a texture record has no D3D texture (+0x20 = 0), so the last texture stays bound. That fits all three, but it is a theory.
+- Ruled out: game memory running out (15 MB free after 14 swaps, about 16 KB lost per swap); that path being taken in 11 swaps or a G2 round trip (test build, 0 hits); in-between frames (144 dumped, bow fine); G2 bows (the metal grip is her weapon).
+- New in the source: F12 also logs each textured draw near the hero (`[draw]`: address, key, whether the memory still matches); `[mem]` lines at each mode change and when an allocation fails. Build `out/gauntlet_t16.exe`, NOT installed (needs the user's yes). Next report from the user should name the cause.
+
+## 2026-12-26, about 3:10 AM: CLOTHING FAULTS, THE TWO REAL CAUSES
+- Dark smudges on capes / coats: black speckle in `ao.png` (two faces on one spot). `tools/hdchar/ao_clean.py`, called by `hd_maps.py`, removes it. Every
+  rebuild (relite_class.sh) gets it by itself. All 56 need a rebuild for it.
+- Wrong paint in cloth (trousers with cape paint, specks): layout patches lie on each other on the BODY (heads were unfolded earlier). `out/uvover.py`
+  counts them. `out/hdm_ref/body_unfold.sh <Char>` separates them on copies in `$S/uf/<Char>`. `bl_setuv.py`: two cases more (fin beside a quad, doubled vertices).
+- `out/uffix.sh <Char> <hue> [rules]` = paint repair on the copy (`out/hdm_ref/viewpaint.py`: repair in a picture of a view, projected back) + game paint +
+  before/after picture. `clonefix.py` = the same in 3D, only for small places.
+- Not installed into work/ yet. Order: copy lod0_apose.obj, basecolor.png (from fix/), normal.png, ao.png, master.blend into work/ (backups first), then restretch.sh.
+- `out/clothsheet.py` reads wide characters now. The walk of all 56 (`out/walk56.txt`) ran on the models BEFORE this.
+
+### 4:00 AM (12-26): three more causes, all 56 repaired and installed into work/
+- Cause 3: about 300 missing faces, mostly single triangles. `tools/hdchar/close_holes.py` + `bl_addfaces.py`, both run by `out/hdm_ref/body_close.sh <Char>`.
+- Cause 4: wrong baked shading on good paint. Rules starting with `ao ` in the rules file repair `ao.png`.
+- Cause 5: paint of a neighbouring patch had run into patch rims; the sharpening of `hd_maps.py` turned it into coloured specks and purple smears.
+  `viewpaint.py` now repairs the rim texels and pads every patch by 40 texels. It runs for every character, with or without rules.
+- All repairs are stored as rules in `out/clothrules/<Char>.txt`. `out/audit.sh <Char>...` applies them to `$S/uf/<Char>` and makes the 8-view sheet `$S/au/<Char>.jpg`.
+  Tools for looking: `out/zoom.py`, `out/shzoom.py` (sheet place to close-up), `out/pick.py` (what is at a pixel), `out/holes.py` (open places).
+  Rules see the RAW paint, not the game picture. New in viewpaint: `poly(...)`, `seed(...)`, `seam:Y0,h`, `lab:`, `set:`.
+- `out/hdm_ref/body_unfold_install.sh <Char>...` puts the copy into work/ (old files in `work/before_cloth/`). Done for all 56. Models before this rebuild: `out/bk_models_1226b/players`.
+- Jackals and Tigresses keep their old layout: the unfolding does not settle on them (few overlaps, no visible fault).
+- 4:45 AM: the 32 base characters rebuilt in `out/models_p` and walked (`out/walk56b.txt`). The 24 secret ones were skipped at first: `restretch.sh` needs `YEL00` / `BLU00` ... for EVERY class, also the secret ones. Rebuilt and walked after that (`out/walk25c.txt`). Portrait comparison per class: `out/showclass.py <dir> <Class>...`.
+  After that walk: red dot on the red Archer's back fur, white slit and stripe steps on the Jackals repaired; those five rebuilt and walked again.
+- Seen in the walk, not changed: the one-frame hit flash (second pass in `hdm_pb_draw`) looks like grey speckle on HD models, because the game's
+  noise picture is laid out with the HD layout. An idea: draw that pass with a plain colour or with coarser UVs. Needs a new exe.
+### 5:15 AM (12-26): ALL 56 IN THE GAME FOLDER, first repair round
+- All 56 models with repaired clothing and less stretch are in `C:\Games\Project Gauntlet\models` (143 files, byte-equal to `out/models_p`). Models before that: `out/bk_game_1226/all`.
+- Pack of that round (replaced, see the next entry). `tools/gt_hdget.py` and the README (56 models, 14 characters, 8.1 GB) are changed locally.
+- The new fire pictures are not in the textures zip on Drive.
+- WAITS FOR THE USER: install `out/gauntlet_t16.exe` (names the cause of the bow / Tower bug on F12), commit and push, zip upload, play test.
+- Small things left: Jackal robe stripes make a step at the right fold; blue Warrior's gold skirt edge a little ragged; Minotaur inner ankle wraps paler (yellow); red Falconess tail feather thin at the tip.
+### 7:00 AM (12-26): SECOND CLOTHING ROUND DONE, IN THE GAME FOLDER (START HERE)
+- 45 of the 56 characters repaired again after a full-size look, rebuilt and copied to `C:\Games\Project Gauntlet\models` (143 files byte-equal to `out/models_p`). Models before that: `out/bk_game_1226b`.
+  Not touched in this round: blue Knight, red Wizard, red Jester, red and yellow Sorceress, three Minotaurs, three Tigresses. The fault list with pixels: `out/round2_faults.md`.
+- Checked: heads counted in five views for all 44; 15 of them walked in the game (at least one per class, all four with changed shape), all "models 3 errors 0". The other 29 were not walked again.
+- New tools: `tools/hdchar/slit.py` + `bl_editfaces.py`, run by `out/slitdo.sh <Char>` from `out/slits/<Char>.txt` (closes or cuts gaps between cloth layers, keeps the vertex order). `viewpaint.py`: new source `tex:b,g,r` = one colour for every texel in the box, also those no view sees.
+- `restretch.sh` with four Blender jobs ran the machine low on memory and was stopped: use `P=2` in front of it.
+- New pack: `out/share_1226/ProjectGauntlet-HD-Characters.zip`, 1525664502 bytes, sha256 f5994e8c...e322b2. In `tools/gt_hdget.py` already, NOT uploaded: the released download still has the old file.
+- Hit flash (grey speckle on HD models): tried other coordinates for the overlay's second texture (a[10] = place on the figure). NO effect, taken out again. Cause open.
+- Campfires: the flame leans only near the screen edge, through the camera; the far one stands upright. Nothing to fix in the pictures.
+- Still open: bow flicker and blue Archer glitch in the Tower (never reproduced); yellow Valkyrie's skirt pulls into a point in a few falls; Medusa's left eye hardly shows in the exact left profile; small scribble on the green Falconess's thigh; blue Warrior's gold rear edge a little ragged.
+- (what waits for the user: see the last lines of this entry)
+- Red Warrior, front flap: its lower left part never had cloth (the rear flap showed through) and the slit.py patch of this round had joined it to the rear flap through the body. Now a new piece: `out/flap_wred.py` (shape, texture, bolt) + `bl_addcloth.py`. `tools/hdchar/bl_patchweights.py` makes it move like the cloth beside it; portrait_relite.sh calls it when `work/patchweights.txt` exists. slit.py now refuses points at another depth and faces longer than .3.
+- Portrait differences fixed: blue Archer's cape hem and front line are white, blue Sorceress has the white hair streak (`out/clothrules/`). Open: yellow Valkyrie has no feathers on the head (needs new shapes).
+- Looked into: heroes turning solid white in the Tower = the game's own teleport effect, every class. The user's Tower report is another fault: stone texture on the blue Archer's bow and shadow. Long faces on Jackals, Minotaurs, two Valkyries are in the original models too.
+- WAITS FOR THE USER: install `out/gauntlet.exe` (= `out/gauntlet_t18.exe`: F12 report names the texture behind the bow / Tower fault; walked with blue Archer and blue Sorceress, no errors), commit and push, zip upload, play test.
+
+## 2026-12-26, about 2:00 PM: ALL 56 REPAIRED AGAIN, IN THE GAME FOLDER (START HERE)
+
+- All 56 models (14 classes, four colours) were rebuilt, walked in the game ("models 3 errors 0"), compared with their portraits and copied with `out/tocopy.sh` (compares every byte, refuses while the game runs). Log: `out/tocopy_1226.txt`. Models before: `out/bk_game_1226c/players`. Rigs before: `out/bk_rig_1226`.
+- **Stretched limbs:** bone weights are solved against every animation frame: `out/relax.sh` (`bl_relax.py`, `relax_weights.py`, `armskin.py`), run by `rigall.sh`. Use `P=2 RELAX="--tidy 0"` (0.55 chews thin straps). An early full run saved nothing because `relax.sh` hid a crash: the log must contain "applied and read back". Knight, Dwarf, Sorceress and Jester have other bone names (`ALIAS` in `relax_weights.py`, arms only).
+- **Squashed heads:** `out/hdm_ref/post_grip.sh` / `portrait_relite.sh` (LIFT is shared with the head); level heads through `out/headtilt.txt`.
+- **Cloth lining that pokes through the front cloth** (Minotaur, Tigress, yellow Valkyrie): `tools/hdchar/bl_lining.py`, boxes in `out/lining.txt`, runs in every rebuild. The paint views look clean because the fault is in the shape. The lining was also fused to the leg: those faces get their own points.
+- **Stray slivers:** `out/meshpress.txt` (`bl_press.py`).
+- **Black squares in the baked shading:** `tools/hdchar/bakeclean.py`, called by `out/uffix.sh`; `body_unfold_install.sh` installs the cleaned `fix/ao.png` and `fix/normal.png`.
+- Tigress fur on forearms and fists comes from a Gemini picture (`out/portrait/gemini/tigress_back.jpg`), rule source `img:file,size,centre z` in `viewpaint.py`. Only blue has a wristband, as in the portraits.
+- Yellow Valkyrie's top: `out/hdm_ref/valk_chest.py` + rules. Blue Minotaur's cloth: deeper blue, as in the portrait.
+- **Limits of the PC:** paint one character at a time, rebuild with `P=2`. A walk writes about 2 GB of pictures to `out/shots_gg_*`; these filled drive G: on this day and broke six rebuilds. Delete them after each check.
+- Small leftovers: yellow Valkyrie has no head feathers and her apron still shows a few grey marks; hair-thin mark at one Tigress knee from the side; blue Archer's left ear tip; scraps at the edge of the Falconess collars; ragged bits behind blue Valkyrie's left shoulder; Medusa's left eye hardly shows in exact left profile.
+- Not reproduced: bow flicker and blue Archer glitch in the Tower. `out/gauntlet.exe` (= `gauntlet_t18.exe`) names the cause in the F12 report. Hit flash still looks like speckle on HD models. The new fire pictures are not in the textures zip.
+- New pack: `out/share_1226/ProjectGauntlet-HD-Characters.zip`, 1500723176 bytes, sha256 24d8c721d513a9e12ffcc896d47142e23182708bc61cc556126f4e4e828ce89f. In `tools/gt_hdget.py` already, NOT uploaded.
+- WAITS FOR THE USER: install `out/gauntlet.exe`, commit and push, upload of the HD zip, play test.
+
+## 2026-12-26, 2:45 PM: BOW / BLUE ARCHER / PORTRAIT AND HIT FLASH FIXED IN THE BUILD
+Build: `out/gauntlet.exe` (= `out/gauntlet_t23.exe`). INSTALLED in the user's game folder 12-26 (old one: `gauntlet.exe.bak-2026-12-26`); nothing committed or pushed.
+- Hit flash speckle on HD models (`hdmesh.c` flush): the overlay pass drew its 16x16 noise picture with slot 10 = the light's normal. The game uses the skin
+  coordinates there; ours now uses smooth coordinates from the body position. Checked on yellow Medusa in G1: solid flash like the original model.
+- Archers' bow, stone shadow, missing blue Archer portrait = ONE cause: a texture record without a D3D texture. `sSetTexture` (A8050) then returns silently and
+  the last picture stays bound, so the bow changes with whatever was drawn before it (flicker). Reproduced by taking the game's memory away
+  (`GT_EATMEM=300@2400`, Dwarf, then Archers): same pale / brown bow as in the user's picture; in the picker the portrait is gone too.
+  Fix: `gt_tex_repair` (hle.c, one hook line in `recomp/lift.py`): clears the loaded bits and loads the texture again, with up to 896 KB at the end of RAM as a
+  reserve (`g_mem_reserve`, memory.c). With it, the bow and the portrait are right in the same starved runs (`GT_TEXREPAIR=0` turns it off).
+- STILL UNKNOWN: what emptied the memory in the user's session (34 minutes, G2, S8, G2, about 30 swaps). Tests: G1, G2, S8 and swaps leak nothing worth
+  naming (15 to 17 MB free). The F12 report now holds `[mem]` lines at every mode change and `[tex] bank N texture M had no picture` lines: read those first.
+- New debug switches: `GT_EATMEM=<KB>@<frame>`, `GT_MEMLOG=<frames>`, `GT_TEXREPAIR=0`, `GT_HFLOG=1`, `GT_HDDDIR=<folder>` (play on a copy of a save; `out/hdd_u`).
+- WAITS FOR THE USER: play test, then commit and push (GitLab, forge, GitHub), upload of `out/share_1226/ProjectGauntlet-HD-Characters.zip`.
+
+## 2026-12-26, evening: FIVE PLAY-TEST REPORTS AND THE SUPPORTER'S LIST
+Build: `out/gauntlet_hd.exe` (= `out/gauntlet.exe`). INSTALLED 12-26 in the user's game folder with the 10 models, 7 crystal pictures and the sound pack (old files: `out/bk_game_1226_evening`). Nothing committed or pushed.
+- **HD models, wrong bones (hair, cape on the legs, shoulders):** `hdmesh.c` matched some bones by their place in the tree; bones found that way now give only a matrix and
+  never count as body parts (`GP.ord`). Without that mask the hand glow's node counted as a part and the Wizard's body vanished for 15 to 20 frames after a shot.
+- **Models:** `tools/hdchar/gtm_fix.py` = last step on finished .gtm files (called at the end of `out/hdm_ref/portrait_relite.sh`): wide collar pieces follow the chest, hair sway
+  no longer takes skin and horns. Changed: yellow Wizard, blue Valkyrie, green and blue Dwarf, green Hyena, green Archer, four Minotaurs. Untouched copy: `out/models_pre`.
+  The "green Valkyrie" of the report is the green Archer. The Dwarf's back was watched while walking (frames every 1/20 s): steady, only the ponytail swings.
+- **Checking tools:** `tools/hdchar/gamepose.py` draws a model in the real pose of the game (GT_HDMDUMP=<frames> writes the bones, GT_HDMDUMPTO=<folder>); `out/shsheet.py` makes sheets.
+  `bl_poses.py --lod N`. Shoulders of the secret classes looked at in game poses, yellow, blue, red, green: fine (Medusa and Tigress have one pad by design).
+- **Fire, three causes:** culling made for 4:3 and a short distance; the particle clock rounded at 60 fps (flicker too fast); the particle ring overran (campfire died when walking away; same A1 spot, 400 frames: t23 goes out four times, the new build never).
+  Patches in `recomp/lift.py` (0x9A740, 0x9A4E0, 0x9B6F0, 0x9B89B).
+- **Cheat "Levels as for 4 players"** (GT_FULLLEVELS=1, `gt_item_players`): A1 shows 487 instead of 254 items for one player; helpers meant only for a lone player stay. Online the host's value counts.
+  In the in-game menu and in `installer/setup.cpp`; the launcher was not rebuilt or looked at.
+- **Spells give light** (GT_SPELLLIGHT, default 70, 0 = off; `gt_spell*` in hle.c, `fx_spell_*` in gpu_d3d11.c): basic and strong attacks. Seen with GT_FX=3; path tracing not looked at.
+- **Crystals:** the upscaled ray picture (7977d59c91b12f29) had needles. `tools/hdtex/crystal_glow.py` makes soft ones: `out/hdpack_crys` (7 files, must go into the textures zip too).
+- **Ghost Town piano** (`S_BARPIANO`): ours. The original ends at 6 kHz, we had added treble at 5 to 16 kHz. Now "faithful" (3.6 dB less at 5 to 9 kHz, 7 dB less at 9 to 16 kHz), PICK in
+  `tools/hdaudio/pack.py`. New pack `out/hdaudio/lib/hdaudio_new.pak`, 1974353926 bytes, sha256 ab30f788adfcd6385c248e52b63ef65008b165333b03e90abfea74d53246a33f; passes `test/mixtest.py`.
+  `gt_hdget.py` still has the released pack's sum: change it together with the upload. Nobody has listened to the new piano yet.
+- NOT reproduced: blood puddle flicker, online de-sync.
+- New characters zip: `out/share_1226/ProjectGauntlet-HD-Characters.zip`, 1499959431 bytes, sha256 4e233e1d408212c26967abffdf3b07a8e1f549372c5f66fd9dc10f00dee565bc, in `tools/gt_hdget.py`. NOT uploaded.
+- `settings.ini` in the repo root is a local file: do not commit.
+- WAITS FOR THE USER: play test, commit and push, uploads (characters; sound pack and textures when they are released).
+
+## 2026-12-26, 7:30 PM: FLOATING FLAMES, SPEED IN THE SHOP, PIANO, LAUNCHER (START HERE)
+Builds: `out/gauntlet_hd.exe` (= `out/gauntlet.exe`) and `out/launcher_new.exe` (= the setup program, in the game folder it is `launcher.exe`). INSTALLED 12-26, 7:34 PM, with `tools/gt_hdget.py` (old files: `out/bk_game_1226_night`). Nothing committed or pushed.
+- **Flames floating away from the torches:** caused by our own ring patch of the same day (0x9B6F0, 0x9B89B). With an empty ring its write limit became 0, so new particles were written
+  past the end into other flames' data (29 times in one Tower walk with the old rule, 0 with the new one). Now an empty ring keeps the end as its limit. The floating itself was never seen in
+  our own runs; after the fix the Tower walk and the A1 fires look right.
+- **Speed powerup in the shop:** the game can sell it (shop type 28, 40 s, +4) but SHOP.WAD has no row. `gt_shop_rows` (invui.c, hook at 0x7EDC8) adds it at 400 gold, in the order of the prices.
+  The first version gave 9/10000: an own slot beside the level boost and NO speed (that type only sets a mark). See the next entry.
+- **Piano without a new download:** `fix_piano` (hdaudio.c) filters the piano of the released sound pack while loading (257 taps; what is left of the difference to the new version is 34.6 dB below the sound) and
+  takes its room away; it leaves the new pack alone. So the sound pack on Drive and its sum in `gt_hdget.py` can stay. Nobody has listened to it yet.
+- **Launcher:** controller (SDL3.dll of the game folder, `PadPoll`; D-pad / stick, A, B; only while its window is in front), ADD TO STEAM (`SteamAddTo` writes shortcuts.vdf, keeps a
+  `.bak-gauntlet` copy, leaves a file it cannot read alone), HD characters check, visible focus on tick boxes, three class names added to "Last play".
+  Tests: `GT_LAUNCHER_PAD=<u d l r a b>` plays presses, `GT_STEAM_DIR=<folder>` writes to another folder; `out/lpad.py`, `out/vdfchk.py`. Tested with scripted presses and copies of real
+  Steam lists; a real controller in the hand and the real Steam were not tried.
+- The textures zip on Drive still lacks the 7 crystal pictures and the new fire pictures.
+- A1 campfire again with the corrected rule (440 frames, same spot): never out, still dips. Speed in the HD shop seen: wing icon, 400 gold, sells for 300.
+- To install: `out/gauntlet_hd.exe` (through `out/install_copy.py`), `out/launcher_new.exe` as `launcher.exe`, `tools/gt_hdget.py` (the one in the game folder is older).
+- `launcher_new.exe` was built with --skip-package: it carries the OLD payload.zip. A release build must package again.
+- The Linux setup has no controller menu and no Steam button (README says Windows). `--portable` marks a RecompLauncher copy started from Steam.
+- Upload folder `out/share_1226`: characters zip (unchanged, same pictures and shapes as the game folder) and a new `ProjectGauntlet-HD-Textures.zip` = the installed set with the 148 new fire
+  pictures and 7 crystals, 2815956106 bytes, sha256 f9b73161547b482232bfc2f8d90c84160dd9ec14c8fa99c2441592e5d766530e. Uploaded 12-26 over the old file (same id); size and sum are in `gt_hdget.py`.
+- Characters zip is on Drive (id in `tools/gt_hdget.py`).
+- **RELEASE SOON:** the launcher of 0.2.21 expects the OLD textures zip (2816427802 bytes) under the same Drive id, so its textures download now fails ("not complete") until a release
+  with the new `gt_hdget.py` is out. Movies and audio are not affected.
+- Drive answered "Quota exceeded" for full downloads of both zips on 12-26, 7:45 PM (up to 24 hours). The characters zip was fully downloaded and checked before that; of the textures zip only
+  name and size were checked on Drive. Run `gt_hdget.py --root <test folder> --textures` once when the quota is back.
+- **Buttons per player (INSTALLED 12-26, 8 PM, old files in `out/bk_game_1226_pads`; `out/gauntlet_hd.exe`, `out/launcher_new.exe`):** GT_PADMAP = player 1, GT_PADMAP2 to 4 = the others; no list = player 1's. One player's change
+  leaves the others alone (`rs_padmap_set` in invui.c and `SaveMaps` in setup.cpp write the same). In game: Recomp Settings > Controls > Player (opens on the player who pressed the button); in the
+  launcher: the list above the pad column. "Defaults" / "Reset" = the shown player only. The keyboard stays player 1. Netplay: everybody uses the first pad and player 1's list of their own PC.
+  Tested with scripted pads: player 2 joins a game only through remapped buttons (control run without the list: does not join).
+- **Speed from the shop = the boost of the levels (8:30 PM, INSTALLED 12-26 with the familiars):** level item is type 7, +4, 40 s; the shop now gives the same (map entry 28 in `gt_shop_rows`,
+  lift.py 0x7FBA9 / 0x7FBB3), so "Owned" and the slot are shared. `gt_speed_merge` (hook 0x634E2) turns 9/10000 slots in saves into the real boost or adds their time to it. As with every item of the
+  game, a second one adds half its time (+20 s times the class factor). Tested: shop with and without a boost owned, Tower speed with and without. New: GT_POWERUPS=5 / 6, speed in GT_PUPLOG,
+  amount and seconds in GT_ITEMLIST.
+- **Choose your familiar (INSTALLED 12-26 with the Speed fix, old exe = `gauntlet.exe.bak-2026-12-26c`; `out/gauntlet_hd.exe`; Speed alone = `out/gauntlet_speed.exe`):** from level 30 Sumner's own menu has a fifth
+  entry "Familiar" (his four entries unchanged; below 30 and with Classic inventory: the original menu). It opens a picker with pictures of all eight (second forms from level 80). Look only, same damage.
+  Code: `runtime/src/familiar.c` (loading, save, input, pictures drawn from the user's game files), `draw_familiar_column` in invui.c, lift.py "Familiar choice". Saved per class: word at class block
+  +0x252 = 0xFA00 | class + 1 (0 = own). One extra model slot per player: the THREE tables of 21 slots (B88660, names BA6980, loads BA6C20) moved to BFD000 / BFD800 / BFDC00, limit 29, arena +1.5 MB.
+  Trap: moving only the first one crashed level A1 (25 slots: the loads table ran into the lock marks BA6E20). An embedded tree is {node, .., +8 = template's +4}: effects have it at entry +0x20.
+  Tested, 0 FATAL: levels 29 / 30 / 80, all 8 in both forms, pick and back to own, shots from the chosen bank (Tower, A1, Tower again), G1, save > restart > load, loading another character in the Tower, a secret character, two players with different picks, Sumner's own
+  entries. Linux: compiles only. Not tested: netplay (code read: same path for the synced pads, GT_INVUI is synced), 4 players. Test switches: GT_FAMILIAR=0..7, GT_TESTLEVEL=n (with GT_GOLD=1), GT_FAMLOG=1.
+- **Falcon / eagle at arm height (user report 9:47 PM; fixed, INSTALLED 12-26, old exe = `gauntlet.exe.bak-2026-12-26d`):** PlayerProcessFamiliar places the animal with the hero's class data (PDAT +164). Only the
+  Valkyrie's is not zero (-1.0, 1.7, 0). `gt_fam_data` (familiar.c, table BFD5C0) now gives the data of the animal's class. Tested: falcon / owl / falcon again, eagle at 80, Valkyrie with an owl.
+- WAITS FOR THE USER: play test, commit, push and release.

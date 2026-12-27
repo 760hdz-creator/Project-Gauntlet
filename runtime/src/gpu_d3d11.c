@@ -183,7 +183,57 @@ static DWORD WINAPI window_thread(LPVOID ev) {
 
 /* ---------------- shaders ---------------- */
 
+/* Compiled shaders are kept in out/shaders (GT_SHADERCACHE=0: not), named after two hashes of their source: building them all
+ * took most of the 1.1 s the picture stood still on entering the Tower. A damaged file is refused by the device's own checksum
+ * only when the shader is made, so the size and a hash of the code are checked here. */
+static uint64_t sc_hash(const char *p, size_t n, uint64_t h) {
+    for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)p[i]) * 1099511628211ull;
+    return h ^ h >> 29;
+}
+static double g_sc_ms; static int g_sc_built, g_sc_read;
+#ifdef _WIN32
+static int sc_path(char *o, size_t cap, const char *src, const char *target) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("GT_SHADERCACHE"); on = !(e && *e == '0') && (CreateDirectoryA("out\\shaders", NULL) || GetLastError() == ERROR_ALREADY_EXISTS); }
+    size_t n = strlen(src);
+    snprintf(o, cap, "out\\shaders\\%s_%016llx%016llx.bin", target, (unsigned long long)sc_hash(src, n, 14695981039346656037ull), (unsigned long long)sc_hash(src, n, 0x9E3779B97F4A7C15ull));
+    return on;
+}
+static ID3DBlob *sc_load(const char *path) {
+    FILE *f = fopen(path, "rb"); if (!f) return NULL;
+    uint64_t hd[2]; ID3DBlob *b = NULL;
+    if (fread(hd, 8, 2, f) == 2 && hd[0] > 32 && hd[0] < (16u << 20) && SUCCEEDED(D3DCreateBlob((SIZE_T)hd[0], &b))) {
+        char *d = (char *)ID3D10Blob_GetBufferPointer(b);
+        if (fread(d, 1, (size_t)hd[0], f) != hd[0] || sc_hash(d, (size_t)hd[0], 1) != hd[1]) { ID3D10Blob_Release(b); b = NULL; }
+    }
+    fclose(f);
+    return b;
+}
+static void sc_save(const char *path, ID3DBlob *b) {
+    char tmp[300]; snprintf(tmp, sizeof tmp, "%s.%lu", path, GetCurrentThreadId());   /* two games at once: each writes its own, then renames */
+    FILE *f = fopen(tmp, "wb"); if (!f) return;
+    const char *d = (const char *)ID3D10Blob_GetBufferPointer(b); uint64_t hd[2] = {ID3D10Blob_GetBufferSize(b), 0};
+    hd[1] = sc_hash(d, (size_t)hd[0], 1);
+    int ok = fwrite(hd, 8, 2, f) == 2 && fwrite(d, 1, (size_t)hd[0], f) == hd[0];
+    if (fclose(f) || !ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileA(tmp);
+}
+#endif
+
+static ID3DBlob *compile_now(const char *src, const char *target);
 static ID3DBlob *compile(const char *src, const char *target) {
+    LARGE_INTEGER t0, t1, fq; QueryPerformanceCounter(&t0); QueryPerformanceFrequency(&fq);
+#ifdef _WIN32
+    char path[260]; int on = sc_path(path, sizeof path, src, target);
+    ID3DBlob *b = on ? sc_load(path) : NULL;
+    if (b) g_sc_read++;
+    else { b = compile_now(src, target); g_sc_built++; if (b && on) sc_save(path, b); }
+#else
+    ID3DBlob *b = compile_now(src, target); g_sc_built++;
+#endif
+    QueryPerformanceCounter(&t1); g_sc_ms += (double)(t1.QuadPart - t0.QuadPart) * 1000 / fq.QuadPart;
+    return b;
+}
+static ID3DBlob *compile_now(const char *src, const char *target) {
     ID3DBlob *code = NULL, *err = NULL;
     HRESULT hr = D3DCompile(src, strlen(src), NULL, NULL, NULL, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
     if (FAILED(hr)) {
@@ -631,7 +681,7 @@ static const char *fx_ps_src =
      * of an HD texture alias into stripes) */
     "float H(int2 p, int2 e) { return (t2.Load(int3(p, 0)).r + t2.Load(int3(min(p + int2(1, 0), e), 0)).r +\n"
     "  t2.Load(int3(min(p + int2(0, 1), e), 0)).r + t2.Load(int3(min(p + int2(1, 1), e), 0)).r) * 0.25; }\n"
-    "Texture2D t8 : register(t8); Texture2D t9 : register(t9); Texture2D t10 : register(t10);\n"
+    "Texture2D t8 : register(t8); Texture2D t9 : register(t9); Texture2D t10 : register(t10); Texture2D t11 : register(t11);\n"
     "Texture2D t6 : register(t6); cbuffer G : register(b2) { float4 wx; float4 wy; float4 wz; float4 fd; float4 fs; float4 ft; float4 bu; float4 bv; };\n"
     "float Hs(float3 p) { p = frac(p * 0.1031); p += dot(p, p.zyx + 31.32); return frac((p.x + p.y) * p.z); }\n"
     "float Ns(float3 x) { float3 i = floor(x), f = frac(x); f = f * f * (3 - 2 * f); float2 o = float2(0, 1);\n"
@@ -757,6 +807,17 @@ static const char *fx_ps_src =
     "      if (u.x >= 0 && u.y >= 0 && u.x <= 1 && u.y <= 1) { float4 h = tx.SampleLevel(sm, u, 0); if (abs(h.a - q.z) < 0.03 * q.z + 0.2) { gi = lerp(h.rgb, gi, a); kept = true; } } } }\n"
     "  if (dir.x < 0) return float4(kept ? float3(0, 0.4, 0) : float3(0.4, 0, 0), c.z);\n"
     "  return float4(gi, c.z);\n"
+    /* Our in-between frames take the traced light of the real frame (fx_compose_again), where a character stands up to a
+     * frame further on: his light stayed behind as a pale outline beside him and the floor's fell on him ("motion blur" when
+     * walking). Pass 11 keeps the real frame's view depth; pass 12 gives, for each pixel of ours, where the nearest pixel of
+     * the same surface was in it, in pixels of the light picture (0 almost everywhere: the depth agrees at once). */
+    "#elif PASS == 11\n"
+    "  return Wd(int2(pos.xy * par.w));\n"
+    "#elif PASS == 12\n"
+    "  float w = Wd(int2(pos.xy * par.w)); if (w > 1e8) return 0; int2 p = int2(pos.xy), e = int2(sz.zw / par.w) - 1; float2 o = 0; float tol = 0.005 * w + 0.03, bd = abs(tx.Load(int3(p, 0)).r - w);\n"
+    "  [loop] for (int i = 1; i <= 80 && bd > tol; i++) { float a = i * 2.3999632, d; float2 q = float2(cos(a), sin(a)) * (4.2 * sqrt(i) / par.w); int2 t = p + int2(round(q));\n"
+    "    if (any(t < 0) || any(t > e)) continue; d = abs(tx.Load(int3(t, 0)).r - w); if (d < bd * 0.7) { bd = d; o = t - p; } }\n"
+    "  return float4(o, 0, 0);\n"
     "#elif PASS == 8 || PASS == 9\n"
     "  float4 ws = t2.Load(int3(pos.xy, 0)); float st = length(ws.xyz); if (st < 0.01) return float4(0, 0, 0, 0);\n"
     "#if PASS == 8\n"
@@ -826,11 +887,12 @@ static const char *fx_ps_src =
     "  float o = 1 - tr, o2 = 0.6 * (1 - exp(-o / 0.6)); return float4(s * (o > 1e-4 ? o2 / o : 1), 1 - o2);\n"     /* never more than about half covered: the fight must stay readable */
     "#else\n"                                            /* scene * occlusion * (1 + lights) + bloom */
     "  int2 p = int2(pos.xy); float3 c = tx.Load(int3(p, 0)).rgb;\n"
+    "  uint2 oz; t11.GetDimensions(oz.x, oz.y); float2 uo = uv; if (oz.x) uo += t11.Load(int3(pos.xy / par.w, 0)).xy / float2(oz);\n"   /* pass 12; nothing bound = none */
     "  { float4 rf = t10.SampleLevel(sm, uv, 0); if (dir.z == 14 || dir.z >= 16 && dir.z <= 18) return float4(rf.rgb, 1); if (dir.z == 15) return float4(rf.aaa, 1); c = c * (1 - rf.a) + rf.rgb; }\n"   /* reflections on water (nothing bound = 0 = no change) */
-    "  float ao = lerp(1, t2.SampleLevel(sm, uv, 0).r * (ln.w > 0.5 ? 1.5 : 1), par.x);\n"   /* ray traced: 1.5 = full scale (sunlit parts go above 1) */
+    "  float ao = lerp(1, t2.SampleLevel(sm, uo, 0).r * (ln.w > 0.5 ? 1.5 : 1), par.x);\n"   /* ray traced: 1.5 = full scale (sunlit parts go above 1) */
     "  float3 b = t3.SampleLevel(sm, uv, 0).rgb;\n"
     "  float bm = max(b.r, max(b.g, b.b)); if (bm > 1e-4) b *= 0.4 * (1 - exp(-bm / 0.4)) / bm;\n"   /* a halo, never a white-out (boss lightning) */
-    "  float3 lt = t4.SampleLevel(sm, uv, 0).rgb * dir.x; float lm = max(lt.r, max(lt.g, lt.b)); if (lm > 1.5) lt *= (1.5 + (lm - 1.5) / (1 + (lm - 1.5) * 0.6)) / lm;\n"
+    "  float3 lt = t4.SampleLevel(sm, uo, 0).rgb * dir.x; float lm = max(lt.r, max(lt.g, lt.b)); if (lm > 1.5) lt *= (1.5 + (lm - 1.5) / (1 + (lm - 1.5) * 0.6)) / lm;\n"
     /* glowing lava (gen_ps: brightness 1, G 0.3; t9 = material buffer): no occlusion (its triangles showed as hard edges), no
      * light from others, and no halo on itself, only around it (the lava falls of the Cliff were bleached).
      * Smoke (mg.a = what shows through it): no halo either, and not shaded by the occlusion of the wall behind it.
@@ -849,7 +911,7 @@ static const char *fx_ps_src =
     /* the light a pixel gets is soft-capped by its headroom: luminance goes toward 0.92, never past it, so bright
      * ice and snow (albedo ~0.85, lit x4) keep their texture instead of turning white (yeti realm: 22% of the
      * frame above 240 with the plain sum, 0.6% without effects) */
-    "  float4 h4 = t8.SampleLevel(sm, uv, 0);\n"
+    "  float4 h4 = t8.SampleLevel(sm, uo, 0);\n"
     "  float3 bs = c * (ao * (1 + h4.a)), ad = bs * lt + lt * 0.03; float lb = dot(bs, float3(0.299, 0.587, 0.114)), la = dot(ad, float3(0.299, 0.587, 0.114));\n"
     "  float hr = max(0.92 - lb, 0); if (la > 1e-4) ad *= hr > 1e-4 ? hr * (1 - exp(-la / hr)) / la : 0;\n"
     "  float4 fg = float4(0, 0, 0, 1);\n"
@@ -872,7 +934,7 @@ static struct {
     float cam[4], zA, zB;
     Surface *scene; ZSurface *zs;
     char order[160]; int order_n, last_kind, run;
-    ID3D11PixelShader *ps[11];
+    ID3D11PixelShader *ps[13];
     int lit, fog;                      /* lit: GT_FX is on (occlusion, lights, bloom). fog: GT_FOG=1 light, 2 strong; works without lit too */
     float haze, mist, beams, base, fog_t;  /* percent / 100 (GT_FOGHAZE, GT_FOGMIST, GT_FOGBEAMS); height of the players' floor; drift */
     int late_fog;                      /* this frame's fog is bound for the draws that follow */
@@ -910,6 +972,7 @@ static struct {
     int mat_w, mat_h; float bump, spec;
     float shadow;                      /* GT_FXSHADOW percent: screen-space ray-marched shadows of the 8 strongest lights */
 } g_fx;
+static struct { FxTex z, o; int w, h, have; ID3D11ShaderResourceView *use; } g_fxk;   /* the real frame's view depth and the way back to it, for our in-between frames (passes 11, 12) */
 
 static ID3D11RenderTargetView *fx_mat_rtv(Surface *s) {
     if (!g_fx.lit || (g_fx.bump == 0 && !g_fx.pbr && !g_fx.smooth) || s->w != 640 || s->h != 480) return NULL;
@@ -942,7 +1005,7 @@ static void fx_tex(FxTex *t, int w, int h, DXGI_FORMAT f) {
 
 static int fx_init(void) {
     if (g_fx.ready || g_fx.failed) return g_fx.ready;
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 13; i++) {
         size_t n = strlen(fx_ps_src) + 256;
         char *src = (char *)malloc(n);
         char ms[24] = "";
@@ -965,6 +1028,7 @@ static int fx_init(void) {
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     ID3D11Device_CreateSamplerState(dev, &sd, &g_fx.smp);
     g_fx.ready = 1;
+    LOG("[gpu] shaders so far: %d built, %d from out/shaders, %.0f ms\n", g_sc_built, g_sc_read, g_sc_ms);
     LOG("[fx] scene effects on (ao %.0f%%, bloom %.0f%%)\n", g_fx.ao * 100, g_fx.bloom * 100);
     return 1;
 }
@@ -990,8 +1054,10 @@ static void fx_pass(int pass, FxTex *dst, ID3D11RenderTargetView *rtv, int w, in
     if (g_fx.t8) ID3D11DeviceContext_PSSetShaderResources(ctx, 8, 1, &g_fx.t8);
     if (g_fx.t9) ID3D11DeviceContext_PSSetShaderResources(ctx, 9, 1, &g_fx.t9);
     if (pass == 4) ID3D11DeviceContext_PSSetShaderResources(ctx, 10, 1, &g_fx.t10);
+    if (pass == 4) ID3D11DeviceContext_PSSetShaderResources(ctx, 11, 1, &g_fxk.use);
     ID3D11DeviceContext_Draw(ctx, 3, 0);
     if (pass == 4 && g_fx.t10) ID3D11DeviceContext_PSSetShaderResources(ctx, 10, 1, none);
+    if (pass == 4 && g_fxk.use) ID3D11DeviceContext_PSSetShaderResources(ctx, 11, 1, none);
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 7, none);
     if (g_fx.t8) ID3D11DeviceContext_PSSetShaderResources(ctx, 8, 1, none);
     if (g_fx.t9) ID3D11DeviceContext_PSSetShaderResources(ctx, 9, 1, none);
@@ -1004,13 +1070,15 @@ static void fx_pass(int pass, FxTex *dst, ID3D11RenderTargetView *rtv, int w, in
  * away from its own (GT_SMOOTHANGLE degrees, default 62: a barrel gets round, a wall corner stays a corner), and draws
  * them again at the size of the light pass into sm.n: normal * 0.5 + 0.5, alpha 1. Only where the depth is the visible
  * surface's. The light pass (5) takes that normal where alpha is 1. GT_SMOOTHLOG=1 logs the counts. */
+extern const float (*g_hdm_vn)[3];   /* hdmesh.c: the normals of the HD model being drawn */
 static struct {
     int on, log, failed; float cosc, tri2;   /* tri2: (GT_SMOOTHTRI, longest edge of a character's triangle in world units) squared */
-    float (*q)[4]; int nq, capq; uint32_t *tri; int nt, capt; int have, skipped; float M[16], vp[4], zs[4];
+    float (*q)[4], (*vn)[3]; int nq, capq;   /* vn: the normals an HD model brings along ([0] > 1e9: none, joined here) */
+    uint32_t *tri; int nt, capt; int have, skipped; float M[16], vp[4], zs[4];
     ID3D11Buffer *vb, *cb; int vbcap; ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11InputLayout *il;
     ID3D11DepthStencilState *ds; ID3D11RasterizerState *rs; ID3D11Texture2D *ztex; ID3D11DepthStencilView *dsv; int zw, zh;
     FxTex n;
-    uint32_t *grp, *tab, *start, *list; float (*P)[3], (*fn)[3]; int capw, capf, ntab;
+    uint32_t *grp, *tab, *start, *list; float (*P)[3], (*fn)[4]; int capw, capf, ntab;
 } g_sm;
 
 static void fx_sm_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const VSConst *vc) {
@@ -1022,9 +1090,12 @@ static void fx_sm_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *
     if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] < 1e-12f) return;
     if (!g_sm.have) { memcpy(g_sm.M, M, sizeof g_sm.M); memcpy(g_sm.vp, vc->vp, 16); memcpy(g_sm.zs, vc->zs, 16); g_sm.have = 1; }
     else if (memcmp(g_sm.M, M, sizeof g_sm.M)) { g_sm.skipped++; return; }      /* another camera: keeps its facets */
-    if (g_sm.nq + (int)nv > g_sm.capq) { g_sm.capq = (g_sm.nq + (int)nv) * 2 + 4096; g_sm.q = realloc(g_sm.q, (size_t)g_sm.capq * sizeof *g_sm.q); }
+    if (g_sm.nq + (int)nv > g_sm.capq) { g_sm.capq = (g_sm.nq + (int)nv) * 2 + 4096; g_sm.q = realloc(g_sm.q, (size_t)g_sm.capq * sizeof *g_sm.q); g_sm.vn = realloc(g_sm.vn, (size_t)g_sm.capq * sizeof *g_sm.vn); }
     if (g_sm.nt + (int)(ni / 3) > g_sm.capt) { g_sm.capt = (g_sm.nt + (int)(ni / 3)) * 2 + 4096; g_sm.tri = realloc(g_sm.tri, (size_t)g_sm.capt * 12); }
     for (uint32_t i = 0; i < nv; i++) memcpy(g_sm.q[g_sm.nq + i], v[i].a[0], 16);
+    /* joining an HD model's 19000 vertices in every frame took a third of the game's time (Tower with two: 44 instead of 60 fps) */
+    if (g_hdm_vn) memcpy(g_sm.vn[g_sm.nq], g_hdm_vn, (size_t)nv * 12);
+    else for (uint32_t i = 0; i < nv; i++) g_sm.vn[g_sm.nq + i][0] = 2e9f;
     for (uint32_t i = 0; i + 2 < ni; i += 3) {
         if (idx[i] >= nv || idx[i + 1] >= nv || idx[i + 2] >= nv) continue;
         uint32_t *t = &g_sm.tri[g_sm.nt++ * 3];
@@ -1088,7 +1159,7 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
         g_sm.ntab = 1; while (g_sm.ntab < g_sm.capw * 2) g_sm.ntab <<= 1;
         g_sm.tab = realloc(g_sm.tab, (size_t)g_sm.ntab * 4);
     }
-    if (nt > g_sm.capf) { g_sm.capf = nt * 2; g_sm.fn = realloc(g_sm.fn, (size_t)g_sm.capf * 12); g_sm.list = realloc(g_sm.list, (size_t)g_sm.capf * 12); }
+    if (nt > g_sm.capf) { g_sm.capf = nt * 2; g_sm.fn = realloc(g_sm.fn, (size_t)g_sm.capf * 16); g_sm.list = realloc(g_sm.list, (size_t)g_sm.capf * 12); }
     /* view space as P() of the passes gives it, and the groups of vertices at one place */
     const float *M = g_sm.M; float ox = g_fx.vpo[0] - g_fx.cam[2], oy = g_fx.vpo[1] - g_fx.cam[3];
     memset(g_sm.tab, 0xFF, (size_t)g_sm.ntab * 4);
@@ -1099,6 +1170,7 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
         g_sm.P[i][0] = (M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3] * q[3] + ox * w) / g_fx.cam[0];
         g_sm.P[i][1] = (M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7] * q[3] + oy * w) / g_fx.cam[1];
         g_sm.P[i][2] = w;
+        if (g_sm.vn[i][0] < 1e9f) { g_sm.grp[i] = 0xFFFFFFFFu; continue; }
         uint32_t b[3]; memcpy(b, q, 12);
         uint32_t h = (b[0] * 0x9E3779B1u ^ b[1] * 0x85EBCA77u ^ b[2] * 0xC2B2AE3Du) & (uint32_t)(g_sm.ntab - 1);
         for (;;) {
@@ -1116,11 +1188,15 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
         float *n = g_sm.fn[t];
         n[0] = u[1] * e[2] - u[2] * e[1]; n[1] = u[2] * e[0] - u[0] * e[2]; n[2] = u[0] * e[1] - u[1] * e[0];
         if (n[0] * a[0] + n[1] * a[1] + n[2] * a[2] > 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
-        for (int k = 0; k < 3; k++) g_sm.start[g_sm.grp[ti[k]] + 1]++;
+        n[3] = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);   /* its length, for every corner around it */
+        if (g_sm.grp[ti[0]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) g_sm.start[g_sm.grp[ti[k]] + 1]++;
     }
     for (int g = 0; g < ng; g++) g_sm.start[g + 1] += g_sm.start[g];
-    for (int t = nt - 1; t >= 0; t--) for (int k = 0; k < 3; k++) { uint32_t g = g_sm.grp[g_sm.tri[t * 3 + k]]; g_sm.list[g_sm.start[g + 1] - 1] = (uint32_t)t; g_sm.start[g + 1]--; }
-    /* start[g + 1] is now the first entry of g; the last group ends at nt * 3 */
+    int nl = (int)g_sm.start[ng];
+    for (int t = nt - 1; t >= 0; t--) if (g_sm.grp[g_sm.tri[t * 3]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) { uint32_t g = g_sm.grp[g_sm.tri[t * 3 + k]]; g_sm.list[g_sm.start[g + 1] - 1] = (uint32_t)t; g_sm.start[g + 1]--; }
+    /* start[g + 1] is now the first entry of g; the last group ends at nl */
+    float D[9];   /* a direction of the vertices' space to that of P */
+    for (int j = 0; j < 3; j++) { D[j] = (M[j] + ox * M[12 + j]) / g_fx.cam[0]; D[3 + j] = (M[4 + j] + oy * M[12 + j]) / g_fx.cam[1]; D[6 + j] = M[12 + j]; }
     int need = nt * 3 * 32;
     if (need > g_sm.vbcap) {
         if (g_sm.vb) ID3D11Buffer_Release(g_sm.vb);
@@ -1130,7 +1206,7 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
     if (!g_sm.vb || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_sm.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return NULL;
     float *o = (float *)m.pData; int joined = 0;
     for (int t = 0; t < nt; t++) {
-        const float *f0 = g_sm.fn[t]; float l0 = sqrtf(f0[0] * f0[0] + f0[1] * f0[1] + f0[2] * f0[2]);
+        const float *f0 = g_sm.fn[t]; float l0 = f0[3], cl0 = g_sm.cosc * l0;
         /* a big triangle is the level, whatever its vertex colours say: alpha 2/3 = not a character */
         const float *pa = g_sm.P[g_sm.tri[t * 3]], *pb = g_sm.P[g_sm.tri[t * 3 + 1]], *pc = g_sm.P[g_sm.tri[t * 3 + 2]];
         float el[3] = {0, 0, 0}, big;
@@ -1139,12 +1215,19 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
         float fa = big < g_sm.tri2 ? 1.0f : 0.667f;
         for (int k = 0; k < 3; k++, o += 8) {
             uint32_t vi = g_sm.tri[t * 3 + k], g = g_sm.grp[vi];
-            uint32_t a = g_sm.start[g + 1], b = g + 1 < (uint32_t)ng ? g_sm.start[g + 2] : (uint32_t)nt * 3;
+            if (g == 0xFFFFFFFFu) {
+                const float *w = g_sm.vn[vi]; float n[3];
+                for (int j = 0; j < 3; j++) n[j] = D[j * 3] * w[0] + D[j * 3 + 1] * w[1] + D[j * 3 + 2] * w[2];
+                float sg = n[0] * f0[0] + n[1] * f0[1] + n[2] * f0[2] < 0 ? -1.0f : 1.0f;
+                memcpy(o, g_sm.q[vi], 16); o[4] = n[0] * sg; o[5] = n[1] * sg; o[6] = n[2] * sg; o[7] = fa;
+                continue;
+            }
+            uint32_t a = g_sm.start[g + 1], b = g + 1 < (uint32_t)ng ? g_sm.start[g + 2] : (uint32_t)nl;
             float n[3] = { f0[0], f0[1], f0[2] };
             if (l0 > 1e-12f && b - a <= 48) for (uint32_t j = a; j < b; j++) {
                 uint32_t t2 = g_sm.list[j]; if ((int)t2 == t) continue;
-                const float *f = g_sm.fn[t2]; float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-                if (l > 1e-12f && f[0] * f0[0] + f[1] * f0[1] + f[2] * f0[2] > g_sm.cosc * l * l0) { n[0] += f[0]; n[1] += f[1]; n[2] += f[2]; joined++; }
+                const float *f = g_sm.fn[t2]; float l = f[3];
+                if (l > 1e-12f && f[0] * f0[0] + f[1] * f0[1] + f[2] * f0[2] > cl0 * l) { n[0] += f[0]; n[1] += f[1]; n[2] += f[2]; joined++; }
             }
             memcpy(o, g_sm.q[vi], 16); o[4] = n[0]; o[5] = n[1]; o[6] = n[2]; o[7] = fa;
         }
@@ -1191,6 +1274,56 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
     return g_sm.n.srv;
 }
 
+/* Shots and strong attacks of the Wizard and the Sorceress (hle.c gt_spell): small and quick, their sprites had a tenth of a
+ * torch's energy and no light of them was seen on the floor. Each gives one light of its own at its place, never merged with the
+ * torches it flies past. Its colour is that of the texture that was near it in the most frames (a torch is near it only shortly).
+ * GT_SPELLLIGHT = energy (default 70, 0 = none; a torch near by has 20 to 60). */
+static void fx_dir(const float d[3], float s[3]);
+static float stain_f32(uint32_t a);
+static struct { unsigned born; int live, nk; float at[3]; struct { char key[72]; uint32_t fr; int votes; float c[3]; } k[16]; } g_spl[32];
+static void fx_spell_frame(void) {
+    extern int gt_spell_pos(int i, float p[3]); extern unsigned gt_spell_born(int i);
+    static uint32_t fr = ~0u;
+    if (fr == frame_no) return;
+    fr = frame_no;
+    for (int i = 0; i < 32; i++) {
+        float w[3];
+        if (gt_spell_born(i) != g_spl[i].born) { g_spl[i].born = gt_spell_born(i); g_spl[i].nk = 0; }
+        if (!(g_spl[i].live = gt_spell_pos(i, w) == 1)) continue;
+        for (int k = 0; k < 3; k++) w[k] -= stain_f32(0xBEB614u + k * 4);
+        fx_dir(w, g_spl[i].at);
+    }
+}
+static void fx_spell_sprite(const float pos[3], const float c[3], float lum, const char *key) {
+    fx_spell_frame();
+    for (int i = 0; i < 32; i++) {
+        if (!g_spl[i].live) continue;
+        float d = 0; for (int k = 0; k < 3; k++) d += (g_spl[i].at[k] - pos[k]) * (g_spl[i].at[k] - pos[k]);
+        if (d > 25.0f) continue;                           /* the Sorceress's ball: sprites 4 units around its centre */
+        int k = 0; while (k < g_spl[i].nk && strncmp(g_spl[i].k[k].key, key, sizeof g_spl[i].k[k].key - 1)) k++;
+        if (k == g_spl[i].nk) {
+            if (k == 16) continue;
+            memset(&g_spl[i].k[k], 0, sizeof g_spl[i].k[k]); snprintf(g_spl[i].k[k].key, sizeof g_spl[i].k[k].key, "%s", key); g_spl[i].nk++;
+        }
+        if (g_spl[i].k[k].fr != frame_no || !g_spl[i].k[k].votes) { g_spl[i].k[k].fr = frame_no; g_spl[i].k[k].votes++; }
+        for (int q = 0; q < 3; q++) g_spl[i].k[k].c[q] = c[q] / lum;
+    }
+}
+static void fx_spell_lights(void) {
+    static float want = -1; if (want < 0) { const char *q = getenv("GT_SPELLLIGHT"); want = q && *q ? (float)atof(q) : 70.0f; }
+    if (want <= 0) return;
+    fx_spell_frame();
+    for (int i = 0; i < 32; i++) {
+        if (!g_spl[i].live || !g_spl[i].nk || g_spl[i].at[2] < 1.0f || g_fx.nl >= 64) continue;
+        int b = 0; for (int k = 1; k < g_spl[i].nk; k++) if (g_spl[i].k[k].votes > g_spl[i].k[b].votes) b = k;
+        memset(&g_fx.lights[g_fx.nl], 0, sizeof g_fx.lights[0]);
+        memcpy(g_fx.lights[g_fx.nl].p, g_spl[i].at, 12); for (int k = 0; k < 3; k++) g_fx.lights[g_fx.nl].c[k] = 0.8f * g_spl[i].k[b].c[k] + 0.2f / 3;   /* a little white: pure green looked like paint */
+        g_fx.lights[g_fx.nl].ext = 4; g_fx.lights[g_fx.nl++].e = want;
+        if (g_fx.log == 2) LOG("[fx] f%u shot %d gives light at view %.1f %.1f %.1f, colour %.2f %.2f %.2f of %s (%d frames, %d textures)\n", frame_no, i, g_spl[i].at[0], g_spl[i].at[1], g_spl[i].at[2],
+                               g_spl[i].k[b].c[0], g_spl[i].k[b].c[1], g_spl[i].k[b].c[2], g_spl[i].k[b].key, g_spl[i].k[b].votes, g_spl[i].nk);
+    }
+}
+
 /* Lights. The game has none: torches, fires, crystals and spells are additive sprites over vertex-coloured
  * geometry. Every additive 3D draw before the effects pass is taken as an emitter: position = the centre of its
  * vertices in view space, colour = the mean colour of its texture * the vertex colour, energy = colour brightness *
@@ -1201,7 +1334,9 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
 static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean, const char *tkey, int *layer) {
     if (!g_fx.on || g_fx.light <= 0 || g_fx.applied || !g_fx.have_cam || !nv) return;
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return;
-    if (!(KREG(K_BLEND_EN) & 1) || KREG(K_BLEND_DFACTOR) != 1 || !(KREG(K_DEPTH_TEST_EN) & 1)) return;
+    extern int gt_spell_live(void);
+    int additive = KREG(K_BLEND_DFACTOR) == 1;             /* shots can be alpha-blended sprites: looked at too while there is one, for its colour only (they write no depth, the level does) */
+    if (!(KREG(K_BLEND_EN) & 1) || !(KREG(K_DEPTH_TEST_EN) & 1) || (!additive && ((KREG(K_DEPTH_MASK) & 1) || !gt_spell_live()))) return;
     float M[16];
     memcpy(M, g_comp, sizeof M);
     if (M[12] * M[12] + M[13] * M[13] + M[14] * M[14] < 1e-12f) return;
@@ -1229,7 +1364,7 @@ static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean, cons
      * found to be a layer once stays one (*layer, in its cache entry). */
     static int flat_ok = -1; if (flat_ok < 0) flat_ok = getenv("GT_FXFLATLIGHT") != NULL;
     if (!flat_ok && layer && *layer) return;
-    if (!flat_ok && mean) {
+    if (!flat_ok && mean && additive) {
         static struct { const float *key; int now, prev; } lay[24]; static int nlay; static uint32_t lay_frame;
         if (lay_frame != frame_no) {
             lay_frame = frame_no;
@@ -1253,6 +1388,8 @@ static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean, cons
     for (int k = 0; k < 3; k++) { c[k] = col[k] / n * 2 * (mean ? mean[k] : 0.3f); lum += c[k]; }
     if (lum < 0.02f) return;
     float e = lum * lum * ext * ext, pos[3] = { (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2 };
+    if (gt_spell_live()) fx_spell_sprite(pos, c, lum, tkey);
+    if (!additive) return;
     if (g_fx.log == 2 && e > 50) LOG("[fx] lamp f%u %s energy %.0f size %.1f verts %u view %.1f %.1f %.1f box %.1f %.1f %.1f\n", frame_no, tkey, e, ext, nv, pos[0], pos[1], pos[2], hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);   /* GT_FXLOG=2 */
     int best = -1; float bd = 81.0f;
     for (int i = 0; i < g_fx.nl; i++) {
@@ -1430,6 +1567,7 @@ static void fx_lights_upload(ZSurface *z, const float *c20) {
     memset(&L, 0, sizeof L);
     int n = 0;
     if (g_fx.light > 0) {
+        fx_spell_lights();
         for (int i = 0; i < g_fx.nl - 1; i++)                 /* strongest first (64 at most) */
             for (int j = i + 1; j < g_fx.nl; j++)
                 if (g_fx.lights[j].e > g_fx.lights[i].e) { __typeof__(g_fx.lights[0]) t = g_fx.lights[i]; g_fx.lights[i] = g_fx.lights[j]; g_fx.lights[j] = t; }
@@ -1863,6 +2001,15 @@ compose:
     fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
     g_fx.t9 = NULL;
     g_fx.traced = g_fx.t5 != NULL;
+    static int kon, kgen = -1;
+    if (kgen != g_rs_gen) { kgen = g_rs_gen; const char *e = getenv("GT_FG"), *f = getenv("GT_IPWARP"); kon = e && atoi(e) == 3 && !(f && *f == '0'); }   /* GT_IPWARP=0: the light as it is (test) */
+    g_fxk.have = 0;
+    if (g_fx.traced && g_fx.lit && kon) {
+        if (g_fxk.w != g_fx.aw || g_fxk.h != g_fx.ah) { g_fxk.w = g_fx.aw; g_fxk.h = g_fx.ah; fx_tex(&g_fxk.z, g_fx.aw, g_fx.ah, DXGI_FORMAT_R32_FLOAT); fx_tex(&g_fxk.o, g_fx.aw, g_fx.ah, DXGI_FORMAT_R16G16_FLOAT); }
+        ID3D11ShaderResourceView *k8 = g_fx.t8; g_fx.t8 = NULL;
+        fx_pass(11, &g_fxk.z, NULL, g_fx.aw, g_fx.ah, NULL, z->srv, NULL, NULL, c);
+        g_fx.t8 = k8; g_fxk.have = 1;
+    }
     if ((g_fx.late_fog = g_fx.t6 != NULL)) ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &g_fx.t6);
     g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL; g_fx.t8 = NULL; g_fx.t10 = NULL;
     s->dirty = 1;
@@ -1911,6 +2058,10 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
         if (g_fx.pbn && !g_fx.smooth) fx_pass(1, &g_fx.sp1, NULL, g_fx.aw, g_fx.ah, g_fx.sp.srv, z->srv, NULL, NULL, c);
         }
     }
+    if (g_fx.lit && g_fx.traced && g_fxk.have && g_fxk.w == g_fx.aw && g_fxk.h == g_fx.ah) {
+        fx_pass(12, &g_fxk.o, NULL, g_fx.aw, g_fx.ah, g_fxk.z.srv, z->srv, NULL, NULL, c);
+        g_fxk.use = g_fxk.o.srv;
+    }
     if (g_fx.lit) { c[16] = g_fx.light; c[17] = 0; } else c[12] = c[13] = c[16] = 0;
     ID3D11ShaderResourceView *t6 = g_fx.fog ? g_fx.a1.srv : NULL;
     g_fx.t6 = t6;
@@ -1919,6 +2070,7 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
     g_fx.t10 = g_fx.lit && g_wt.on && g_wt.drawn ? g_wt.r.srv : NULL;      /* the real frame's reflections */
     g_fx.t9 = g_fx.lit && g_fx.mat_w == s->hw && g_fx.mat_h == s->hh ? g_fx.mat_srv : NULL;      /* where lava glows */
     fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
+    g_fxk.use = NULL;
     g_fx.t9 = NULL;
     if (t6) ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &t6);
     g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL; g_fx.t8 = NULL; g_fx.t10 = NULL;
@@ -2017,6 +2169,7 @@ static void gore_camera(float R[12], float T[3]) {
 /* Every solid draw of such a frame: keep the level's triangles near a box. Heroes, monsters and corpses come in small pieces
  * (one draw a body part, under 3 units) with grey vertex light; the level has coloured (baked) light or big pieces. */
 static void gore_cap_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
+    if (g_hdm_vn) return;                                     /* an HD hero: one draw of 22000 triangles over 3 units, taken for floor (the stutters after kills) */
     if (!g_cap.nb || g_cap.frame != frame_no || topo != KTOPO_TRIS || !idx || g_cap.nt >= CAP_TRI) return;
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || !cur_zs) return;
     if (!(KREG(K_DEPTH_TEST_EN) & 1) || !(KREG(K_DEPTH_MASK) & 1) || !(KREG(K_COLOR_MASK) & 0x010101)) return;
@@ -2029,14 +2182,14 @@ static void gore_cap_draw(int topo, const KVertex *v, uint32_t nv, const uint32_
     float R[12], T[3], c[CAP_BOX][3], lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
     for (uint32_t i = 0; i < nv; i++) for (int k = 0; k < 3; k++) { float x = v[i].a[0][k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
     gore_camera(R, T);
-    int any = 0;
+    int any = 0, bx[CAP_BOX];                                 /* the boxes this draw touches */
     for (int b = 0; b < g_cap.nb; b++) {
         const CapBox *q = &g_cap.b[b]; int in = 1;
         for (int r = 0; r < 3; r++) {
             c[b][r] = R[r * 4] * (q->c[0] - T[0]) + R[r * 4 + 1] * (q->c[1] - T[1]) + R[r * 4 + 2] * (q->c[2] - T[2]);
             if (c[b][r] + q->r < lo[r] || c[b][r] - q->r > hi[r]) in = 0;
         }
-        any |= in;
+        if (in) bx[any++] = b;
     }
     g_cap.nd++;
     if (!any) return;
@@ -2045,12 +2198,11 @@ static void gore_cap_draw(int topo, const KVertex *v, uint32_t nv, const uint32_
         if (idx[i] >= nv || idx[i + 1] >= nv || idx[i + 2] >= nv) continue;
         const KVertex *a[3] = { &v[idx[i]], &v[idx[i + 1]], &v[idx[i + 2]] };
         int close = 0, level = big;
-        for (int b = 0; b < g_cap.nb && !close; b++) {
-            close = 1;
-            for (int r = 0; r < 3 && close; r++) {
-                float l = fminf(a[0]->a[0][r], fminf(a[1]->a[0][r], a[2]->a[0][r])), h = fmaxf(a[0]->a[0][r], fmaxf(a[1]->a[0][r], a[2]->a[0][r]));
-                if (c[b][r] + g_cap.b[b].r < l || c[b][r] - g_cap.b[b].r > h) close = 0;
-            }
+        float l[3], h[3];
+        for (int r = 0; r < 3; r++) { l[r] = fminf(a[0]->a[0][r], fminf(a[1]->a[0][r], a[2]->a[0][r])); h[r] = fmaxf(a[0]->a[0][r], fmaxf(a[1]->a[0][r], a[2]->a[0][r])); }
+        for (int e = 0; e < any && !close; e++) {
+            int b = bx[e]; close = 1;
+            for (int r = 0; r < 3 && close; r++) if (c[b][r] + g_cap.b[b].r < l[r] || c[b][r] - g_cap.b[b].r > h[r]) close = 0;
         }
         if (!close) continue;
         for (int k = 0; k < 3; k++) {
@@ -2076,13 +2228,19 @@ static int cell_at(float d) { return d <= 0 ? 0 : d >= CELL_N * g_cell.w ? CELL_
 static void gore_cells(void) {
     g_cell.ok = 0;
     if (!g_cap.nt || (!g_cell.box && !(g_cell.box = malloc(CAP_TRI * sizeof *g_cell.box)))) return;
+    /* The grid covers the places that asked, not the triangles: one ground piece hundreds of units long put everything
+     * into a few cells, and each mark went through all of it (100 to 300 ms after a kill, level G2). What lies outside
+     * counts into the cells at the edge, on both sides of the look-up. */
     float x1 = -1e9f, z1 = -1e9f; g_cell.x0 = g_cell.z0 = 1e9f;
+    for (int i = 0; i < g_cap.nb; i++) {
+        const CapBox *q = &g_cap.b[i];
+        g_cell.x0 = fminf(g_cell.x0, q->c[0] - q->r); g_cell.z0 = fminf(g_cell.z0, q->c[2] - q->r); x1 = fmaxf(x1, q->c[0] + q->r); z1 = fmaxf(z1, q->c[2] + q->r);
+    }
     for (int i = 0; i < g_cap.nt; i++) {
         const float *t = g_cap.t[i]; float *b = g_cell.box[i];
         b[0] = fminf(t[0], fminf(t[3], t[6])); b[1] = fminf(t[2], fminf(t[5], t[8])); b[2] = fmaxf(t[0], fmaxf(t[3], t[6])); b[3] = fmaxf(t[2], fmaxf(t[5], t[8]));
         float pad = 0.01f + 0.004f * fmaxf(b[2] - b[0], b[3] - b[1]);       /* gore_floor's own tolerance reaches a little over the edges */
         b[0] -= pad; b[1] -= pad; b[2] += pad; b[3] += pad;
-        g_cell.x0 = fminf(g_cell.x0, b[0]); g_cell.z0 = fminf(g_cell.z0, b[1]); x1 = fmaxf(x1, b[2]); z1 = fmaxf(z1, b[3]);
     }
     g_cell.w = fmaxf(fmaxf(x1 - g_cell.x0, z1 - g_cell.z0) / CELL_N, 0.01f);
     memset(g_cell.from, 0, sizeof g_cell.from);
@@ -2210,7 +2368,7 @@ static void gore_seek_end(void) {
 /* All solid draws of the frame are seen: the new drops learn where they land, the marks get their shape. */
 static void gore_cap_end(void) {
     if (!g_cap.nb || g_cap.frame != frame_no) return;
-    LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0);
+    LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0); QueryPerformanceFrequency(&qf); int late = 0;
     if (gore_seek) gore_seek_end();
     gore_cells();
     for (int i = 0; i < DROP_MAX; i++) {
@@ -2229,13 +2387,15 @@ static void gore_cap_end(void) {
     for (int i = 0; i < g_stain_n + g_spot_n; i++) {
         int pool = i < g_stain_n, k = pool ? i : i - g_stain_n; GoreMark *m = pool ? &g_stain[k] : &g_spot[k];
         if (m->tries >= 0) continue;
+        if (late) { m->tries = -m->tries - 1; continue; }                 /* no time left: it asks again in the next frame */
         m->tries = -m->tries;                                             /* asked as -(tries + 1) */
         m->next = g_gore_t + (m->tries < 4 ? 0.0 : 1.0);
         gore_fit(m, pool ? g_fit_p[k] : g_fit_s[k], pool ? FIT_P : FIT_S);
+        QueryPerformanceCounter(&q1); late = (q1.QuadPart - q0.QuadPart) * 1000 > 2 * qf.QuadPart;   /* 2 ms a frame, but always one mark */
     }
     int nb = g_cap.nb; g_cap.nb = 0;
     {   static int lg = -1; static double worst; if (lg < 0) lg = getenv("GT_GORELOG") != NULL;   /* the floor work's cost */
-        QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf); double ms = (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart;
+        QueryPerformanceCounter(&q1); double ms = (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart;
         if (lg && (ms > worst || ms > 8)) { if (ms > worst) worst = ms; LOG("[gore] f%u floor work %.2f ms (%d marks, %d triangles), worst %.2f\n", frame_no, ms, nb, g_cap.nt, worst); } }
 }
 
@@ -3028,7 +3188,8 @@ static void pc_present(void) {
     {   /* GT_PCDUMP=F: saves every picture of frames F..F+3 as shown (GT_SHOTDIR), named ..._<n>o (ours) / r (the real one) */
         static int df = -2;
         if (df == -2) df = getenv("GT_PCDUMP") ? atoi(getenv("GT_PCDUMP")) : -1;
-        if (df >= 0 && (int)frame_no >= df && (int)frame_no < df + 4)
+        static int dn = -1; if (dn < 0) dn = getenv("GT_PCDUMPN") ? atoi(getenv("GT_PCDUMPN")) : 0;   /* GT_PCDUMPN=N: and again every 40 frames, two at a time, N times */
+        if (df >= 0 && (int)frame_no >= df && ((int)frame_no < df + 4 || (((int)frame_no - df) % 40 < 2 && ((int)frame_no - df) / 40 < dn)))
             for (int i = 0; i < g_pc.nb; i++) {
                 int k = g_pc.batch[i] < 0 ? rs : g_pc.batch[i];
                 if (k < 0) continue;
@@ -4094,9 +4255,13 @@ static uint32_t tex_bytes(TexFmt f, int w, int h, int levels, uint32_t pitch) {
 }
 
 /* Resolve stage i to an SRV. *rect gets 1 for linear (unnormalized-coordinate) textures, tw/th the size. */
+static int bug_rec;             /* F12 was pressed: this frame's draws are written to the log (wrong bow texture in the Tower) */
 static TexEntry *tex_last[4];   /* cache entry of the last get_texture(i), NULL for render targets and failures */
+static TexEntry *hdm_tex;       /* gpu_hdm_draw: the picture of an HD model, in place of stage 0's game texture */
+static TexEntry *hdm_nrm, *hdm_orm;   /* its normal map and its occlusion / roughness / metal map (NULL = none) */
 static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th) {
     tex_last[i] = NULL;
+    if (i == 0 && hdm_tex) { tex_last[0] = hdm_tex; *rect = 0; *tw = hdm_tex->w; *th = hdm_tex->h; return hdm_tex->srv; }
     uint32_t fmtw = KREG(K_TEX_FORMAT(i));
     uint32_t dma = KREG((fmtw & 3) == 2 ? K_DMA_B : K_DMA_A);
     uint32_t addr = (nv2a_dma_base(dma) + KREG(K_TEX_OFFSET(i))) & 0x03FFFFFF;
@@ -4145,6 +4310,17 @@ static ID3D11ShaderResourceView *get_texture(int i, int *rect, int *tw, int *th)
     TexMemo *mm = &tmemo[mslot];
     if (mm->frame == frame_no && mm->addr == addr && mm->fmt == fmtw && mm->pal_addr == pal_addr && mm->pitch == pitch &&
         mm->e && mm->e->srv && mm->e->addr == addr && mm->e->fmt == fmtw) {
+        static int chk = -1;   /* GT_TEXCHK=1: is the memory still what this entry was made from? (bow flicker) */
+        if (chk < 0) chk = getenv("GT_TEXCHK") != NULL;
+        if (chk) {
+            uint64_t now = hash_mem(addr, tex_bytes(f, w, h, levels, pitch), 0xCBF29CE484222325ull);
+            if (pal_len) now = hash_mem(pal_addr, pal_len * 4, now);
+            static int said; static uint32_t last_a, last_f;
+            if (now != mm->e->hash && said < 400 && (last_a != addr || last_f != frame_no)) {
+                said++; last_a = addr; last_f = frame_no;
+                LOG("[texchk] frame %u stage %d %08X %dx%d changed within the frame, key %s\n", frame_no, i, addr, w, h, mm->e->key);
+            }
+        }
         st_memo++;
         tex_last[i] = mm->e;
         return tex_srv(mm->e);
@@ -4296,6 +4472,7 @@ typedef struct {
     uint32_t ctl, cicw[8], cocw[8], aicw[8], aocw[8], fcw0, fcw1;
     uint8_t stage[4];   /* 0 none, 1 2D, 2 2D rect (unnormalized), 3 pass-through */
     uint8_t pbr;        /* 1: write roughness and metal of texture 0 to the material buffer (GT_PBR) */
+    uint8_t hdm;        /* HD model with a normal map (1) and a roughness / metal map (3): light per pixel (gpu_hdm_draw) */
     uint8_t chr;        /* 1: mark what has grey vertex colours (characters, monsters, things that move) in it (GT_SMOOTH) */
 } PsKey;
 
@@ -4363,6 +4540,7 @@ static char *gen_ps(const PsKey *k) {
     sp(&s, "Texture2D tx0:register(t0); Texture2D tx1:register(t1); Texture2D tx2:register(t2); Texture2D tx3:register(t3);\n"
            "SamplerState sm0:register(s0); SamplerState sm1:register(s1); SamplerState sm2:register(s2); SamplerState sm3:register(s3);\n"
            "cbuffer P:register(b0) { float4 C0[8]; float4 C1[8]; float4 fogc; float4 at; float4 tsz[4]; float4 rea; float4 fgz; float4 mtl; float4 mid; }; Texture2D fgt:register(t7);\n"
+           "Texture2D hdn:register(t11); Texture2D hdo:register(t12);\n"
            "struct PI { float4 pos:SV_Position; float4 d:COLOR0; float4 s:COLOR1; float4 t0:TEXCOORD0; float4 t1:TEXCOORD1;\n"
            "            float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; float fog:FOG; };\n"
            "struct PO { float4 c:SV_Target0; float4 m:SV_Target1; float4 r:SV_Target2; };\n"
@@ -4423,6 +4601,26 @@ static char *gen_ps(const PsKey *k) {
     input_expr(C, sizeof C, (f0 >> 8) & 0xFF, 0); input_expr(D, sizeof D, f0 & 0xFF, 0);
     input_expr(G, sizeof G, (f1 >> 8) & 0xFF, 1);
     sp(&s, "  float4 o;\n  o.rgb = saturate(%s * %s + (1 - %s) * %s + %s);\n  o.a = saturate(%s);\n", A, B, A, C, D, G);
+    /* HD model (hdmesh.c): t1 = the vertex normal, t2 = tangent (w: handedness), t3 = the game's light direction of the
+     * part (all in the mesh's rest space; w: ambient / directional). The vertex colour holds the game's light on the
+     * smooth normal: the normal map changes it by the ratio of the two, and the roughness / metal map adds a highlight.
+     * GT_HDM_NMAP / GT_HDM_SPEC = percent (100), 0 = off. */
+    if (k->hdm) {
+        const char *e1 = getenv("GT_HDM_NMAP"), *e2 = getenv("GT_HDM_SPEC");
+        float kn = e1 ? (float)atof(e1) / 100 : 1.0f, ks = e2 ? (float)atof(e2) / 100 : 1.0f;
+        sp(&s, "  { float2 hu = i.t0.xy; float3 hn = normalize(i.t1.xyz), ht = i.t2.xyz - hn * dot(hn, i.t2.xyz);\n"
+               "    ht = dot(ht, ht) > 1e-8 ? normalize(ht) : float3(0, 0, 0); float3 hb = cross(hn, ht) * i.t2.w;\n"
+               "    float3 hm = hdn.Sample(sm0, hu).xyz * 2 - 1; hm.xy *= %.3f;\n"
+               "    float3 hN = normalize(ht * hm.x - hb * hm.y + hn * max(hm.z, 0.05));\n"
+               "    float3 hL = i.t3.xyz; float hl = length(hL);\n"
+               "    if (hl > 0.01) { hL /= hl; float am = i.t3.w, d0 = saturate(dot(hn, hL)), d1 = saturate(dot(hN, hL));\n"
+               "      o.rgb *= clamp((am + d1) / (am + d0), 0.5, 1.8);\n", kn);
+        if (k->hdm & 2) sp(&s,
+               "      float3 hq = hdo.Sample(sm0, hu).rgb; float hr = hq.g, hme = hq.b;\n"
+               "      float hs = pow(saturate(dot(hN, normalize(hL + hn * 0.6))), lerp(10, 70, 1 - hr)) * (1 - hr) * lerp(0.10, 0.9, hme) * hq.r;\n"
+               "      o.rgb = saturate(o.rgb + hs * %.3f * lerp(float3(1, 1, 1), t0.rgb * 1.6, hme) * saturate(i.d.rgb * 1.5));\n", ks);
+        sp(&s, "    } }\n");
+    }
     sp(&s, "  if (at.z > 0) {\n"
            "    float a = round(o.a * 255), r = at.x; int f = (int)at.y; bool p = true;\n"
            "    if (f == 0) p = false; else if (f == 1) p = a < r; else if (f == 2) p = a == r; else if (f == 3) p = a <= r;\n"
@@ -4911,6 +5109,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     }
     key.pbr = g_fx.pbr && g_fx.lit && (key.stage[0] == 1 || key.stage[0] == 2);
     key.chr = g_fx.smooth && g_fx.lit;
+    key.hdm = hdm_tex && hdm_nrm && key.stage[0] == 1 ? (hdm_orm ? 3 : 1) : 0;
     if (g_wt.on && g_fx.lit && tex_last[0] && key.stage[0]) {
         int mi = pbr_mat_find(tex_last[0]); float rf = mi >= 0 ? pbr_mat[mi].refl : -1;
         /* GITHUB #14: the lava floors of the mountain realm (Cliff) looked "under glass": lava is a looping animation
@@ -4977,6 +5176,28 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         if (gain != 1.0f && t && t->has_mean && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1 && kf(K_COMPOSITE + 56) != 0.0f &&
             t->mean[0] > 0.04f && t->mean[0] >= 1.3f * t->mean[1] && t->mean[1] >= 1.5f * t->mean[2])
             fire_k = gain;
+    }
+    if (bug_rec && tex_last[0] && kf(K_COMPOSITE + 56) != 0.0f) {   /* F12: the textured draws near the middle of the picture, where the hero is */
+        TexEntry *t = tex_last[0]; float sx = 0, sy = 0; int m = 0;
+        for (uint32_t i = 0; i < nv; i++) {
+            const float *q = v[i].a[0];
+            float w = kf(K_COMPOSITE + 48) * q[0] + kf(K_COMPOSITE + 52) * q[1] + kf(K_COMPOSITE + 56) * q[2] + kf(K_COMPOSITE + 60);
+            if (w <= 0) continue;
+            sx += (g_comp[0] * q[0] + g_comp[1] * q[1] + g_comp[2] * q[2] + g_comp[3]) / w;
+            sy += (g_comp[4] * q[0] + g_comp[5] * q[1] + g_comp[6] * q[2] + g_comp[7]) / w;
+            m++;
+        }
+        if (m && fabsf(sx / m - 320) < 110 && fabsf(sy / m - 240) < 110) {
+            int own = t == hdm_tex, same = 1;   /* same: is the game's memory still what the texture was made from? */
+            if (!own) {
+                TexFmt f = tex_format((t->fmt >> 8) & 0xFF); int lv = (t->fmt >> 16) & 15;
+                uint64_t now = hash_mem(t->addr, tex_bytes(f, t->w, t->h, lv < 1 || (!f.swizzled && f.kind < TF_DXT1) ? 1 : lv, t->pitch), 0xCBF29CE484222325ull);
+                if (t->pal_len) now = hash_mem(t->pal_addr, t->pal_len * 4, now);
+                same = now == t->hash;
+            }
+            LOG("[draw] %.0f %.0f nv %u tex %08X %dx%d fmt %X made f%u memory %s blend %u key %s hd %s\n", sx / m, sy / m, nv, own ? 0 : t->addr, t->w, t->h, t->fmt,
+                t->made_frame, own ? "hero" : same ? "same" : "CHANGED", KREG(K_BLEND_EN) & 1, t->key[0] ? t->key : "-", t->hd_id >= 0 ? (t->hd >= 0 ? "loading" : "yes") : "no");
+        }
     }
     {   /* GT_FIRELOG=1 (debug): each texture drawn additively in 3D, once: its HD file, size and mean colour */
         static int on = -1, n; static uint64_t seen[256];
@@ -5066,6 +5287,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     if (dc.ps != ps) { DC_RAW(PSSetShader, ps, NULL, 0); dc.ps = ps; }
     if (memcmp(dc.srv, srvs, sizeof srvs)) { DC_RAW(PSSetShaderResources, 0, 4, srvs); memcpy(dc.srv, srvs, sizeof srvs); }
     if (memcmp(dc.smp, smps, sizeof smps)) { DC_RAW(PSSetSamplers, 0, 4, smps); memcpy(dc.smp, smps, sizeof smps); }
+    if (key.hdm) { ID3D11ShaderResourceView *x[2] = {hdm_nrm->srv, hdm_orm ? hdm_orm->srv : NULL}; DC_RAW(PSSetShaderResources, 11, 2, x); }
     ID3D11DeviceContext_DrawIndexed(ctx, ni, first, base);
     ip_rec_draw(topo, v, nv, ni, first, base, ip_mv0);
     mv_draw_again(ni, first, base);
@@ -5945,6 +6167,21 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
         if ((uint32_t)o->base + o->nv > top) top = (uint32_t)o->base + o->nv;
     }
     if (!top) return 0;
+    {   /* GT_IPLOG=3: large meshes (HD models): how each found its place in the last frame (debug) */
+        static int lg3 = -1; static uint32_t c3[4]; static uint32_t last3;
+        if (lg3 < 0) { const char *e = getenv("GT_IPLOG"); lg3 = e && atoi(e) == 3; }
+        if (lg3 && hist && !same && last3 != frame_no) {
+            last3 = frame_no;
+            for (uint32_t i = 0; i < g_ip.n; i++) {
+                const IpOp *o = &g_ip.op[i];
+                if (o->clear || o->rt != s || o->nv < 8000) continue;
+                int how = o->mv0 < 0 ? 0 : (int)pq[o->mv0][3];
+                c3[how & 3]++;
+                if (how != 1) LOG("[ip3] f%u op %u nv %u: %s, persp %d\n", frame_no, i, o->nv, how == 0 ? "not in mvec" : "no partner, camera only", o->persp);
+            }
+            if (frame_no % 300 == 0) { LOG("[ip3] f%u large meshes: %u with their partner, %u camera only, %u not in mvec\n", frame_no, c3[1], c3[2], c3[0]); memset(c3, 0, sizeof c3); }
+        }
+    }
     {   /* GT_IPLOG=2: draws whose in-between vertices sit far from both of their places (debug, every 30th frame) */
         static int lg2 = -1;
         if (lg2 < 0) { const char *e = getenv("GT_IPLOG"); lg2 = e && atoi(e) == 2; }
@@ -6427,7 +6664,15 @@ static void flip_impl(uint32_t addr) {
     hds_tick();
     gore_tick();
     stain_test();
-    { static uint32_t md; uint32_t m = RD32(0xBD4D60u); if (m != md) { md = m; LOG("[mode] f%u game mode %04X\n", frame_no, m); } }
+    {   /* GT_MEMLOG=<frames> (debug): free game memory and the largest users, every so many frames */
+        static int ml = -1; if (ml < 0) { const char *e = getenv("GT_MEMLOG"); ml = e ? atoi(e) : 0; }
+        if (ml > 0 && frame_no % (uint32_t)ml == 0) { mem_report("frame", frame_no); mem_sizes(); }
+    }
+    {   /* GT_EATMEM=<KB>@<frame> (debug): leave only this much game memory free, to see what the game does without it */
+        static int em = -1; static uint32_t at; if (em < 0) { const char *e = getenv("GT_EATMEM"); em = 0; if (e && sscanf(e, "%d@%u", &em, &at) != 2) em = 0; }
+        if (em && frame_no >= at) { mem_eat((uint32_t)em << 10); em = 0; mem_report("eaten, frame", frame_no); }
+    }
+    { static uint32_t md; uint32_t m = RD32(0xBD4D60u); if (m != md) { md = m; LOG("[mode] f%u game mode %04X\n", frame_no, m); mem_report("frame", frame_no); } }
 #ifdef _WIN32
     if (g_sl) up_sl_mark(1);
 #endif
@@ -6511,7 +6756,11 @@ static void flip_impl(uint32_t addr) {
             ID3D11Texture2D_Release(bb);
         }
     }
-    if (bugrep_key()) {   /* F12: bug report (bugrep.c) with the picture as shown, before the touch controls */
+    int bug_now = bug_rec; bug_rec = 0;
+    if (bugrep_key() && !bug_now) bug_rec = 1;   /* F12: the next frame's draws go into the log, then the report is made */
+    static int bug_at = -1; if (bug_at < 0) { const char *e = getenv("GT_BUGAT"); bug_at = e ? atoi(e) : 0; }   /* test: the draw lines of the frame after this one, no report */
+    if (bug_at && (int)frame_no == bug_at) bug_rec = 1;
+    if (bug_now && !(bug_at && (int)frame_no == bug_at + 1)) {   /* bug report (bugrep.c) with the picture as shown, before the touch controls */
         ID3D11Texture2D *bb = bb_texture(), *st = NULL;
         D3D11_TEXTURE2D_DESC d = {0};
         D3D11_MAPPED_SUBRESOURCE m;
@@ -6689,6 +6938,39 @@ void gpu_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint
 void gpu_clear(uint32_t flags) {
     FT_LOCKED(1, clear_impl(flags));
 }
+
+/* ---- HD player models (hdmesh.c) ---- */
+#include "hdmesh.h"
+void *gpu_hdm_texture(const char *png, const char *key) {
+    int w = 0, h = 0; uint32_t mean = 0;
+    for (int i = 0; i < 200 && !dev; i++) Sleep(10);
+    if (!dev) return NULL;
+    ID3D11ShaderResourceView *srv = hdtex_load_file(dev, png, &w, &h, &mean);
+    if (!srv) return NULL;
+    TexEntry *e = calloc(1, sizeof *e);
+    e->w = w; e->h = h; e->hd = -1; e->hd_id = -1; e->mat_i = -1; e->srv = srv;
+    e->base = mean | 1u << 24;
+    snprintf(e->key, sizeof e->key, "hdm:%s", key);
+    e->hash = XXH3_64bits(e->key, strlen(e->key));
+    return e;
+}
+
+/* One HD model: the mesh in view space, drawn like a draw of the game with the Kelvin state `kreg` (a copy taken at
+ * one of the body part draws it replaces) and its own picture on stage 0. */
+static void hdm_draw_impl(const uint32_t *kreg, void *tex, void *nrm, void *orm, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
+    static uint32_t save[0x800];
+    memcpy(save, g_kreg, sizeof save);
+    memcpy(g_kreg, kreg, sizeof save);
+    KREG(K_CULL_EN) = 0;                 /* the mesh is closed; the winding of the mirrored export is not the game's */
+    KREG(K_TEXMAT_EN) = 0;               /* its UVs are final */
+    hdm_tex = tex; hdm_nrm = nrm; hdm_orm = orm;
+    draw_impl(KTOPO_TRIS, v, nv, idx, ni);
+    hdm_tex = hdm_nrm = hdm_orm = NULL;
+    memcpy(g_kreg, save, sizeof save);
+}
+void gpu_hdm_draw(const uint32_t *kreg, void *tex, void *nrm, void *orm, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
+    FT_LOCKED(1, hdm_draw_impl(kreg, tex, nrm, orm, v, nv, idx, ni));
+}
 void gpu_flip(uint32_t addr) {
     FT_LOCKED(2, (flip_impl(addr), dc_gen++));
     if (ft_on > 0) { memcpy(ft_last, ft_acc, sizeof ft_last); memset(ft_acc, 0, sizeof ft_acc); }
@@ -6696,3 +6978,4 @@ void gpu_flip(uint32_t addr) {
 void gpu_vblank(void) {
     AcquireSRWLockExclusive(&gpu_lock); vblank_impl(); dc_gen++; ReleaseSRWLockExclusive(&gpu_lock);
 }
+unsigned gt_frame_no(void) { return frame_no; }   /* for hle.c */

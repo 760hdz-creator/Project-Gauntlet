@@ -8,6 +8,7 @@
 #include <string.h>
 #include "rt.h"
 #include "kelvin.h"
+#include "hdmesh.h"
 
 #define NV_BASE         0xFD000000u
 #define NV_SIZE         0x01000000u
@@ -217,7 +218,8 @@ static void end_primitive(void) {
     }
     if (ki_n) {
         int topo = k_prim <= 1 ? KTOPO_POINTS : k_prim <= 4 ? KTOPO_LINES : KTOPO_TRIS;
-        gpu_draw(topo, kv, kv_n, ki, ki_n);
+        if (g_hdm_tag) hdm_pb_draw(topo, kv, kv_n);   /* a body part an HD model replaces (hdmesh.c) */
+        else gpu_draw(topo, kv, kv_n, ki, ki_n);
     }
     kv_n = ki_n = 0;
 }
@@ -287,6 +289,7 @@ static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
     }
     case 0x1D94: gpu_clear(data); break;                                /* CLEAR_SURFACE */
     case 0x012C:                                                        /* FLIP_INCREMENT_WRITE */
+        hdm_pb_flip();
         /* XDK Swap: 1D8C (scratch) holds the surface offset just completed */
         gpu_flip((nv2a_dma_base(KREG(K_DMA_COLOR)) + KREG(K_ZSTENCIL_CLEAR)) & 0x03FFFFFF);
         break;
@@ -315,6 +318,7 @@ static void pfifo_kick(uint32_t put) {
     uint32_t get = pb_get;
     for (int guard = 0; get != put; guard++) {
         if (guard > 4000000) { LOG("[pb] runaway push buffer at %08X (put %08X)\n", get, put); break; }
+        if (get == g_hdm_next) hdm_pb_event(get);
         uint32_t cmd = RD32(get);
         get += 4;
         if ((cmd & 0xE0000003) == 0x20000000) { get = cmd & 0x03FFFFFC; continue; }     /* old jump */

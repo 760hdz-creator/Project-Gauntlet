@@ -2141,6 +2141,47 @@ static int shop_count(void) {
     if (!RD32(VA_SHOP_TABLE) || n < 1) return 0;
     return n > 64 ? 64 : n;
 }
+/* End of ShopLoadData (7EDC8, lift.py): the speed powerup on the shelf. The game can sell it (shop type 28 in its map, 40 s
+ * in do_shopping), only SHOP.WAD has no row for it. The rows stand in the order of their prices: the game counts on that.
+ * The shop's own code gives 9/10000 there, which only sets a mark: the speed itself comes from type 7, the boost found in
+ * levels (+4, 40 s, as in the shop). So the shop sells type 7 (this map and lift.py 0x7FBA9 / 0x7FBB3): one slot, real speed. */
+uint32_t gt_shop_rows(uint32_t table) {
+    WR32(VA_SHOP_MAP + 28u * 8u, 7u); WR32(VA_SHOP_MAP + 28u * 8u + 4u, 0u);
+    static uint32_t mine;
+    int n = (int)RD32(VA_SHOP_COUNT), at = 1;
+    if (!table || n < 2 || n > 47) return table;
+    for (int r = 1; r < n; r++) if (RD32(table + (uint32_t)r * SHOP_ENTRY + 0x44u) == 28u) return table;
+    if (!mine) mine = mem_alloc(48u * SHOP_ENTRY, 16);
+    if (!mine) return table;
+    while (at < n && (int)RD32(table + (uint32_t)at * SHOP_ENTRY + 0x48u) <= 400) at++;
+    uint32_t e = mine + (uint32_t)at * SHOP_ENTRY;
+    memcpy(g_mem + mine, g_mem + table, (size_t)at * SHOP_ENTRY);
+    memcpy(g_mem + e + SHOP_ENTRY, g_mem + table + (uint32_t)at * SHOP_ENTRY, (size_t)(n - at) * SHOP_ENTRY);
+    memset(g_mem + e, 0, SHOP_ENTRY);
+    memcpy(g_mem + e, "SHP_EXTRA_SPEED", 16);
+    memcpy(g_mem + e + 0x20u, "Speed", 6);
+    WR32(e + 0x44u, 28u); WR32(e + 0x48u, 400u); WR32(e + 0x4Cu, 1u);
+    WR32(VA_SHOP_COUNT, (uint32_t)n + 1);
+    return mine;
+}
+/* PlayerProcessPowerups (634D0, lift.py): a 9/10000 speed slot (sold by the shop on 2026-12-26) becomes the real boost, or
+ * its time goes to the one the player already has. */
+void gt_speed_merge(uint32_t pl) {
+    uint32_t own = 0, old = 0;
+    for (uint32_t s = 0; s < 32; s++) {
+        uint32_t p = pl + OFF_PL_POWERUPS + s * 0x10u, t = RD32(p + 4u);
+        if (RDF32(p) == 0.0f) continue;
+        if (t == 7u && RD32(p + 0xCu) == 0u) own = p;
+        if (t == 9u && RD32(p + 0xCu) == 0x10000u) old = p;
+    }
+    if (!old) return;
+    if (!own) { WR32(old + 4u, 7u); WR32(old + 0xCu, 0u); }
+    else {
+        if (RDF32(own) > 0.0f && RDF32(old) > 0.0f) WRF32(own, RDF32(own) + RDF32(old));
+        WR32(old, 0); WR32(old + 4u, 0); WR32(old + 8u, 0); WR32(old + 0xCu, 0);
+    }
+    LOG("[shop] old speed slot %s\n", own ? "added to the speed boost" : "made a speed boost");
+}
 static uint32_t shop_flags(int port, int row) { return RD32(VA_SHOP_FLAGS + ((uint32_t)port * 0xC0u + (uint32_t)row) * 4u); }
 static int shop_row_ok(int port, int row) {   /* the game's cursor may only be set to these rows (else its skip loop spins) */
     return row >= 0 && row < (int)RD32(VA_SHOP_LIMIT + (uint32_t)port * 4u) && row < shop_count() &&
@@ -2797,11 +2838,78 @@ static void draw_shop_column(int port, float dt) {
     (void)u->sellall;
 }
 
+/* The familiar menu (familiar.c), opened from Sumner's own menu: the eight familiars on the shop's scroll, in the
+ * player's own column. */
+int fam_open(int port); int fam_sel(int port); int fam_choice(int port);
+int fam_picture(int cls, int form, uint32_t *out, int S);
+
+static ID3D11ShaderResourceView *fam_icon(int cls, int form) {
+    static struct { ID3D11ShaderResourceView *srv; int tried; } k[8][2];
+    if (!k[cls][form].tried) {
+        static uint32_t px[128 * 128];
+        k[cls][form].tried = 1;
+        if (fam_picture(cls, form, px, 128)) k[cls][form].srv = srv_from_rgba(g_ui.dev, px, 128, 128);
+    }
+    return k[cls][form].srv;
+}
+
+static void draw_familiar_column(int port) {
+    static const char *const names[2][8] = {
+        { "Dragonfly", "Falcon", "Green Dragon", "Blue Butterfly", "Owl", "Bone Bird", "Bat", "Winged Rat" },
+        { "Red Dragonfly", "Eagle", "Red Dragon", "Gold Butterfly", "Golden Owl", "Reaper", "Red Bat", "Winged Pig" } };
+    int sel = fam_sel(port), now = fam_choice(port), form = (int)RD32(VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE + OFF_PL_LV) >= 80;
+    const float *pc = kShopColor[port];
+    const float col_x = 32.0f + 145.0f * (float)port, col_w = 145.0f, px = col_x + 9.0f, pw = col_w - 18.0f, py = 50.0f;
+    ID3D11ShaderResourceView *sc1 = g_tfont ? get_icon_srv("SHOP_SCROLL_1") : NULL, *sc2 = sc1 ? get_icon_srv("SHOP_SCROLL_2") : NULL;
+    int parch = sc1 && sc2;
+    if (parch) {
+        const float sw = 166.0f, sh = 300.0f, sx = col_x + (col_w - sw) * 0.5f, sy = 0.0f;
+        draw_tex(sc1, sx, sy, sw, sh * 0.8f, 1.f, 1.f, 1.f, 1.f);
+        draw_tex(sc2, sx, sy + sh * 0.8f, sw, sh * 0.2f, 1.f, 1.f, 1.f, 1.f);
+        g_text_shadow = 0.0f;
+    } else {
+        draw_round_rect(px, py, pw, 222.0f, 4.0f, 0.085f, 0.060f, 0.085f, 0.95f);
+        draw_round_border(px, py, pw, 222.0f, 4.0f, 1.6f, 0.74f, 0.77f, 0.82f, 0.95f);
+    }
+    draw_text_fit("Your familiar", px + pw * 0.5f, py + 6.0f, 10.0f, pw - 14.0f, 1, parch ? 0.34f : 0.98f, parch ? 0.04f : 0.86f,
+                  parch ? 0.02f : 0.46f, 1.0f);
+    const float cell = 36.0f, gap = 4.0f, gx = px + (pw - cell * 3.0f - gap * 2.0f) * 0.5f, gy = py + 23.0f;
+    for (int i = 0; i < 8; i++) {
+        float cx = gx + (float)(i % 3) * (cell + gap) + (i > 5 ? (cell + gap) * 0.5f : 0.0f), cy = gy + (float)(i / 3) * (cell + gap), tint[3] = { pc[0], pc[1], pc[2] };
+        draw_round_rect(cx, cy, cell, cell, 2.0f, 0.15f, 0.08f, 0.03f, 0.72f);
+        draw_round_border(cx, cy, cell, cell, 2.0f, 0.9f, 0.20f, 0.09f, 0.03f, 0.9f);
+        ID3D11ShaderResourceView *ic = fam_icon(i, form);
+        if (ic) draw_tex(ic, cx + 2.0f, cy + 2.0f, cell - 4.0f, cell - 4.0f, 1.f, 1.f, 1.f, 1.f);
+        else draw_icon_or_badge("", names[form][i], cx + 4.0f, cy + 4.0f, cell - 8.0f, tint, 1.0f, 1);
+        if (i == now) {   /* the one the hero has: a green tick mark */
+            draw_disc(cx + cell - 5.5f, cy + 5.5f, 4.6f, 0.0f, 0.06f, 0.30f, 0.08f, 1.0f);
+            draw_disc(cx + cell - 5.5f, cy + 5.5f, 4.6f, 0.8f, 0.55f, 0.95f, 0.45f, 1.0f);
+            draw_disc(cx + cell - 5.5f, cy + 5.5f, 2.0f, 0.0f, 0.55f, 0.95f, 0.45f, 1.0f);
+        }
+        if (i == sel) {
+            float glow = 0.75f + 0.25f * sinf((float)(sched_now_100ns() % 20000000) * 3.1416e-7f);
+            draw_round_border(cx - 1.5f, cy - 1.5f, cell + 3.0f, cell + 3.0f, 3.0f, 1.6f, 1.00f, 0.86f, 0.45f, glow);
+            draw_round_border(cx - 3.0f, cy - 3.0f, cell + 6.0f, cell + 6.0f, 4.0f, 1.0f, 0.62f, 0.30f, 0.90f, glow * 0.6f);
+        }
+    }
+    float dy = gy + cell * 3.0f + gap * 2.0f + 8.0f, dh = 27.0f, dx = px + 5.0f, dw = pw - 10.0f;
+    draw_round_rect(dx, dy, dw, dh, 2.0f, 0.085f, 0.050f, 0.030f, 0.94f);
+    draw_round_border(dx, dy, dw, dh, 2.0f, 1.0f, 0.62f, 0.44f, 0.16f, 0.95f);
+    g_text_shadow = 0.75f;
+    draw_text_fit(names[form][sel], dx + dw * 0.5f, dy + 4.0f, 8.6f, dw - 8.0f, 1, 1.00f, 0.86f, 0.45f, 1.0f);
+    draw_text_fit(sel == now ? "With you now" : "Choose it", dx + dw * 0.5f, dy + 16.0f, 6.6f, dw - 8.0f, 1,
+                  0.96f, 0.91f, 0.78f, 1.0f);
+    const char *labels[2] = { sel == now ? "Keep" : "Choose", "Exit" };
+    int guest[2] = { 0, 1 };
+    float as = 6.4f, bx = px + (pw - prompts_width(port, guest, labels, 2, as)) * 0.5f;
+    for (int i = 0; i < 2; i++) bx = draw_prompt(port, guest[i], labels[i], bx, dy + dh + 7.0f, as, 1, 1.0f);
+}
+
 /* The game's 2D (640x480, safe area 32..611 x 16..463) as presented: centered, 16 px cropped top and bottom
  * (GT_OVERSCAN, default on); widescreen keeps 4:3 proportions, 4:3 mode stretches 580 x 448 to the 4:3 box. */
 static void draw_shop(float wide_k, float dt) {
     int any = 0;
-    for (int p = 0; p < 4; p++) if (shop_active(p) && g_shop[p].was_active) any = 1;
+    for (int p = 0; p < 4; p++) if ((shop_active(p) && g_shop[p].was_active) || fam_open(p)) any = 1;
     if (!any) return;
     static int overscan = -1;
     if (overscan < 0) { const char *e = getenv("GT_OVERSCAN"); overscan = !(e && *e == '0'); }
@@ -2822,13 +2930,14 @@ static void draw_shop(float wide_k, float dt) {
     }
     float save_ox = g_ui.ox, save_oy = g_ui.oy, save_s = g_ui.scale;
     for (int p = 0; p < 4; p++) {
-        if (!shop_active(p)) continue;
+        int fam = fam_open(p) && !shop_active(p);
+        if (!shop_active(p) && !fam) continue;
         /* uniform scale sy; each column centered where the game's column is (4:3 mode is slightly non-uniform) */
         float cxg = 32.0f + 145.0f * (float)p + 72.5f;
         g_ui.scale = sy;
         g_ui.ox = ox + cxg * sx - cxg * sy;
         g_ui.oy = oy;
-        draw_shop_column(p, dt);
+        if (fam) draw_familiar_column(p); else draw_shop_column(p, dt);
     }
     g_ui.ox = save_ox; g_ui.oy = save_oy; g_ui.scale = save_s;
 }
@@ -3901,7 +4010,7 @@ static void draw_hud(void) {
  * (window, renderer, players): the page says so. While the page is open no player's input reaches the game.
  * Keyboard keys and the HD pack folder are only in the launcher (they need a key capture / a folder picker).
  * ========================================================================= */
-enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET, RS_HDMOV, RS_GPU, RS_ACHV };
+enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET, RS_HDMOV, RS_GPU, RS_ACHV, RS_PADPLAYER };
 #define RS_RESTART 1
 typedef struct { const char *label, *key, *help; int n; const char *names[16], *vals[16]; int def, flags, type, idx; } RsRow;
 typedef struct { const char *title; const RsRow *rows; int n; } RsMenu;
@@ -4038,6 +4147,7 @@ static const RsRow kRsGameplay[] = {
 static const RsRow kRsHd[] = {
     { "HD textures", "GT_HDTEX", "The HD texture pack (its folder is set in the launcher)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART, RS_HDTEX },
     { "HD movies", "GT_HDMOVIES", "The HD movies (their folder is set in the launcher; default: movies next to the game)", 2, { "Off", "On" }, { "0", "" }, 1, 0, RS_HDMOV },
+    { "HD characters", "GT_HDMODEL", "The HD characters (their folder is set in the launcher; default: models next to the game)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART, RS_HDMOV },
 };
 /* Volume mixer: dsound.c dsound_volumes reads these (rs_set tells it). */
 static const RsRow kRsAudio[] = {
@@ -4064,13 +4174,15 @@ static const RsRow kRsAudio[] = {
 };
 #define PADROW(lbl, i) { lbl, "GT_PADMAP", "The button on your controller for this game button", 0, {0}, {0}, 0, 0, RS_PADMAP, i }
 static const RsRow kRsControls[] = {
+    { "Player", "", "Whose controller the rows below change (every player has their own buttons)", 4,
+      { "Player 1", "Player 2", "Player 3", "Player 4" }, { "", "", "", "" }, 0, 0, RS_PADPLAYER },
     PADROW("Game A", 6), PADROW("Game B", 7), PADROW("Game X", 8), PADROW("Game Y", 9), PADROW("Game Black", 10),
     PADROW("Game White", 11), PADROW("Game left trigger", 12), PADROW("Game right trigger", 13), PADROW("Game START", 4),
     PADROW("Game BACK", 5), PADROW("Game d-pad up", 0), PADROW("Game d-pad down", 1), PADROW("Game d-pad left", 2),
     PADROW("Game d-pad right", 3),
     { "Live camera on the pad", "GT_CAMPAD", "Hold L3: triggers zoom, right stick moves the view. Always off while a game button is on L3", 2,
       { "On", "Off" }, { "", "0" }, 0 },
-    { "Reset controller buttons", "GT_PADMAP", "Back to the default buttons (keyboard keys: in the launcher)", 0, {0}, {0}, 0, 0, RS_PADRESET },
+    { "Reset controller buttons", "GT_PADMAP", "This player's default buttons again (keyboard keys: in the launcher)", 0, {0}, {0}, 0, 0, RS_PADRESET },
 };
 static const RsRow kRsCheats[] = {
     { "God mode", "GT_GOD", "Health always full", 2, { "Off", "On" }, { "", "1" }, 0 },
@@ -4079,6 +4191,7 @@ static const RsRow kRsCheats[] = {
     { "Open all Tower gates", "GT_CRYSTALS", "All crystals", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "All shards and runes", "GT_SHARDS", "Unlocks the final worlds", 2, { "Off", "On" }, { "", "7FE" }, 0 },
     { "Unlock all characters", "GT_ALLCHARS", "Secret characters on the select screen", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Levels as for 4 players", "GT_FULLLEVELS", "Items, traps and monster generators of a 4 player game (from the next level on)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "Normal item timers at bosses", "GT_BOSSTIMER", "Items last as long as elsewhere (game: 3 times shorter)", 2, { "Off", "On" }, { "", "1" }, 0 },
 };
 #define RS_N(a) ((int)(sizeof a / sizeof a[0]))
@@ -4104,6 +4217,7 @@ static const RsMenu kRsMenus[] = {
 #define RS_VISIBLE 9
 static struct {
     int open, menu, sel, top, menu_sel, port;   /* menu -1 = the section list */
+    int map_port;                               /* Controls: the player whose buttons are shown */
     float anim; uint16_t prev[4]; int prev_a[4], prev_b[4], prev_y[4];
     int restart_need, confirm;   /* a next-start row was changed (GitHub #7 item 9: Y = restart now); the question is up */
 } g_rs = { .menu = -1 };
@@ -4133,9 +4247,10 @@ static void rs_restart(void) {
  * launcher). Sources: XInput button bits 0..9 and 12..15, 16 = LT, 17 = RT, 18 = none. */
 static const int kPadDef[14] = { 0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 9, 8, 16, 17 };
 static const int kPadSrc[17] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 17, 18 };
-static void rs_padmap(int m[14]) {
-    memcpy(m, kPadDef, sizeof kPadDef);
-    const char *e = rs_get("GT_PADMAP");
+static const char *const kPadKeys[4] = { "GT_PADMAP", "GT_PADMAP2", "GT_PADMAP3", "GT_PADMAP4" };
+static void rs_padmap(int player, int m[14]) {   /* a player without an own list has player 1's */
+    if (player) rs_padmap(0, m); else memcpy(m, kPadDef, sizeof kPadDef);
+    const char *e = rs_get(kPadKeys[player]);
     int v[14], k = 0;
     for (const char *p = e; *p && k < 14;) {
         char *end; long x = strtol(p, &end, 10);
@@ -4146,11 +4261,18 @@ static void rs_padmap(int m[14]) {
     }
     if (k == 14) memcpy(m, v, sizeof v);
 }
-static void rs_padmap_set(const int m[14]) {
-    if (!memcmp(m, kPadDef, sizeof kPadDef)) { rs_set("GT_PADMAP", ""); return; }
-    char s[96]; int o = 0;
-    for (int i = 0; i < 14; i++) o += snprintf(s + o, sizeof s - (size_t)o, i ? ",%d" : "%d", m[i]);
-    rs_set("GT_PADMAP", s);
+/* One player's buttons change, the others keep theirs: who had no own list gets one when player 1's changes. The
+ * launcher (setup.cpp SaveMaps) writes the same: no list = the default (player 1) or as player 1 (the others). */
+static void rs_padmap_set(int player, const int m[14]) {
+    int all[4][14];
+    for (int p = 0; p < 4; p++) rs_padmap(p, all[p]);
+    memcpy(all[player], m, sizeof all[player]);
+    for (int p = 0; p < 4; p++) {
+        char s[96] = ""; int o = 0;
+        if (memcmp(all[p], p ? all[0] : kPadDef, sizeof all[p]))
+            for (int i = 0; i < 14; i++) o += snprintf(s + o, sizeof s - (size_t)o, i ? ",%d" : "%d", all[p][i]);
+        if (strcmp(rs_get(kPadKeys[p]), s)) rs_set(kPadKeys[p], s);
+    }
 }
 /* The name of a host source in the style of the pad on `port` */
 static const char *rs_src_name(int port, int src) {
@@ -4201,13 +4323,14 @@ static void rs_change(const RsRow *r, int step) {
 }
 static void rs_change_impl(const RsRow *r, int step) {
     if (r->type == RS_ACHV) { achv_preview(r->idx); return; }
-    if (r->type == RS_PADRESET) { rs_set("GT_PADMAP", ""); return; }
+    if (r->type == RS_PADPLAYER) { g_rs.map_port = (g_rs.map_port + step + 4) % 4; return; }
+    if (r->type == RS_PADRESET) { rs_padmap_set(g_rs.map_port, kPadDef); return; }
     if (r->type == RS_PADMAP) {
         int m[14], k = 0;
-        rs_padmap(m);
+        rs_padmap(g_rs.map_port, m);
         for (int i = 0; i < 17; i++) if (kPadSrc[i] == m[r->idx]) k = i;
         m[r->idx] = kPadSrc[(k + step + 17) % 17];
-        rs_padmap_set(m);
+        rs_padmap_set(g_rs.map_port, m);
         return;
     }
     if (r->type == RS_PRESET) {
@@ -4235,7 +4358,7 @@ static void rs_change_impl(const RsRow *r, int step) {
     }
     if (r->type == RS_HDMOV) {
         char folder[512];
-        rs_ini_get("launcher", "HdMovFolder", folder, sizeof folder);   /* "" = the default "movies" folder */
+        rs_ini_get("launcher", !strcmp(r->key, "GT_HDMODEL") ? "HdChrFolder" : "HdMovFolder", folder, sizeof folder);   /* "" = the default "models" / "movies" folder */
         rs_set(r->key, i ? folder : "0");
         return;
     }
@@ -4247,6 +4370,7 @@ void invui_rs_toggle(int port) {
     g_rs.open = !g_rs.open;
     g_rs.menu = -1; g_rs.sel = g_rs.top = 0;
     g_rs.port = port >= 0 && port < 4 ? port : 0;
+    g_rs.map_port = 0;
     for (int i = 0; i < 4; i++) { g_rs.prev[i] = 0xFFFF; g_rs.prev_a[i] = g_rs.prev_b[i] = g_rs.prev_y[i] = 1; }
     g_rs.confirm = 0;   /* the press that opened it does not count */
     LOG("[rs] page %s\n", g_rs.open ? "open" : "closed");
@@ -4280,7 +4404,7 @@ int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx
     if (g_rs.sel < g_rs.top) g_rs.top = g_rs.sel;
     if (g_rs.sel >= g_rs.top + RS_VISIBLE) g_rs.top = g_rs.sel - RS_VISIBLE + 1;
     if (g_rs.menu < 0) {
-        if (a_edge || (edge & 8)) { g_rs.menu_sel = g_rs.sel; g_rs.menu = g_rs.sel; g_rs.sel = g_rs.top = 0; }
+        if (a_edge || (edge & 8)) { g_rs.map_port = port; g_rs.menu_sel = g_rs.sel; g_rs.menu = g_rs.sel; g_rs.sel = g_rs.top = 0; }
         else if (b_edge || (edge & 0x10)) { g_rs.open = 0; LOG("[rs] page closed\n"); }
         return 1;
     }
@@ -4389,8 +4513,10 @@ static void draw_rs_page(float dt) {
         draw_text_fit(r->label, x + 26.0f, ry, 15.0f, w * 0.5f - 30.0f, 0, tr, tg, tb, a);
         char v[48]; const char *val = ""; int is_def = 1;
         if (r->type == RS_PADMAP) {
-            int pm[14]; rs_padmap(pm);
-            val = rs_src_name(port, pm[r->idx]); is_def = pm[r->idx] == kPadDef[r->idx];
+            int pm[14]; rs_padmap(g_rs.map_port, pm);
+            val = rs_src_name(g_rs.map_port, pm[r->idx]); is_def = pm[r->idx] == kPadDef[r->idx];
+        } else if (r->type == RS_PADPLAYER) {
+            val = r->names[g_rs.map_port];
         } else if (r->type == RS_PADRESET) {
             val = on ? "Press A" : "";
         } else if (r->type == RS_ACHV) {
@@ -4418,6 +4544,7 @@ static void draw_rs_page(float dt) {
         char help[160];
         snprintf(help, sizeof help, "%s%s", r->help, r->flags & RS_RESTART ? "  (next start)" : "");
         if (r->key && (!strcmp(r->key, "GT_HDMOVIES") || !strcmp(r->key, "GT_HDAUDIO"))) snprintf(help, sizeof help, "%s", hds_text(!strcmp(r->key, "GT_HDAUDIO")));   /* what really runs */
+        if (r->key && !strcmp(r->key, "GT_HDMODEL")) snprintf(help, sizeof help, "%s", hds_text(2));
         draw_text_fit(help, 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
     } else {
         draw_text_fit("Saved for next time too. Mouse: click a row, right click goes back. Pad: L3 + R3 opens this page", 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);

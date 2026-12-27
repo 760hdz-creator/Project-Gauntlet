@@ -8,6 +8,7 @@
 #include <string.h>
 #include <math.h>
 #include "rt.h"
+int fam_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx, int16_t ly);   /* familiar.c */
 
 /* stdcall return: pop return address + nargs, set eax */
 static void ret_std(X86Context *c, int nargs, uint32_t eax) {
@@ -522,10 +523,11 @@ static int key(int vk) { return vk && (GetAsyncKeyState(vk) & 0x8000) != 0; }
  * GT_KEYS = 18 hex virtual-key codes, 0 = unbound, in the order D-pad up/down/left/right, START, BACK, A, B, X, Y,
  *   Black, White, LT, RT, left stick up/down/left/right.
  * GT_PADMAP = 14 host sources for D-pad up/down/left/right, START, BACK, A, B, X, Y, Black, White, LT, RT:
- *   0..15 = XInput wButtons bit, 16 = left trigger, 17 = right trigger, 18 = none. Stick clicks and sticks are fixed. */
+ *   0..15 = XInput wButtons bit, 16 = left trigger, 17 = right trigger, 18 = none. Stick clicks and sticks are fixed.
+ * GT_PADMAP2, GT_PADMAP3, GT_PADMAP4 = the same for players 2 to 4; a player without one has player 1's. */
 static int kb_map[18] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_BACK, 'Z', 'X', 'C', 'V', 'F', 'G', 'Q', 'E',
                          'W', 'S', 'A', 'D'};
-static int pad_map[14] = {0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 9, 8, 16, 17};
+static int pad_maps[4][14] = {{0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 9, 8, 16, 17}};   /* by host pad = player */
 static void parse_map(const char *name, int *dst, int n, int max) {
     const char *e = getenv(name);
     if (!e || !*e) return;
@@ -546,12 +548,17 @@ static void maps_init(void) {   /* again when RECOMP SETTINGS > Controls changes
     static int gen = -1, kb_def[18], pad_def[14];
     extern int g_rs_gen;
     if (gen == g_rs_gen) return;
-    if (gen < 0) { memcpy(kb_def, kb_map, sizeof kb_def); memcpy(pad_def, pad_map, sizeof pad_def); }
+    if (gen < 0) { memcpy(kb_def, kb_map, sizeof kb_def); memcpy(pad_def, pad_maps[0], sizeof pad_def); }
     gen = g_rs_gen;
     memcpy(kb_map, kb_def, sizeof kb_def);
-    memcpy(pad_map, pad_def, sizeof pad_def);
+    memcpy(pad_maps[0], pad_def, sizeof pad_def);
     parse_map("GT_KEYS", kb_map, 18, 255);
-    parse_map("GT_PADMAP", pad_map, 14, 18);
+    parse_map("GT_PADMAP", pad_maps[0], 14, 18);
+    static const char *const more[3] = {"GT_PADMAP2", "GT_PADMAP3", "GT_PADMAP4"};
+    for (int p = 1; p < 4; p++) {
+        memcpy(pad_maps[p], pad_maps[0], sizeof pad_maps[p]);
+        parse_map(more[p - 1], pad_maps[p], 14, 18);
+    }
 }
 static int pad_src(const HostState *h, int s) {
     if (s < 16) return h->Gamepad.wButtons & (1u << s) ? 255 : 0;
@@ -640,6 +647,7 @@ static void fill_state(uint32_t dst, int port) {
             kb_last = 0;
     }
     maps_init();
+    const int *pad_map = pad_maps[port >= 0 && port < 4 ? port : 0];
     rs_menu_install();
     if (n_script < 0) script_init();
     if (n_script > 0) {   /* scripted host-side input (right stick, LB/RB) before the wheel and the button maps see it */
@@ -771,6 +779,10 @@ static void fill_state(uint32_t dst, int port) {
         memset(analog, 0, sizeof analog);
         h.Gamepad.sThumbLX = h.Gamepad.sThumbLY = 0;
     }
+    if (!net_sampling && fam_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {   /* Sumner's familiar menu */
+        buttons = 0; memset(analog, 0, sizeof analog);
+        h.Gamepad.sThumbLX = h.Gamepad.sThumbLY = h.Gamepad.sThumbRX = h.Gamepad.sThumbRY = 0;
+    }
     WR32(dst, ++packet);
     WR16(dst + 4, buttons);
     memcpy(g_mem + dst + 6, analog, 8);
@@ -800,7 +812,7 @@ int input_glyph(int port, int guest, char text[8]) {
 #endif
     if (style == PAD_STYLE_NONE || style == PAD_STYLE_KEYBOARD) style = PAD_STYLE_XBOX;   /* XInput, touch */
     int ps = style == PAD_STYLE_PS, nin = style == PAD_STYLE_NINTENDO;
-    int src = pad_map[6 + guest];
+    int src = pad_maps[net_active() ? 0 : port][6 + guest];   /* netplay: everybody plays on the first pad of their own PC */
     static const char *pills[3][10] = {   /* d-pad U D L R, START, BACK, LS, RS, LB, RB */
         { "Up", "Down", "Left", "Right", "Menu", "View", "LS", "RS", "LB", "RB" },
         { "Up", "Down", "Left", "Right", "Opt", "Share", "L3", "R3", "L1", "R1" },
@@ -903,11 +915,101 @@ static void net_fill_state(uint32_t dst, int port) {
         memset(analog, 0, sizeof analog);
         lx = ly = 0;
     }
+    if (fam_input(port, buttons, analog, lx, ly)) { buttons = 0; memset(analog, 0, sizeof analog); lx = ly = rx = ry = 0; }
     WR32(dst, ++net_packet[port & 3]);
     WR16(dst + 4, buttons);
     memcpy(g_mem + dst + 6, analog, 8);
     WR16(dst + 14, (uint16_t)lx); WR16(dst + 16, (uint16_t)ly);
     WR16(dst + 18, (uint16_t)rx); WR16(dst + 20, (uint16_t)ry);
+}
+
+/* sSetTexture (A8050, lift.py SOURCE_PATCHES) is about to bind texture `id` (bank << 16 | index). When the texture's record
+ * has no D3D texture (it could not be made: no memory, or it was freed while its "loaded" bits stayed set) the game
+ * keeps the texture bound before, and the object shows someone else's picture. Clear the bits and load it again here, with
+ * the reserve at the end of RAM open. The bank table: [[14EAAC]+30], count, then 16 bytes a bank from +4: header, .., state
+ * (+C; 0 = ready). Header +48 = number of textures, +58 = their definitions (0x40 each, +1C = record), +78 = loaded bits. */
+void f_000A8100(X86Context *c);
+extern int g_mem_reserve;   /* memory.c */
+uint32_t g_tex_repaired, g_tex_broken;   /* for the F12 report */
+static uint32_t tex_record(uint32_t id, uint32_t *bits, uint32_t *state) {
+    uint32_t top = RD32(0x14EAACu), tab = top ? RD32(top + 0x30u) : 0, bank = id >> 16, ix = id & 0xFFFFu;
+    if (!tab || (int32_t)id < 0 || bank >= RD32(tab)) return 0;
+    uint32_t h = RD32(tab + 4 + bank * 16);
+    *state = RD32(tab + 16 + bank * 16);
+    if (!h || ix >= RD32(h + 0x48u)) return 0;
+    uint32_t def = RD32(h + 0x58u), rec = def && !(RD16(def + ix * 0x40u + 8) & 0x100u) ? RD32(def + ix * 0x40u + 0x1Cu) : 0;   /* 0x100: an empty one */
+    *bits = RD32(h + 0x78u) ? RD32(h + 0x78u) + ix : 0;
+    return rec;
+}
+/* Items with a player count (show_item 4D3F0, lift.py SOURCE_PATCHES): a level's list says for each item, trap and generator from
+ * how many players on it is there, or for which number only. GT_FULLLEVELS=1 (cheat, a supporter's wish): always as for four.
+ * Read when a level loads; online the host's value counts (net.c sim_keys). The levels hold about twice the items for four (A1:
+ * 486, 252 of them for one player). Needs above 10 mean "only with exactly need - 10 players" (C1, D1, K1.. have helpers for
+ * one player there): those keep the real number, or a player alone could get stuck. */
+uint32_t gt_item_players(uint32_t n, uint32_t item) {
+    static int on = -1, gen; extern int g_rs_gen;
+    if (on < 0 || gen != g_rs_gen) { gen = g_rs_gen; const char *e = getenv("GT_FULLLEVELS"); on = e && *e == '1'; }
+    return on && !(item && (int8_t)RD8(item + 0xCC) > 10) ? 4 : n;
+}
+/* Shots of the Wizard and the Sorceress (end of StartMissile 2CDD0, lift.py): kept so that the effects can let them give light
+ * (gpu_d3d11.c fx_light_draw). Picture only, nothing of the game is changed. Effects are at BAF360 + index * F0, +14 = node. */
+static struct { uint32_t idx, node, born; } g_spells[32]; static unsigned g_spell_at;
+extern unsigned gt_frame_no(void);
+void gt_spell(uint32_t idx, uint32_t pl) {
+    if (idx > 0x400 || pl < 1 || pl > 4) return;
+    uint32_t cls = RD32(0xBB4F60u + (pl - 1) * 0x6140u + 0x0Cu), e = 0xBAF360u + idx * 0xF0u;
+    if (cls != 2 && cls != 6) return;
+    g_spells[g_spell_at].idx = idx; g_spells[g_spell_at].node = RD32(e + 0x14); g_spells[g_spell_at].born = gt_frame_no();
+    g_spell_at = (g_spell_at + 1) % 32;
+}
+int gt_spell_pos(int i, float p[3]) {
+    if (i >= 32) return -1;
+    uint32_t n = g_spells[i].node;
+    if (n < 0x10000 || n > RAM_SIZE - 0x100 || gt_frame_no() - g_spells[i].born > 300 || RD32(0xBAF360u + g_spells[i].idx * 0xF0u + 0x14) != n) return 0;
+    for (int k = 0; k < 3; k++) p[k] = RDF32(n + 0x30 + 4 * k);
+    /* an effect that hangs on the hero has its place in the hero's space: out through the parents (+74; rows of 4 floats, place in the 4th) */
+    uint32_t up = RD32(n + 0x74);
+    for (int d = 0; d < 24 && up >= 0x10000 && up <= RAM_SIZE - 0x100; d++, up = RD32(up + 0x74)) {
+        float q[3];
+        for (int k = 0; k < 3; k++) q[k] = p[0] * RDF32(up + 4 * k) + p[1] * RDF32(up + 0x10 + 4 * k) + p[2] * RDF32(up + 0x20 + 4 * k) + RDF32(up + 0x30 + 4 * k);
+        memcpy(p, q, sizeof q);
+    }
+    return 1;
+}
+unsigned gt_spell_born(int i) { return g_spells[i].born; }
+int gt_spell_live(void) {                                  /* asked for every blended draw: once a frame is enough */
+    static unsigned fr = ~0u; static int live;
+    if (fr == gt_frame_no()) return live;
+    fr = gt_frame_no(); live = 0;
+    float p[3]; for (int i = 0; i < 32 && !live; i++) live = gt_spell_pos(i, p) == 1;
+    return live;
+}
+void gt_tex_repair(X86Context *c, uint32_t id) {
+    static int off = -1, busy;
+    if (off < 0) { const char *e = getenv("GT_TEXREPAIR"); off = e && *e == '0'; }
+    uint32_t bits = 0, state = 0, rec = tex_record(id, &bits, &state);
+    if (!rec || !bits || state || busy || RD32(rec + 0x28u + 0x20u)) return;
+    static int said;
+    uint8_t had = RD8(bits);
+    if (!off) {
+        X86Context keep = *c;
+        uint8_t f60 = RD8(0x150F60u), f90 = RD8(0x150F90u);
+        busy = 1; g_mem_reserve = 1;
+        WR8(bits, 0);
+        c->esp -= 4; WR32(c->esp, id);
+        c->esp -= 4; WR32(c->esp, 0xA8050u);
+        f_000A8100(c);
+        g_mem_reserve = 0; busy = 0;
+        *c = keep;
+        WR8(0x150F60u, f60); WR8(0x150F90u, f90);
+    }
+    int ok = RD32(rec + 0x28u + 0x20u) != 0;
+    if (ok) g_tex_repaired++; else g_tex_broken++;
+    if (said < 60) {
+        said++;
+        LOG("[tex] bank %u texture %u had no picture (loaded bits %02X): %s\n", id >> 16, id & 0xFFFF, had, off ? "left alone" : ok ? "loaded again" : "still none");
+        if (said <= 3) mem_report("then", 0);
+    }
 }
 
 /* Options that last between sessions (GitHub/Reddit report: the audio volume reset at every start).
@@ -964,7 +1066,7 @@ static void gt_teleport_poll(void) {
     }
     if (!g_tp_on) return;
     extern char g_level_file[16]; extern int g_level_epoch; static int ep = -1;   /* not in the Tower: it only opens a message scroll there */
-    if (RD32(0xBD4D60u) != 0x4010u || ep != g_level_epoch || !strcmp(g_level_file, "levelL1")) { ep = g_level_epoch; t0 = 0; done = 0; g_tp_armed = 0; return; }
+    if (RD32(0xBD4D60u) != 0x4010u || ep != g_level_epoch || (!strcmp(g_level_file, "levelL1") && !getenv("GT_TPTOWER"))) { ep = g_level_epoch; t0 = 0; done = 0; g_tp_armed = 0; return; }
     uint64_t now = sched_now_100ns();
     if (!t0) t0 = now;
     static uint64_t chk; static int tries;   /* the game sometimes puts the player back at once: again, at most 12 times */
@@ -1346,6 +1448,7 @@ void x86_hle(X86Context *c, uint32_t va) {
         if (net_active()) net_fill_state(ARG(1), (int)(h & 3));
         else fill_state(ARG(1), (int)(h & 3));
         gt_prefs_poll();
+        if ((h & 3) == 0) { void fam_tick(X86Context *); fam_tick(c); }   /* familiar.c */
         if ((h & 3) == 0) gt_teleport_poll();
         if ((h & 3) == 0) gt_cloud9_poll(c);
         if ((h & 3) == 0) gt_gore_poll(c);
@@ -1404,8 +1507,8 @@ void x86_hle(X86Context *c, uint32_t va) {
                         if ((int16_t)RD16(q + 0xC4) == -1 || !RD32(q)) continue;
                         float ip[3];
                         memcpy(ip, g_mem + q + 0x44, 12);
-                        LOG("[item] %3d %08X type %d sub %d num %04X pos %.1f %.1f %.1f\n", i, q, RD32(RD32(q)),
-                            RD32(RD32(q) + 4), RD16(q + 0xDC), ip[0], ip[1], ip[2]);
+                        LOG("[item] %3d %08X type %d sub %d num %X amount %d secs %.1f pos %.1f %.1f %.1f\n", i, q, RD32(RD32(q)),
+                            RD32(RD32(q) + 4), RD32(q + 0xDC), (int)RD32(q + 0xE0), RDF32(q + 0xE4), ip[0], ip[1], ip[2]);
                     }
                 }
             }
@@ -1449,7 +1552,18 @@ void x86_hle(X86Context *c, uint32_t va) {
                         if (g_mem[p + 0x330 + k] == 2 && t > 0) n += snprintf(line + n, sizeof line - n, " %d:%.2f", k, t);
                     }
                     line[n] = 0;
-                    LOG("[pup] t=%.2f boss %d active %u hold %u cheat %d items%s\n", now, (int32_t)RD32(0xBED088u), RD32(0x1341FCu), RD32(0x134200u), g_item_boss_x1, line);
+                    LOG("[pup] t=%.2f speed %.2f boss %d active %u hold %u cheat %d items%s\n", now, RDF32(p + 0x110), (int32_t)RD32(0xBED088u), RD32(0x1341FCu), RD32(0x134200u), g_item_boss_x1, line);
+                }
+            }
+        }
+        {   /* GT_ARENALOG=1 (test): the game's model slots (limit 21), animation banks (limit 24) and free memory, on a change. */
+            static int al = -1; static uint32_t last;
+            if (al < 0) { const char *e = getenv("GT_ARENALOG"); al = e && *e == '1'; }
+            if (al && RD32(0xB88870u)) {
+                uint32_t nm = RD32(RD32(0xB88870u)), nb = RD32(0x1334C8u), fr = RD32(0xB8916Cu) - RD32(0xB891A0u);
+                if ((nm ^ nb << 8 ^ fr) != last) {
+                    last = nm ^ nb << 8 ^ fr;
+                    LOG("[arena] mode %X level %u models %u banks %u free %u KB table %08X\n", RD32(0xBD4D60u), RD32(0xBD4C00u), nm, nb, fr >> 10, RD32(0xB88870u));
                 }
             }
         }
@@ -1464,6 +1578,25 @@ void x86_hle(X86Context *c, uint32_t va) {
                     uint16_t m = RD16(p + 0xBF0);
                     if ((m & 0xFF) != 0xFF) WR16(p + 0xBF0, (uint16_t)(m | 0xFF));
                 }
+        }
+        {   /* GT_TESTCLASS=<0..15> (test runs only): player 1's class is held at this number (0 war, 1 val, 2 wiz, 3 arc,
+             * 4 dwf, 5 kni, 6 sor, 7 jes, 8.. secret), so a scripted run gets a known character whatever the select
+             * screen's cursor did. */
+            static int tc = -2;
+            if (tc == -2) { const char *e = getenv("GT_TESTCLASS"); tc = e && *e ? atoi(e) & 15 : -1; }
+            if (tc >= 0) { WR32(0xBB4F60u + 0x0Cu, (uint32_t)tc); WR32(0xBB4F60u + 0x08u, (uint32_t)(tc < 8 ? tc : tc - 8)); }
+            static int tk = -2;   /* GT_TESTCOL=<0..3>: and the colour: 0 yellow, 1 blue, 2 red, 3 green */
+            if (tk == -2) { const char *e = getenv("GT_TESTCOL"); tk = e && *e ? atoi(e) & 3 : -1; }
+            if (tk >= 0) WR32(0xBB4F60u + 0x04u, (uint32_t)tk);
+            {   /* GT_TESTSWAP=31,33,20: hero of the 1st, 2nd .. visit to the select screen: class (hex digit) and colour */
+                static const char *sw; static int si, vis = -1, in; if (!si) { si = 1; sw = getenv("GT_TESTSWAP"); }
+                if (sw) {
+                    int sel = RD32(0xBD4D60u) == 0x400Bu; if (sel && !in) vis++; in = sel;
+                    int k = vis < 0 ? 0 : vis, n = (int)(strlen(sw) + 1) / 3; if (k >= n) k = n - 1;
+                    int cl = sw[k * 3] <= '9' ? sw[k * 3] - '0' : (sw[k * 3] | 32) - 'a' + 10;
+                    WR32(0xBB4F60u + 0x0Cu, (uint32_t)cl); WR32(0xBB4F60u + 0x08u, (uint32_t)(cl < 8 ? cl : cl - 8)); WR32(0xBB4F60u + 0x04u, (uint32_t)(sw[k * 3 + 1] - '0'));
+                }
+            }
         }
         {   /* Launcher cheats, applied to every living player (players 0xBB4F60, stride 0x6140, health float +0x3658).
              * GT_GOLD=1: gold (+0x3668, the game caps it at 99999) kept at 99999.
@@ -1486,6 +1619,10 @@ void x86_hle(X86Context *c, uint32_t va) {
                     }
                     if (gold && RD32(p + 0x3668) != 99999) WR32(p + 0x3668, 99999);
                     int lv = (int32_t)RD32(p + 0x6108);
+                    {   /* GT_TESTLEVEL=n (test, with GT_GOLD=1): every hero is level n, without its experience points */
+                        const char *tl = getenv("GT_TESTLEVEL");
+                        if (tl && *tl && lv >= 1) WR32(p + 0x6108, (uint32_t)atoi(tl));
+                    }
                     if (maxlv && lv >= 1 && lv < 99) {
                         WR32(p + 0x6108, 99);
                         uint32_t need = 99 * 0x11F8 - 0x1B0D0;
@@ -1511,9 +1648,13 @@ void x86_hle(X86Context *c, uint32_t va) {
                                                         {5, 0x100000}, {5, 0x80000}, {9, 0x80000}};
                     int nset = pups >= 2 ? 12 : 5;
                     uint32_t all[31][2];
-                    if (pups == 4) {   /* GT_POWERUPS=4 (test): the four amulets (type 5, value 1..4) */
+                    if (pups == 5) {   /* GT_POWERUPS=5 (test): a real speed boost and the shop's old one */
+                        nset = 2; all[0][0] = 7; all[0][1] = 0; all[1][0] = 9; all[1][1] = 0x10000u;
+                    } else if (pups == 6) {   /* GT_POWERUPS=6 (test): only the shop's old one */
+                        nset = 1; all[0][0] = 9; all[0][1] = 0x10000u;
+                    } else if (pups == 4) {   /* GT_POWERUPS=4 (test): the four amulets (type 5, value 1..4) */
                         for (nset = 0; nset < 4; nset++) { all[nset][0] = 5; all[nset][1] = (uint32_t)nset + 1; }
-                    } else if (pups >= 3) {   /* GT_POWERUPS=3: the first 31 items of the mini_inv_items table (0x123788) */
+                    } else if (pups == 3) {   /* GT_POWERUPS=3: the first 31 items of the mini_inv_items table (0x123788) */
                         uint32_t cnt = RD32(0x123B0Cu);
                         nset = 0;
                         for (uint32_t e = 0; e < cnt && e < 128 && nset < 31; e++) {

@@ -148,7 +148,7 @@ static void unlock(int i) {
 /* A cheat or test setting that changes what the conditions read */
 static int cheats_on(void) {
     static const char *const keys[] = { "GT_GOD", "GT_MAXLEVEL", "GT_GOLD", "GT_CRYSTALS", "GT_SHARDS", "GT_RUNES",
-                                        "GT_UNLOCK", "GT_BOSSHP", "GT_POWERUPS", "GT_SKIPCLOUD9", "GT_INPUT" };
+                                        "GT_UNLOCK", "GT_BOSSHP", "GT_POWERUPS", "GT_FULLLEVELS", "GT_SKIPCLOUD9", "GT_INPUT" };
     static int gen, on;
     if (gen != g_rs_gen) {
         gen = g_rs_gen; on = 0;

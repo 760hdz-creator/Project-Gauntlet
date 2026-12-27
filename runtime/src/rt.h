@@ -47,6 +47,9 @@ uint32_t pad_sdl_set_state(uint32_t port, uint16_t *vib);   /* left (low frequen
 
 /* memory */
 void mem_init(void);
+void mem_report(const char *why, uint32_t size);
+void mem_eat(uint32_t keep);                             /* debug: leave only this much free */
+void mem_sizes(void);                                    /* debug: log the block sizes */
 uint32_t mem_alloc(uint32_t size, uint32_t align);   /* guest RAM, zeroed; 0 on failure */
 void mem_free(uint32_t va);
 uint32_t mem_size(uint32_t va);

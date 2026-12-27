@@ -233,6 +233,32 @@ static ID3D11ShaderResourceView *upload(uint32_t *px, UINT w, UINT h, uint32_t *
     return srv;
 }
 
+/* A picture file as a texture with mips, made on the calling thread (hdmesh.c: the base colour of an HD model).
+ * mean: 0xRRGGBB of the whole picture. NULL on failure. */
+ID3D11ShaderResourceView *hdtex_load_file(ID3D11Device *dev, const char *path, int *pw, int *ph, uint32_t *mean) {
+#ifdef _WIN32
+    if (!wic) {
+        CoInitializeEx(NULL, COINIT_MULTITHREADED);
+        if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&wic))) return NULL;
+    }
+#endif
+    if (!q_dev) q_dev = dev;
+    UINT w = 0, h = 0;
+    uint32_t *px = decode_png(path, &w, &h);
+    if (!px) return NULL;
+    uint64_t s[3] = {0};
+    for (size_t i = 0, n = (size_t)w * h; i < n; i += 7) { s[0] += px[i] & 255; s[1] += px[i] >> 8 & 255; s[2] += px[i] >> 16 & 255; }
+    size_t cnt = ((size_t)w * h + 6) / 7;
+    if (mean) *mean = (uint32_t)(s[0] / cnt) << 16 | (uint32_t)(s[1] / cnt) << 8 | (uint32_t)(s[2] / cnt);
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] |= 0xFF000000u;   /* a model's base colour is solid */
+    uint32_t bytes;
+    int dbg = g_debug; g_debug = 0;
+    ID3D11ShaderResourceView *srv = upload(px, w, h, &bytes);
+    g_debug = dbg;
+    *pw = (int)w; *ph = (int)h;
+    return srv;
+}
+
 /* Several pack files share this TEX0 (palette variants): take the one closest to the original, if close enough. */
 static int pick(Entry *e) {
     static const double kMax = 40;   /* mean channel difference above which no variant is used */

@@ -116,6 +116,79 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
 
 static HANDLE g_main_thread;
 
+/* GT_PROF=<s1>,<s2> (seconds since the start): where the game's thread is, every 2 ms, to out/prof.txt: one line per sample,
+ * the return addresses in the exe found on its stack, innermost first (tools/symbolize.py's map names them). */
+static DWORD WINAPI prof_thread(void *p) {
+    double a = 0, b = 0; (void)p;
+    static uintptr_t st[1024];
+    if (sscanf(getenv("GT_PROF"), "%lf,%lf", &a, &b) != 2) return 0;
+    Sleep((DWORD)(a * 1000));
+    FILE *f = fopen("out/prof.txt", "w"); if (!f) return 0;
+    uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+    ULONGLONG end = GetTickCount64() + (ULONGLONG)((b - a) * 1000);
+    while (GetTickCount64() < end) {
+        Sleep(2);
+        if (SuspendThread(g_main_thread) == (DWORD)-1) continue;
+        CONTEXT cx = {.ContextFlags = CONTEXT_CONTROL}; int got = 0;
+        if (GetThreadContext(g_main_thread, &cx)) {
+            MEMORY_BASIC_INFORMATION mbi;
+            if (VirtualQuery((void *)cx.Rsp, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT) {
+                size_t left = ((uintptr_t)mbi.BaseAddress + mbi.RegionSize - cx.Rsp) / sizeof *st;
+                got = (int)(left < 1024 ? left : 1024); memcpy(st, (void *)cx.Rsp, got * sizeof *st);
+            }
+        }
+        ResumeThread(g_main_thread);
+        for (int i = -1, m = 0; i < got && m < 10; i++) {
+            uintptr_t v = i < 0 ? cx.Rip : st[i];
+            if (v > base + 0x1000 && v < base + 0x5000000) { fprintf(f, "%llX ", (unsigned long long)(v - base)); m++; } else if (i < 0) fprintf(f, "ext ");
+        }
+        fputc('\n', f);
+    }
+    fclose(f); LOG("[prof] out/prof.txt written\n");
+    return 0;
+}
+
+/* GT_FRAMELOG=1: what the game's thread does in a frame that takes over 100 ms ([stall] lines before its [frame] long frame
+ * line; tools/symbolize.py names the addresses). gt_frame_need sets g_frame_beat. The stack is only copied while the thread
+ * stands still: it may hold the log's or the loader's lock. */
+static volatile ULONGLONG g_frame_beat;
+static DWORD WINAPI stall_thread(void *p) {
+    (void)p;
+    static uintptr_t st[2048];
+    ULONGLONG seen = 0; int n = 0;
+    for (;;) {
+        Sleep(25);
+        ULONGLONG b = g_frame_beat, now = GetTickCount64();
+        if (b != seen) { seen = b; n = 0; }
+        if (!b || n >= 3 || now < b + (100u << n)) continue;
+        n++;
+        if (SuspendThread(g_main_thread) == (DWORD)-1) continue;
+        CONTEXT cx = {.ContextFlags = CONTEXT_CONTROL};
+        int got = 0;
+        if (GetThreadContext(g_main_thread, &cx)) {
+            MEMORY_BASIC_INFORMATION mbi;
+            if (VirtualQuery((void *)cx.Rsp, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT) {
+                size_t left = ((uintptr_t)mbi.BaseAddress + mbi.RegionSize - cx.Rsp) / sizeof *st;
+                got = (int)(left < 2048 ? left : 2048);
+                memcpy(st, (void *)cx.Rsp, got * sizeof *st);
+            }
+        }
+        ResumeThread(g_main_thread);
+        char o[900]; int k = snprintf(o, sizeof o, "[stall] %llu ms into a frame:", now - b);
+        uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+        for (int i = -1, m = 0; i < got && m < 18 && k < 820; i++) {
+            uintptr_t v = i < 0 ? cx.Rip : st[i];
+            HMODULE h = NULL; char name[MAX_PATH];
+            if (v < 0x10000 || !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)v, &h) || !h) continue;
+            if ((uintptr_t)h == base) k += snprintf(o + k, sizeof o - k, " +%llX", (unsigned long long)(v - base));
+            else if (m < 9 && GetModuleFileNameA(h, name, sizeof name)) { const char *f = strrchr(name, '\\'); k += snprintf(o + k, sizeof o - k, " %.40s+%llX", f ? f + 1 : name, (unsigned long long)(v - (uintptr_t)h)); }
+            else continue;
+            m++;
+        }
+        LOG("%s\n", o);
+    }
+}
+
 static DWORD WINAPI watchdog(void *p) {
     DWORD secs = (DWORD)(uintptr_t)p;
     for (int sample = 0; sample < 3; sample++) {
@@ -271,6 +344,9 @@ uint32_t gt_frame_need(void) {
     {   /* GT_FRAMELOG=1: frame intervals (ms between frame ends) and the wait, every 120 frames */
         static int on = -1; static uint32_t prev_last, n, hist[8], maxw;
         if (on < 0) on = getenv("GT_FRAMELOG") != NULL;
+#ifdef _WIN32
+        if (on) g_frame_beat = GetTickCount64();
+#endif
         if (on && last != prev_last) {
             uint32_t iv = last - prev_last, b8 = iv / 10 > 7 ? 7 : iv / 10;
             hist[b8]++; prev_last = last;
@@ -363,6 +439,8 @@ int main(int argc, char **argv) {
     g_missed = fopen("out/missed_targets.txt", "a");
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_main_thread, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);
+    if (getenv("GT_FRAMELOG")) CreateThread(NULL, 0, stall_thread, NULL, 0, NULL);
+    if (getenv("GT_PROF")) CreateThread(NULL, 0, prof_thread, NULL, 0, NULL);
     if (getenv("GT_WATCHDOG")) CreateThread(NULL, 0, watchdog, (void *)(uintptr_t)atoi(getenv("GT_WATCHDOG")), 0, NULL);
 #endif
     fs_log_saves();

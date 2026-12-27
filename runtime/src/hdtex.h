@@ -18,3 +18,5 @@ ID3D11ShaderResourceView *hdtex_get(ID3D11Device *dev, int id);
 int hdtex_over_budget(void);
 /* Free loaded HD textures that no texture cache entry holds, oldest first, until under the budget. */
 void hdtex_trim(ID3D11Device *dev);
+/* A picture file as a texture with mips, made on the calling thread; mean = 0xRRGGBB of the picture. NULL on failure. */
+ID3D11ShaderResourceView *hdtex_load_file(ID3D11Device *dev, const char *path, int *pw, int *ph, uint32_t *mean);

@@ -71,10 +71,51 @@ static int16_t *read_pcm(FILE *f, uint64_t at, uint64_t bytes) {
     return NULL;
 }
 
+/* Piano of the Ghost Town in packs from before 2026-12-26: takes the treble down to what the original has (tools/hdaudio, PICK piano) */
+static const int kPiano[257] = {
+    -213, 190, -170, 122, -60, -2, -17, -73, 39, -11, 61, -42, 86, 8, -73, 116,
+    -181, 146, -82, 90, -56, 45, -15, -69, 64, -149, 102, -44, 60, -37, 45, -38,
+    -34, 31, -91, 95, -88, 148, -140, 92, -45, -67, 60, -125, 109, -69, 107, -79,
+    65, -50, -7, 8, -76, 91, -101, 129, -91, 78, -64, 19, -54, -57, 58, -111,
+    136, -70, 73, -20, 12, -56, -42, 22, -65, 135, -47, 134, -34, -3, -66, -45,
+    -60, 45, 48, 36, 38, 33, -86, -132, -81, -50, 70, 154, 39, 151, -98, -112,
+    -179, -119, 8, 128, 247, 83, 148, -208, -178, -311, -110, 68, 279, 320, 197, 22,
+    -323, -394, -421, -73, 235, 696, 533, 331, -217, -933, -1018, -885, 141, 1688, 3359, 4695,
+    37124, 11943, 6808, 2590, 292, -632, -1003, -859, -504, 163, 524, 630, 562, 8, -346, -448,
+    -504, -250, 18, 141, 128, 74, -241, -447, -470, -421, -262, -126, -91, -109, -180, -353,
+    -548, -408, -435, -351, -144, -338, -194, -356, -412, -535, -486, -337, -415, -278, -398, -314,
+    -419, -384, -518, -406, -428, -309, -372, -375, -376, -420, -387, -458, -412, -397, -344, -337,
+    -426, -333, -394, -360, -389, -382, -413, -236, -391, -315, -322, -335, -273, -329, -340, -332,
+    -239, -312, -263, -285, -227, -262, -253, -273, -345, -107, -363, -111, -284, -145, -221, -139,
+    -293, -185, -199, -146, -147, -212, -61, -228, -71, -233, -156, -101, -148, -14, -221, 79,
+    -311, 130, -304, 19, -183, 90, -174, 3, -100, -51, -225, 160, -545, 522, -680, 590,
+    -733,
+};
+static void fix_piano(int16_t *pcm) {
+    for (uint32_t i = 0; i < g_h.nsnd; i++) {
+        Snd *s = &g_snd[i];
+        if (s->hash != 0x537d63f1bd6222bbull || s->send == 0 || s->frames <= 256) continue;    /* a newer pack has no room on it */
+        int n = (int)s->frames;
+        int16_t *d = pcm + s->at / 2, *o = malloc((size_t)n * 2);
+        if (!o) return;
+        memcpy(o, d, (size_t)n * 2);
+        for (int k = 0; k < n; k++) {                    /* it loops: the ends meet */
+            int64_t v = 32768;
+            for (int j = 0; j < 257; j++) { int q = k + 128 - j; if (q < 0) q += n; else if (q >= n) q -= n; v += (int64_t)kPiano[j] * o[q]; }
+            v >>= 16;
+            d[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+        free(o);
+        s->send = 0;
+        LOG("[hdaudio] older pack: the piano is made softer\n");
+    }
+}
+
 static DWORD WINAPI loader(void *arg) {
     FILE *f = arg;
     int16_t *p = read_pcm(f, 0, g_h.snd_bytes);
     if (!p) { LOG("[hdaudio] the sounds could not be read\n"); hds_audio_pack(2, g_h.nsnd, g_h.ntune); }
+    if (p) fix_piano(p);
     MemoryBarrier();
     g_sndpcm = p;
     if (g_log) LOG("[hdaudio] %u sounds in memory, %.0f MB\n", g_h.nsnd, g_h.snd_bytes / 1e6);

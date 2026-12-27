@@ -202,7 +202,7 @@ static void idle_ms(int ms) {
 static const char *const sim_keys[] = {
     "GT_FPS", "GT_ITEMFIX", "GT_FLOORFIX", "GT_GORE", "GT_GORESCALE", "GT_DRAWDIST", "GT_GOD", "GT_MAXLEVEL",
     "GT_CRYSTALS", "GT_BOSSHP", "GT_BOSSTIMER", "GT_UNLOCK", "GT_POWERUPS", "GT_ALLCHARS", "GT_GOLD", "GT_RUNES",
-    "GT_SHARDS", "GT_SKIPCLOUD9", "GT_QUIT", "GT_INVUI", "GT_WHEELFAV", "GT_TELEPORT", "GT_VBLANKHZ", NULL };
+    "GT_SHARDS", "GT_SKIPCLOUD9", "GT_FULLLEVELS", "GT_QUIT", "GT_INVUI", "GT_WHEELFAV", "GT_TELEPORT", "GT_VBLANKHZ", NULL };
 
 static const char *build_id(void) {
 #ifdef GT_VERSION

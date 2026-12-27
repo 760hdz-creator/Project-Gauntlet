@@ -77,6 +77,22 @@ typedef struct { uint32_t va, size; } Block;
 static Block *blocks;   /* sorted by va, allocated blocks only */
 static int nblocks, capblocks;
 
+/* How much is free, and the largest piece: the game draws a texture it got no memory for with the one bound before. */
+void mem_report(const char *why, uint32_t size) {
+    uint32_t cur = HEAP_BASE, sum = 0, big = 0;
+    for (int i = 0; i <= nblocks; i++) {
+        uint32_t end = i < nblocks ? blocks[i].va : HEAP_END, gap = end > cur ? end - cur : 0;
+        sum += gap; if (gap > big) big = gap;
+        if (i < nblocks) cur = blocks[i].va + blocks[i].size;
+    }
+    LOG("[mem] %s %u: %u KB free, largest piece %u KB, %d blocks\n", why, size, sum >> 10, big >> 10, nblocks);
+}
+
+/* The heap ends 1 MB below the end of RAM (the console keeps GPU instance memory there; nothing of ours uses it). While
+ * g_mem_reserve is set (gt_tex_repair, hle.c), an allocation that finds no room may use that part too. */
+int g_mem_reserve;
+#define RESERVE_END (HEAP_END + 0xE0000u)
+
 uint32_t mem_alloc(uint32_t size, uint32_t align) {
     if (!size) size = 1;
     if (align < 16) align = 16;
@@ -85,7 +101,7 @@ uint32_t mem_alloc(uint32_t size, uint32_t align) {
     int i = 0;
     for (;; i++) {
         uint32_t start = (cur + align - 1) & ~(align - 1);
-        uint32_t limit = i < nblocks ? blocks[i].va : HEAP_END;
+        uint32_t limit = i < nblocks ? blocks[i].va : g_mem_reserve && size < 0x40000 ? RESERVE_END : HEAP_END;
         if (start + size <= limit && start + size > start) {
             if (nblocks == capblocks) {
                 capblocks = capblocks ? capblocks * 2 : 256;
@@ -98,8 +114,36 @@ uint32_t mem_alloc(uint32_t size, uint32_t align) {
             memset(g_mem + start, 0, size);
             return start;
         }
-        if (i >= nblocks) return 0;
+        if (i >= nblocks) {
+            static int said;
+            if (said < 100) { said++; mem_report("NO MEMORY for", size); }
+            return 0;
+        }
         cur = blocks[i].va + blocks[i].size;
+    }
+}
+
+void mem_sizes(void) {   /* GT_MEMLOG (debug): the block sizes that take the most memory */
+    static struct { uint32_t size, n; } t[4096]; int nt = 0;
+    for (int i = 0; i < nblocks; i++) {
+        int k = 0; while (k < nt && t[k].size != blocks[i].size) k++;
+        if (k == nt) { if (nt == 4096) continue; t[nt].size = blocks[i].size; t[nt++].n = 0; }
+        t[k].n++;
+    }
+    char buf[600]; int n = 0;
+    for (int r = 0; r < 16; r++) {
+        int b = -1; for (int k = 0; k < nt; k++) if (t[k].n && (b < 0 || (uint64_t)t[k].size * t[k].n > (uint64_t)t[b].size * t[b].n)) b = k;
+        if (b < 0) break;
+        n += snprintf(buf + n, sizeof buf - n, " %ux%u", t[b].n, t[b].size); t[b].n = 0;
+    }
+    LOG("[mem] blocks:%s\n", buf);
+}
+
+void mem_eat(uint32_t keep) {   /* GT_EATMEM (debug): take memory in 64 KB and 4 KB pieces until only `keep` bytes are free */
+    for (;;) {
+        uint32_t cur = HEAP_BASE, sum = 0;
+        for (int i = 0; i <= nblocks; i++) { uint32_t end = i < nblocks ? blocks[i].va : HEAP_END; sum += end > cur ? end - cur : 0; if (i < nblocks) cur = blocks[i].va + blocks[i].size; }
+        if (sum < keep + 0x1000 || !((sum >= keep + 0x10000 && mem_alloc(0x10000, 16)) || mem_alloc(0x1000, 16))) return;
     }
 }
 

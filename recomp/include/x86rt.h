@@ -68,6 +68,13 @@ void invui_rs_toggle(int port);    /* RECOMP SETTINGS page (runtime invui.c): F1
 int invui_rs_open(void);
 int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx, int16_t ly);   /* hle.c: 1 = page open, hide the input */
 void invui_shop_tick(X86Context *c, uint32_t port, uint32_t esp);   /* do_shopping (lift.py SOURCE_PATCHES): HD shop actions */
+void gt_tex_repair(X86Context *c, uint32_t id);   /* sSetTexture (lift.py SOURCE_PATCHES): load a texture that has no picture again */
+/* HD player models (runtime hdmesh.c; lift.py SOURCE_PATCHES): draw-only hooks of the model tree traversal */
+void hdm_traverse(int on);
+void hdm_node(uint32_t node);
+void hdm_anim(uint32_t atree);          /* DoAnimateTree 0x16BF0: which sequence a tree plays */
+void hdm_part_begin(X86Context *c);
+void hdm_part_end(X86Context *c);
 
 /* ---- memory ---- */
 static inline uint8_t RD8(uint32_t a) { return g_mem[a]; }

@@ -24,7 +24,7 @@ from poc import measure
 
 SR = 48000
 CHOICE = dict(magic="ai_master", pickup="ai_master", ui="ai_master", ambience="faithful")      # all others: cinematic
-PICK = dict(hammer="remastered", suprshot="ai")
+PICK = dict(hammer="remastered", suprshot="ai", piano="faithful")   # piano (Ghost Town): shrill with the made-up treble, a player said
 BUS = dict(music=0, announcer=2)                                                                # all others: 1 = effects
 # After the first play test (too loud and distorted; chests, magic and teleports worst): these sounds go down, and so does their
 # AI band, which had made 5 to 16 kHz 6 to 11 dB stronger. TRIM_DB leaves room for peaks, so the limiter has little to do.

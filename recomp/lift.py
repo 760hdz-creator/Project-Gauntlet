@@ -1327,9 +1327,109 @@ SOURCE_PATCHES += [
     (0x95B00, "L_00095B00:;\n", "if (invui_hud_hide_text(RD32(esp + 4), RD32(esp + 8), RD32(esp + 12))) { eax = 0; " + _RET + " }\nL_00095B00:;\n", 1),
 ]
 
+# Particles (9A740 DrawPsysSub, every flame): a particle was dropped when one of its two corners lay outside the original 4:3
+# picture, past the original far distance, or was smaller than about a pixel of the console's picture. With the wide view,
+# the zoom and the longer draw distance the fires went out at the sides and far away while their coals stayed. The bounds follow
+# the view as in 94A80 above, a quarter wider (a flame at the edge must not vanish whole), the least size is a quarter.
+SOURCE_PATCHES += [
+    (0x9A740, "FCOM(c, ST(0), (double)RDF32((uint32_t)(ecx + 0x5Cu))); FPOP(c);",
+     "FCOM(c, ST(0), (double)RDF32((uint32_t)(ecx + 0x5Cu)) * g_cull_far / g_cull_zoom); FPOP(c);", 1),
+    (0x9A740, "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148238u))); FPOP(c);",
+     "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148238u)) * 1.25 / (g_cull_x * g_cull_zoom)); FPOP(c);", 2),
+    (0x9A740, "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148244u))); FPOP(c);",
+     "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148244u)) * 1.25 / (g_cull_x * g_cull_zoom)); FPOP(c);", 2),
+    (0x9A740, "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148260u))); FPOP(c);",
+     "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148260u)) * 1.25 / (g_cull_zoom)); FPOP(c);", 2),
+    (0x9A740, "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148258u))); FPOP(c);",
+     "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148258u)) * 1.25 / (g_cull_zoom)); FPOP(c);", 2),
+    (0x9A740, "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148240u))); FPOP(c);",
+     "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x148240u)) * 0.25); FPOP(c);", 1),
+    (0x9A740, "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x14823Cu))); FPOP(c);",
+     "FCOM(c, ST(0), (double)RDF32((uint32_t)(0x14823Cu)) * 0.25); FPOP(c);", 1),
+]
+
+# Particles (9A4E0 MBPsysStartFrame): their clock runs in 1/30 s. The game rounded each frame's time to whole ticks and threw the
+# rest away: at 60 fps a frame is half a tick, right on the edge, so flames ran at twice their speed or stood still as the frame
+# time wavered. The rest (12D090) is carried now. A frame longer than 9 ticks (loading, a screenshot) aged every flame of a
+# camp fire (particles of 9 ticks) at once and the fire was out for a moment: from 4 ticks on, such a frame counts as one tick.
+SOURCE_PATCHES += [
+    (0x9A4E0, "b = (uint32_t)0x4C4B40u, ci = 0;", "b = (uint32_t)(RDF32(0x12D090u) * 1e7f), ci = 0;", 1),
+    (0x9A4E0, "b = (uint32_t)0x8F0D180u, ci = 0;", "b = (uint32_t)40000000u, ci = 0;", 1),
+]
+
+# Particles (9B6F0 MBDrawPsys): new ones are written into a ring up to its end or up to the oldest one. With the newest in the
+# last slot the writing goes on at the first, but the limit stayed the end: a second particle in the same tick ran over the
+# oldest, the ring counted as one particle, and the whole flame went out and grew again (camp fires, 9 slots: about once
+# a second or two). After the jump to the first slot the limit is the oldest particle. An empty ring (eax 0) keeps the end
+# as its limit: with 0 the writing ran on into the data of other flames, which then hung in the air. (9B89B: the same code, entered later.)
+SOURCE_PATCHES += [
+    (0x9B6F0, "L_0009BB49:;\n", "L_0009BB49:;\n    if (eax) ebx = eax;\n", 1),
+    (0x9B89B, "L_0009BB49:;\n", "L_0009BB49:;\n    if (eax) ebx = eax;\n", 1),
+]
+
+# sSetTexture A8050 (eax = texture id, bl = stage) returns without binding when the texture's record has no D3D texture, so
+# the next object is drawn with whatever was bound last (the Archers' bow and shadow in Tower stone). gt_tex_repair
+# (runtime hle.c) loads such a texture again first.
+SOURCE_PATCHES += [
+    (0xA8050, "L_000A8050:;\n", "c->esp = esp; gt_tex_repair(c, eax);\nL_000A8050:;\n", 1),
+]
+
+# HD player models (runtime/src/hdmesh.c): a skinned host mesh in place of a player's rigid body parts. Draw-only hooks,
+# the game's own code runs unchanged: pbTraverseDrawObjects A9190 reports every node after its matrix push (A8D60, node
+# in esi); pbDrawObject A4AB0 is bracketed at its two call sites (MBSetupObject 97680, drawSortObjSub2 97290) and
+# pbTreeTraverse A9260 at its call site (96151).
+SOURCE_PATCHES += [
+    (0xA9190, "L_000A91CC:;\n", "L_000A91CC:;\n    hdm_node(esi);\n", 1),
+    (0x16BF0, "L_00016BF0:;\n", "L_00016BF0:;\n    hdm_anim(RD32(esp + 4));\n", 1),
+]
+_HDM_ANY = [
+    ("f_000A4AB0(c); eax=c->eax;", "hdm_part_begin(c); f_000A4AB0(c); hdm_part_end(c); eax=c->eax;"),
+    ("f_000A9260(c); eax=c->eax;", "hdm_traverse(1); f_000A9260(c); hdm_traverse(0); eax=c->eax;"),
+]
+
+# ShopLoadData: invui.c gt_shop_rows puts the speed powerup into the list of goods.
+SOURCE_PATCHES += [
+    (0x7ED70, "L_0007EDC8:;\n", "L_0007EDC8:;\n    { extern uint32_t gt_shop_rows(uint32_t); eax = gt_shop_rows(eax); }\n", 1),
+    # do_shopping gives the boost of the levels (type 7), not 9/10000 (a mark without speed); see gt_shop_rows.
+    (0x7F610, "L_0007FBA9:;\n    { uint32_t t = (uint32_t)0x10000u;", "L_0007FBA9:;\n    { uint32_t t = (uint32_t)0x0u;", 1),
+    (0x7F610, "L_0007FBB3:;\n    { uint32_t t = (uint32_t)0x9u;", "L_0007FBB3:;\n    { uint32_t t = (uint32_t)0x7u;", 1),
+    (0x634D0, "L_000634E2:;\n", "L_000634E2:;\n    { extern void gt_speed_merge(uint32_t); gt_speed_merge(ebp); }\n", 1),
+]
+
+# Familiar choice (runtime familiar.c). Four more model slots, one per player. The game has three tables of 21 slots:
+# the slot table B88660 (count, then 16 bytes a slot), the names BA6980 (32 bytes) and the background loads BA6C20 (24
+# bytes; the lock marks BA6E20 follow at once, and level A1 with 25 slots wrote over them). They move to the free memory
+# behind the image: BFD000, BFD800, BFDC00 (names and loads in SOURCE_PATCHES_ANY). The limit goes from 21 to 29, and the game's memory arena (A0A80) grows from 24 MB by the slots' 1.5 MB, so levels have
+# as much as before.
+SOURCE_PATCHES += [
+    (0xA4580, "0xB88660u", "0xBFD000u", 2),
+    (0xA45A0, "0xB88660u", "0xBFD000u", 1),
+    (0x968F0, "b = (uint32_t)0x15u, ci = 0;", "b = (uint32_t)0x1Du, ci = 0;", 1),
+    (0xA0A80, "(uint32_t)0x1800000u", "(uint32_t)0x1980000u", 2),
+    (0x64890, "L_00064936:;\n", "L_00064936:;\n    { extern void gt_fam_setup(X86Context *, uint32_t); gt_fam_setup(c, esp); }\n", 1),
+    # load_player (65A10), after its InitPlayerMissiles call (levels only: the Tower keeps what was there); esi = the player
+    (0x65A10, "L_00065AEE:;\n", "L_00065AEE:;\n    { extern void gt_fam_init(X86Context *, uint32_t, uint32_t); gt_fam_init(c, esp, esi); }\n", 1),
+    # PlayerProcessFamiliar: where the animal flies (class data +164) comes from the animal's class, not from the hero's
+    (0x63200, "0xBB4EE0u", "0xBFD5C0u", 11),
+    (0x63200, "L_00063200:;\n", "L_00063200:;\n    { extern void gt_fam_data(uint32_t); gt_fam_data(RD32(esp + 4u)); }\n", 1),
+    (0x64EC0, "L_00064EC0:;\n", "L_00064EC0:;\n    { extern void gt_fam_texmods(X86Context *, uint32_t, uint32_t, int); gt_fam_texmods(c, esp, RD32(esp + 4u), 0); }\n", 1),
+    (0x64F10, "L_00064F10:;\n", "L_00064F10:;\n    { extern void gt_fam_texmods(X86Context *, uint32_t, uint32_t, int); gt_fam_texmods(c, esp, RD32(esp + 4u), 1); }\n", 1),
+    # Sumner's own menu (HintMenu 61310, "How Can I Help You?"): one more entry, "Familiar"; picking it leaves the menu as B does
+    (0x61310, "L_0006136D:;\n", "L_0006136D:;\n    { extern void gt_fam_menu(uint32_t); gt_fam_menu(edx); }\n", 1),
+    (0x602A0, "L_00060E84:;\n", "L_00060E84:;\n    { extern int gt_fam_pick(uint32_t, uint32_t); if (gt_fam_pick(RD32(esp + 0x10u), ebx)) WR32(esp + 0x10u, 0xFFFFFFFFu); }\n", 1),
+]
+
+# Items with a player count (4D3F0 show_item) and the pick-up by enemies that needs a second player (4EBCA): hle.c gt_item_players.
+SOURCE_PATCHES += [
+    (0x4D3F0, "ecx = (uint32_t)(RD32((uint32_t)(0xBD4D68u)));", "{ extern uint32_t gt_item_players(uint32_t, uint32_t); ecx = gt_item_players(RD32(0xBD4D68u), eax); }", 1),
+    (0x4EB50, "uint32_t a = RD32((uint32_t)(0xBD4D68u)), b = (uint32_t)0x1u", "extern uint32_t gt_item_players(uint32_t, uint32_t); uint32_t a = gt_item_players(RD32(0xBD4D68u), 0), b = (uint32_t)0x1u", 1),
+]
+
 # Patches for code that the lifter emits in several functions (jump-table cases of one large function are lifted as
 # functions of their own, so the same call site exists in each): applied wherever the text occurs.
 SOURCE_PATCHES_ANY = [
+    ("L_0002D012:;\n", "L_0002D012:;\n    { extern void gt_spell(uint32_t, uint32_t); gt_spell(edi, RD32(esp + 0x24u)); }\n"),   # StartMissile's end: spells give light
+    ("L_0007328F:;\n", "L_0007328F:;\n    { extern void gt_spell(uint32_t, uint32_t); gt_spell(edi, (RD32(esp + 0x10u) - 0xBB4F60u) / 0x6140u + 1); }\n"),   # DoPlyrSfxSub: strong attacks
     # Player item pickup (GitHub issue #5). The walking states test items (6CA50, return 71F05; player, &pos,
     # &probe, ...) at pos + move * 2 * [player+0x9B4]: the reach grows with the move of one frame, so at 60 fps it
     # was 1.78 instead of 2.38 (measured on the Mausoleum crystal behind the roots, which the walls keep 2+ away).
@@ -1342,6 +1442,9 @@ SOURCE_PATCHES_ANY = [
     ("L_000636AE:;\n    ST(0) = (ST(0)) * (RDF64((uint32_t)(0x114690u)));",
      "L_000636AE:;\n    ST(0) = (ST(0)) * (g_item_boss_x1 ? 1.0 : RDF64((uint32_t)(0x114690u)));"),
 ]
+SOURCE_PATCHES_ANY += _HDM_ANY
+SOURCE_PATCHES_ANY += [("0xBA6980u", "0xBFD800u"), ("0xBA699Fu", "0xBFD81Fu")]   # the model slots' names and loads: see "Familiar choice"
+SOURCE_PATCHES_ANY += [(f"0xBA6C{x:X}u", f"0xBFDC{x - 0x20:02X}u") for x in range(0x20, 0x38, 4)]
 
 
 # Hot math helpers (about 30% of the game thread in the Tower with four players): their x87 stack lives in C locals

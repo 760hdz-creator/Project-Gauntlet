@@ -48,10 +48,10 @@ static const wchar_t kUninstKey[] = L"Software\\Microsoft\\Windows\\CurrentVersi
 static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
-       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, ID_HDA_STATUS, ID_HD_LAST, ID_HD_SUM, ID_HD_WORK, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
+       ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, ID_HDA_STATUS, ID_HDC_USE, ID_HDC_EDIT, ID_HDC_BROWSE, ID_HDC_ZIP, ID_HDC_STATUS, ID_HD_LAST, ID_HD_SUM, ID_HD_WORK, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
        ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
-       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
+       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_STEAM, ID_PADPLAYER, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_ONLINE, PG_COUNT };
 #define WM_APP_STATUS (WM_APP + 1)
@@ -61,9 +61,9 @@ enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAME
 #define WM_APP_UPDATING (WM_APP + 5) // launcher: wp 1 = new setup started (close), 0 = download failed
 #define WM_APP_ANDROID (WM_APP + 6)  // launcher: Android APK build finished (wp 1 = ok; g_error / g_apk)
 #define WM_APP_NVGET (WM_APP + 8)    // launcher: NVIDIA's DLSS files came (wp 1 = ok; g_error)
-#define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download / zip unpack finished (wp 1 = ok; g_error; lp bit 0 = the textures came, bit 1 = the movies)
+#define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download / zip unpack finished (wp 1 = ok; g_error; lp = the packs that came, kPack bits)
 
-static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus, g_hdAud, g_hdAudStatus, g_hdLast, g_hdSum, g_hdWork;
+static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus, g_hdAud, g_hdAudStatus, g_hdChr, g_hdChrStatus, g_hdLast, g_hdSum, g_hdWork;
 static bool g_updAvail, g_updBusy;   // launcher: a newer version exists / it is downloading (the UPDATE menu item)
 static bool g_updating, g_running, g_ok, g_launcher;
 static bool g_portable;   // started by RecompLauncher: everything stays in its data folder (no registry, shortcuts or updates)
@@ -607,38 +607,35 @@ static int CountGtms(const std::wstring& d) {
 }
 // ---- HD pack: tools\gt_hdget.py downloads the textures (and the movies) into <install>\textures and \movies ----
 static HWND g_hdGetBtn;
-// A pack zip the player already has (the Zip... buttons): gt_hdget.py checks that it is the pack of that row
-// (textures\*.png or movies\*.gtm inside) before it unpacks it into <install>\textures (+ hud) or \movies.
-static void UnpackHdZip(std::wstring zip, bool movies) {
+enum { kPackTex = 1, kPackMov = 2, kPackAud = 4, kPackChr = 8, kPackAll = 15 };
+// What gt_hdget.py calls a pack (its --<name> switch and its "DONE: <name>" line), the player's name for it, its size in GB.
+static const struct { int bit; const char* key; const wchar_t* name; double gb; } kPacks[4] = {
+    {kPackTex, "textures", L"HD textures", 2.8}, {kPackMov, "movies", L"HD movies", 1.8}, {kPackAud, "audio", L"HD audio", 2.0}, {kPackChr, "models", L"HD characters", 1.2}};
+static void RunHdGet(const std::wstring& args, int want, const wchar_t* fallback) {
     g_error.clear();
-    std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_hdget.py\" --root \"" +
-                       g_instDir + L"\" --zip \"" + zip + L"\" --as " + (movies ? L"movies" : L"textures");
-    std::wstring err;
-    bool got = false;
+    std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_hdget.py\" --root \"" + g_instDir + L"\"" + args, err;
+    int got = 0;
     int code = RunLines(cmd, g_instDir, [&](const std::string& l) {
         if (!l.compare(0, 3, "## ")) PostStatus(L"HD pack: " + Widen(l.substr(3)) + L"...");
         else if (!l.compare(0, 7, "ERROR: ")) err = Widen(l.substr(7));
-        else if (!l.compare(0, 6, "DONE: ")) got = true;
+        else for (auto& p : kPacks)
+            if (!l.compare(0, 6 + strlen(p.key), std::string("DONE: ") + p.key)) got |= p.bit;
     });
-    bool ok = code == 0 && got;
-    if (!ok) g_error = err.empty() ? L"The zip could not be unpacked." : err;
-    PostMessageW(g_wnd, WM_APP_HDGET, ok, movies ? 2 : 1);
+    bool ok = code == 0 && got == want;
+    if (!ok) g_error = err.empty() ? fallback : err;
+    PostMessageW(g_wnd, WM_APP_HDGET, ok, got);   // packs that came before a later one failed are used all the same
 }
-static void GetHdPack(bool movies) {
-    g_error.clear();
-    std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_hdget.py\" --root \"" +
-                       g_instDir + L"\" --textures" + (movies ? L" --movies --audio" : L"");   // Yes: the whole pack
-    std::wstring err;
-    bool tex = false, aud = false;
-    int code = RunLines(cmd, g_instDir, [&](const std::string& l) {
-        if (!l.compare(0, 3, "## ")) PostStatus(L"HD pack: " + Widen(l.substr(3)) + L"...");
-        else if (!l.compare(0, 7, "ERROR: ")) err = Widen(l.substr(7));
-        else if (!l.compare(0, 14, "DONE: textures")) tex = true;
-        else if (!l.compare(0, 11, "DONE: audio")) aud = true;
-    });
-    bool ok = code == 0 && tex && (!movies || aud);
-    if (!ok) g_error = err.empty() ? L"The HD pack download failed." : err;
-    PostMessageW(g_wnd, WM_APP_HDGET, ok, (tex ? 1 : 0) | (movies ? 2 : 0) | (aud ? 4 : 0));
+// A pack zip the player already has (the Zip... buttons): gt_hdget.py checks that it is the pack of that row (textures\*.png,
+// movies\*.gtm or models\players\... inside) before it unpacks it into the game's folder.
+static void UnpackHdZip(std::wstring zip, int pack) {
+    for (auto& p : kPacks)
+        if (p.bit == pack) RunHdGet(L" --zip \"" + zip + L"\" --as " + Widen(p.key), pack, L"The zip could not be unpacked.");
+}
+static void GetHdPack(int packs) {
+    std::wstring args;
+    for (auto& p : kPacks)
+        if (packs & p.bit) args += L" --" + Widen(p.key);
+    RunHdGet(args, packs, L"The HD pack download failed.");
 }
 
 // ---- NVIDIA DLSS: tools\gt_nvget.py takes NVIDIA's own files out of NVIDIA's Streamline release into <install>\nvidia ----
@@ -760,7 +757,8 @@ static const Cheat kCheats[] = {
     {L"Open all Tower gates (all crystals)", L"GT_CRYSTALS", L"1", nullptr, nullptr},
     {L"All shards and runes (unlocks the final worlds)", L"GT_SHARDS", L"7FE", L"GT_RUNES", L"FFFF"},
     {L"Unlock all characters (secret characters)", L"GT_ALLCHARS", L"1", nullptr, nullptr},
-    {L"Normal item timers in boss fights (the game runs them 3 times as fast)", L"GT_BOSSTIMER", L"1", nullptr, nullptr},
+    {L"Levels as for 4 players (items, traps, generators)", L"GT_FULLLEVELS", L"1", nullptr, nullptr},
+    {L"Normal item timers in boss fights (not 3x faster)", L"GT_BOSSTIMER", L"1", nullptr, nullptr},
     // Cloud9 skip (GT_SKIPCLOUD9) is hidden until it is tested in the Spire (K1):
     // {L"Skip the Cloud9 bonus level (counts as completed)", L"GT_SKIPCLOUD9", L"1", nullptr, nullptr},
 };
@@ -768,18 +766,19 @@ static const int kNumCheats = sizeof kCheats / sizeof kCheats[0];
 
 // ---- HD content: is it on, is it in the right place, are the files good, and did the last game really use it ----
 // A status line's colour: 0 off / nothing there, 1 on and good, 2 on but it will not work.
-static int g_hdState[3] = {0, 0, 0};   // textures, movies, audio
+static int g_hdState[4] = {0, 0, 0, 0};   // textures, movies, audio, characters
+static int g_hdHave;   // kPack bits: the packs whose files are there and good (also when switched off)
 static void HdLine(HWND w, int which, int state, const std::wstring& t) {
     g_hdState[which] = state;
     SetWindowTextW(w, t.c_str());
     InvalidateRect(w, nullptr, TRUE);
 }
-static void UpdateHdSummary() {   // main page: one line for all three
+static void UpdateHdSummary() {   // main page: one line for all four
     if (!g_hdSum) return;
-    static const wchar_t* const names[3] = {L"HD textures", L"HD movies", L"HD audio"};
+    static const wchar_t* const names[4] = {L"HD textures", L"HD movies", L"HD audio", L"HD characters"};
     std::wstring t;
-    for (int i = 0; i < 3; i++)
-        t += std::wstring(i ? L"      " : L"") + names[i] + (g_hdState[i] == 1 ? L": on" : g_hdState[i] == 2 ? L": PROBLEM" : L": off");
+    for (int i = 0; i < 4; i++)
+        t += std::wstring(i ? L"    " : L"") + names[i] + (g_hdState[i] == 1 ? L": on" : g_hdState[i] == 2 ? L": PROBLEM" : L": off");
     SetWindowTextW(g_hdSum, t.c_str());
     InvalidateRect(g_hdSum, nullptr, TRUE);
 }
@@ -851,17 +850,88 @@ static int CheckHdAudio(const std::wstring& p, uint32_t& sounds, uint32_t& tunes
     fclose(f);
     return ok ? 1 : 2;
 }
+// One character model (runtime hdmesh.c load_thread): the sizes of all its parts against the file, and its pictures beside it.
+static bool GoodPng(const std::wstring& p) {
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return false;
+    uint8_t a[8] = {}, b[8] = {};
+    bool ok = fread(a, 1, 8, f) == 8 && !memcmp(a, "\x89PNG\r\n\x1a\n", 8) && !_fseeki64(f, -8, SEEK_END) && fread(b, 1, 8, f) == 8 && !memcmp(b, "IEND", 4);
+    fclose(f);
+    return ok;
+}
+static bool GoodModel(const std::wstring& p) {
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return false;
+    uint32_t h[4] = {};
+    bool ok = fread(h, 4, 4, f) == 4 && (!memcmp(h, "GTM2", 4) || !memcmp(h, "GTM3", 4)) && h[1] >= 1 && h[1] <= 64 && h[2] >= 1 && h[2] <= 3 && h[3] >= 1 && h[3] <= 8;
+    long long at = 16 + (long long)h[1] * 56;   // the bones
+    for (uint32_t l = 0; ok && l < h[2]; l++) {
+        uint32_t c[3] = {};
+        ok = !_fseeki64(f, at, SEEK_SET) && fread(c, 4, 3, f) == 3 && c[0] && c[0] < 400000 && c[1] && c[1] < 2400000 && c[2] >= 1 && c[2] <= 8;
+        at += 12 + (long long)c[2] * 20 + (long long)c[0] * (!memcmp(h, "GTM3", 4) ? 41 : 40) + (long long)c[1] * 4;
+    }
+    _fseeki64(f, 0, SEEK_END);
+    ok = ok && _ftelli64(f) >= at;
+    fclose(f);
+    for (uint32_t i = 0; ok && i < h[3]; i++) ok = GoodPng(p.substr(0, p.size() - 4) + L"_" + std::to_wstring(i) + L".png");
+    return ok;
+}
+// Every folder\players\<class>\*.gtm.
+static int CheckModels(const std::wstring& d, int& bad, std::wstring& badName) {
+    int good = 0;
+    bad = 0;
+    WIN32_FIND_DATAW cd, fd;
+    HANDLE c = FindFirstFileW((d + L"\\players\\*").c_str(), &cd);
+    if (c == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!(cd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || cd.cFileName[0] == L'.') continue;
+        std::wstring k = d + L"\\players\\" + cd.cFileName;
+        HANDLE h = FindFirstFileW((k + L"\\*.gtm").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (GoodModel(k + L"\\" + fd.cFileName)) good++;
+            else { bad++; if (badName.empty()) badName = std::wstring(cd.cFileName) + L"\\" + fd.cFileName; }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    } while (FindNextFileW(c, &cd));
+    FindClose(c);
+    return good;
+}
+static void HdHave(int pack, bool have) { g_hdHave = have ? g_hdHave | pack : g_hdHave & ~pack; }
+// The HD characters row: empty = the models folder next to the game.
+static void UpdateHdChrStatus() {
+    if (!g_hdChrStatus) return;
+    std::wstring d = GetText(g_hdChr), badName, t;
+    bool own = !d.empty(), on = IsOn(ID_HDC_USE);
+    if (!own) d = g_instDir + L"\\models";
+    int bad = 0, good = CheckModels(d, bad, badName), state = !on ? 0 : 1;
+    if (bad) {
+        state = on ? 2 : 0;
+        t = std::to_wstring(bad) + L" of " + std::to_wstring(good + bad) + L" characters are damaged (" + badName + L"): get the pack again.";
+    } else if (good) t = on ? L"On: " + std::to_wstring(good) + L" HD characters checked, all files good." : L"Off. " + std::to_wstring(good) + L" HD characters are ready to use.";
+    else {
+        state = on && own ? 2 : 0;
+        t = !state ? L"No HD characters yet: pick their folder or zip, or download the pack."
+          : !Exists(d) ? L"Not working: this folder does not exist." : L"Not working: no HD characters (players folder) in this folder.";
+    }
+    HdHave(kPackChr, good && !bad);
+    HdLine(g_hdChrStatus, 3, state, t);
+    UpdateHdSummary();
+}
 static void UpdateHdStatus() {
     if (!g_hdStatus) return;
     std::wstring d = GetText(g_hd);
     bool on = !g_launcher || IsOn(ID_HD_USE);
     if (d.empty() && g_launcher && Exists(g_instDir + L"\\textures")) d = g_instDir + L"\\textures";   // what the game uses then
     if (d.empty()) {
+        HdHave(kPackTex, false);
         HdLine(g_hdStatus, 0, 0, L"No pack yet: pick its folder or zip, or download it.");
         UpdateHdSummary();
         return;
     }
     int n = CountPngs(d);
+    HdHave(kPackTex, n);
     HdLine(g_hdStatus, 0, !on ? 0 : n ? 1 : 2,
            n ? (on ? L"On: " : L"Off. ") + std::to_wstring(n) + (on ? L" HD textures found." : L" HD textures are ready to use.")
            : !on ? std::wstring(L"Off.")
@@ -891,6 +961,7 @@ static void UpdateHdMovStatus() {
           : CountPngs(d) ? L"Not working: this folder holds HD textures. Pick it in the HD textures row."
           : state ? L"Not working: no HD movie files (.gtm) in this folder." : L"No HD movies yet: pick their folder or zip, or download the pack.";
     }
+    HdHave(kPackMov, c.good && !c.bad);
     HdLine(g_hdMovStatus, 1, state, t);
     UpdateHdSummary();
 }
@@ -903,6 +974,7 @@ static void UpdateHdAudStatus() {
     uint32_t snd = 0, tun = 0;
     int r = CheckHdAudio(p, snd, tun);
     std::wstring what = std::to_wstring(snd) + L" sounds and " + std::to_wstring(tun) + L" tunes", mode = IniGet(g_instDir, L"settings", L"GT_HDAUDIO");
+    HdHave(kPackAud, r == 1);
     HdLine(g_hdAudStatus, 2, !on ? 0 : r == 1 ? 1 : r == 2 || own ? 2 : 0,
            r == 1 ? (on ? L"On" + std::wstring(mode == L"music" ? L" (music only)" : mode == L"sounds" ? L" (sounds only)" : L"") + L": " + what + L" checked, the file is complete."
                         : L"Off. " + what + L" are ready to use.")
@@ -930,10 +1002,25 @@ static void UpdateHdLast() {
         t += L"\nAudio: " + (pack == L"1" && (snd != L"0" || tun != L"0") ? snd + L" HD sounds and " + tun + L" HD tunes played"
                              : pack == L"0" ? std::wstring(L"hdaudio.pak was not found") : pack == L"2" ? std::wstring(L"hdaudio.pak is damaged")
                              : std::wstring(L"none played in HD"));
+        // characters: "players/kni/gre00" as the game knows them (a game from before the HD characters writes nothing)
+        std::wstring chr = get(L"models"), last = get(L"models_last"), who;
+        if (!chr.empty()) {
+            static const wchar_t* const cls[14][2] = {{L"war", L"Warrior"}, {L"val", L"Valkyrie"}, {L"wiz", L"Wizard"}, {L"arc", L"Archer"}, {L"dwf", L"Dwarf"}, {L"kni", L"Knight"},
+                {L"sor", L"Sorceress"}, {L"jes", L"Jester"}, {L"fal", L"Falconess"}, {L"med", L"Medusa"}, {L"hye", L"Hyena"},
+                {L"min", L"Minotaur"}, {L"jac", L"Jackal"}, {L"tig", L"Tigress"}};
+            static const wchar_t* const col[4][2] = {{L"red", L"red "}, {L"blu", L"blue "}, {L"gre", L"green "}, {L"yel", L"yellow "}};
+            for (auto& q : col) if (last.size() > 12 && !last.compare(12, 3, q[0])) who = q[1];
+            for (auto& q : cls) if (last.size() > 12 && !last.compare(8, 3, q[0])) who += q[1];
+            int hd3 = _wtoi(get(L"models_hd").c_str()), orig3 = _wtoi(get(L"models_original").c_str());
+            std::wstring broken = get(L"models_broken");
+            t += L"\nCharacters: " + (hd3 ? std::to_wstring(hd3) + L" shown in HD, last one " + who : chr == L"0" ? std::wstring(L"off or no pack") : std::wstring(L"none shown in HD"));
+            if (orig3) t += L"; " + std::to_wstring(orig3) + L" original";
+            if (!broken.empty()) t += L"; damaged: " + broken;
+        }
     }
     SetWindowTextW(g_hdLast, t.c_str());
 }
-static void UpdateHdAll() { UpdateHdStatus(); UpdateHdMovStatus(); UpdateHdAudStatus(); UpdateHdLast(); }
+static void UpdateHdAll() { UpdateHdStatus(); UpdateHdMovStatus(); UpdateHdAudStatus(); UpdateHdChrStatus(); UpdateHdLast(); }
 // Quality: the choice each preset makes in these lists (the same table as the game's, runtime invui.c kRsPresets).
 static const int kPresetIds[6] = {ID_FSR, ID_SCALE, ID_MSAA, ID_ANISO, ID_LIGHTING, ID_FOG};
 static const int kPresets[4][6] = {{3, 0, 1, 2, 0, 0}, {0, 0, 2, 4, 0, 0}, {0, 0, 2, 4, 1, 1}, {4, 0, 2, 4, 2, 1}};
@@ -1007,6 +1094,11 @@ static void LoadSettings() {
     std::wstring mov = IniGet(g_instDir, L"settings", L"GT_HDMOVIES"), movFolder = IniGet(g_instDir, L"launcher", L"HdMovFolder");
     if (movFolder.empty() && mov != L"0") movFolder = mov;
     if ((movFolder.empty() || movFolder == L"movies") && Exists(g_instDir + L"\\movies")) movFolder = g_instDir + L"\\movies";   // the default: shown, so the box is never blank
+    std::wstring chr = IniGet(g_instDir, L"settings", L"GT_HDMODEL"), chrFolder = IniGet(g_instDir, L"launcher", L"HdChrFolder");
+    if (chrFolder.empty() && chr != L"0") chrFolder = chr;
+    if ((chrFolder.empty() || chrFolder == L"models") && Exists(g_instDir + L"\\models")) chrFolder = g_instDir + L"\\models";
+    SetOn(ID_HDC_USE, chr != L"0");   // on by default, as the movies
+    SetWindowTextW(g_hdChr, chrFolder.c_str());
     SetOn(ID_HDA_USE, IniGet(g_instDir, L"settings", L"GT_HDAUDIO") != L"0");
     std::wstring pak = IniGet(g_instDir, L"settings", L"GT_HDAPAK");
     if (pak.empty() && Exists(g_instDir + L"\\hdaudio.pak")) pak = g_instDir + L"\\hdaudio.pak";
@@ -1044,6 +1136,10 @@ static void SaveSettings() {
     if (!_wcsicmp(movFolder.c_str(), (g_instDir + L"\\movies").c_str())) movFolder.clear();   // the default folder
     IniSet(g_instDir, L"launcher", L"HdMovFolder", movFolder);
     IniSet(g_instDir, L"settings", L"GT_HDMOVIES", !IsOn(ID_HD_MOVIES) ? L"0" : movFolder);
+    std::wstring chrFolder = GetText(g_hdChr);
+    if (!_wcsicmp(chrFolder.c_str(), (g_instDir + L"\\models").c_str())) chrFolder.clear();   // the default folder
+    IniSet(g_instDir, L"launcher", L"HdChrFolder", chrFolder);
+    IniSet(g_instDir, L"settings", L"GT_HDMODEL", !IsOn(ID_HDC_USE) ? L"0" : chrFolder);
     std::wstring pak = GetText(g_hdAud), aud = IniGet(g_instDir, L"settings", L"GT_HDAUDIO");
     if (!_wcsicmp(pak.c_str(), (g_instDir + L"\\hdaudio.pak").c_str())) pak.clear();   // the default file
     IniSet(g_instDir, L"settings", L"GT_HDAPAK", pak);
@@ -1214,7 +1310,7 @@ static HBITMAP LoadArt(int w, int h) {
 }
 
 
-// ---- controls page (settings.ini GT_KEYS / GT_PADMAP, read by the game's hle.c) ----
+// ---- controls page (settings.ini GT_KEYS / GT_PADMAP, GT_PADMAP2..4, read by the game's hle.c) ----
 static const wchar_t* kActNames[18] = {L"D-pad up", L"D-pad down", L"D-pad left", L"D-pad right", L"START", L"BACK",
                                        L"A", L"B", L"X", L"Y", L"Black", L"White", L"Left trigger", L"Right trigger",
                                        L"Move up", L"Move down", L"Move left", L"Move right"};
@@ -1227,7 +1323,8 @@ static const PadSrc kSrc[] = {{L"D-pad up", 0}, {L"D-pad down", 1}, {L"D-pad lef
                               {L"LB", 8}, {L"RB", 9}, {L"A", 12}, {L"B", 13}, {L"X", 14}, {L"Y", 15}, {L"LT", 16},
                               {L"RT", 17}, {L"(none)", 18}};
 static const int kNumSrc = sizeof kSrc / sizeof kSrc[0];
-static int g_keys[18], g_padm[14], g_capture = -1, g_page;
+static const wchar_t* kPadKeys[4] = {L"GT_PADMAP", L"GT_PADMAP2", L"GT_PADMAP3", L"GT_PADMAP4"};
+static int g_keys[18], g_padm[4][14], g_mapPlayer, g_capture = -1, g_page;   // g_mapPlayer: whose controller the page shows
 static std::vector<HWND> g_pageCtl[PG_COUNT];   // each page's controls (PG_*)
 static int g_menuSel, g_tick;   // painted menus: the selected item; ember animation frame
 static bool Painted(int page) { return page == PG_MAIN || page == PG_HUB; }
@@ -1246,7 +1343,7 @@ static std::wstring KeyName(int vk) {
 }
 static void LoadMaps() {
     std::copy(kKeyDef, kKeyDef + 18, g_keys);
-    std::copy(kPadDef, kPadDef + 14, g_padm);
+    std::copy(kPadDef, kPadDef + 14, g_padm[0]);
     auto parse = [](const std::wstring& s, int* dst, int n, int base, int max) {
         if (s.empty()) return;
         std::vector<int> v;
@@ -1262,21 +1359,27 @@ static void LoadMaps() {
         if ((int)v.size() == n) std::copy(v.begin(), v.end(), dst);
     };
     parse(IniGet(g_instDir, L"settings", L"GT_KEYS"), g_keys, 18, 16, 255);
-    parse(IniGet(g_instDir, L"settings", L"GT_PADMAP"), g_padm, 14, 10, 18);
+    for (int p = 0; p < 4; p++) {   // a player without an own list has player 1's
+        if (p) std::copy(g_padm[0], g_padm[0] + 14, g_padm[p]);
+        parse(IniGet(g_instDir, L"settings", kPadKeys[p]), g_padm[p], 14, 10, 18);
+    }
 }
 static void SaveMaps() {
-    std::wstring k, p;
+    std::wstring k;
     for (int i = 0; i < 18; i++) { wchar_t b[8]; swprintf(b, 8, i ? L",%X" : L"%X", g_keys[i]); k += b; }
-    for (int i = 0; i < 14; i++) p += (i ? L"," : L"") + std::to_wstring(g_padm[i]);
     IniSet(g_instDir, L"settings", L"GT_KEYS", std::equal(g_keys, g_keys + 18, kKeyDef) ? L"" : k);
-    IniSet(g_instDir, L"settings", L"GT_PADMAP", std::equal(g_padm, g_padm + 14, kPadDef) ? L"" : p);
+    for (int p = 0; p < 4; p++) {   // no list = the default (player 1) or as player 1 (the others); the game writes the same
+        std::wstring m;
+        for (int i = 0; i < 14; i++) m += (i ? L"," : L"") + std::to_wstring(g_padm[p][i]);
+        IniSet(g_instDir, L"settings", kPadKeys[p], std::equal(g_padm[p], g_padm[p] + 14, p ? g_padm[0] : kPadDef) ? L"" : m);
+    }
 }
 static void RefreshMaps() {
     for (int i = 0; i < 18; i++)
         SetDlgItemTextW(g_wnd, ID_KEY0 + i, i == g_capture ? L"Press a key..." : KeyName(g_keys[i]).c_str());
     for (int i = 0; i < 14; i++) {
         int sel = kNumSrc - 1;
-        for (int k = 0; k < kNumSrc; k++) if (kSrc[k].v == g_padm[i]) sel = k;
+        for (int k = 0; k < kNumSrc; k++) if (kSrc[k].v == g_padm[g_mapPlayer][i]) sel = k;
         SendDlgItemMessageW(g_wnd, ID_PADM0 + i, CB_SETCURSEL, sel, 0);
     }
 }
@@ -1329,7 +1432,7 @@ static std::vector<MItem> MenuItems() {
                 {L"HD CONTENT", ID_PG_HD}, {L"CONTROLS", ID_CONTROLS}, {L"CHEATS", ID_CHEATS}, {L"TOOLS", ID_PG_TOOLS},
                 {L"BACK", ID_HUB_BACK}};
     // LOGS and BUG REPORTS are on the front page: a player with a problem finds them without a search
-    std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"PLAY ONLINE", ID_PG_ONLINE}, {L"RECOMP SETTINGS", ID_SETTINGS},
+    std::vector<MItem> v = {{L"PLAY GAME", ID_PLAY}, {L"PLAY ONLINE", ID_PG_ONLINE}, {L"RECOMP SETTINGS", ID_SETTINGS}, {L"ADD TO STEAM", ID_STEAM},
                             {L"LOGS", ID_LOGS}, {L"BUG REPORTS", ID_BUGS}};
     if (g_updAvail) v.push_back({g_updBusy ? L"DOWNLOADING..." : L"UPDATE", ID_UPDATE});
     v.push_back({L"EXIT", ID_EXIT});
@@ -1337,7 +1440,7 @@ static std::vector<MItem> MenuItems() {
 }
 static void MenuGeo(float& y0, float& step, float& h) {
     if (g_page == PG_HUB) { y0 = 206; step = 67; h = 54; }
-    else {   // 6 or 7 items (UPDATE comes and goes) between the title and the status line (y 704)
+    else {   // 7 or 8 items (UPDATE comes and goes) between the title and the status line (y 704)
         int n = (int)MenuItems().size();
         y0 = 330; step = n > 5 ? 372.0f / n : 75; h = step - (n > 5 ? 9 : 13);
     }
@@ -1445,10 +1548,9 @@ static void BuildArt(int w, int h) {
     }
     if (g_launcher && g_page == 1) {
         text(x, t + 24, g_titleFont, kAccent, L"Controls");
-        text(x, t + 84, g_smallFont, kDim, L"Click a key, then press the new one (Esc cancels). Saved at once.");
+        text(x, t + 84, g_smallFont, kDim, L"Click a key, then press the new one (Esc cancels). The keyboard is player 1.");
         text(x, t + 124, g_font, kAccent, L"Action");
         text(x + 250, t + 124, g_font, kAccent, L"Keyboard");
-        text(x + 450, t + 124, g_font, kAccent, L"Gamepad button");
         for (int i = 0; i < 18; i++) {
             text(x, t + 168 + i * 32, g_smallFont, kText, kActNames[i]);
             if (i >= 14) text(x + 450, t + 168 + i * 32, g_smallFont, kDim, L"Left stick");
@@ -1566,8 +1668,9 @@ static void DrawButton(const DRAWITEMSTRUCT* di) {
     HPEN pen = CreatePen(PS_SOLID, std::max(1, S(2)), focus ? kAccent : RGB(205, 133, 63));
     HGDIOBJ op = SelectObject(dc, pen);
     if (kind & 2) {   // toggle: box + label
-        int b = S(24), y0 = (r.top + r.bottom - b) / 2;
-        HBRUSH fill = CreateSolidBrush(RGB(26, 16, 22));
+        int b = S(24), y0 = (r.top + r.bottom - b) / 2;   // in focus: dark red box, golden label
+        HBRUSH fill = CreateSolidBrush(focus ? RGB(150, 26, 26) : RGB(26, 16, 22));
+        if (focus) SetTextColor(dc, kAccent);
         HGDIOBJ ob = SelectObject(dc, fill);
         Rectangle(dc, r.left + S(2), y0, r.left + S(2) + b, y0 + b);
         SelectObject(dc, ob);
@@ -1665,6 +1768,21 @@ static void BrowseHdMov() {
     SaveSettings();
     UpdateHdMovStatus();
 }
+static void BrowseHdChr() {
+    std::wstring s = BrowseFolder(), name;
+    if (s.empty()) return;
+    int bad = 0;
+    if (!Exists(s + L"\\players") && Exists(s + L"\\models\\players")) s += L"\\models";   // the unpacked zip's top folder was picked
+    else if (!Exists(s + L"\\players") && s.size() > 8 && !_wcsicmp(s.c_str() + s.size() - 8, L"\\players")) s.resize(s.size() - 8);   // or the folder inside
+    if (!CheckModels(s, bad, name) && !bad) {
+        MessageBoxW(g_wnd, L"This folder has no HD characters.\n\nPick the pack's \"models\" folder.", kAppName, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    SetWindowTextW(g_hdChr, s.c_str());
+    SetOn(ID_HDC_USE, true);
+    SaveSettings();
+    UpdateHdChrStatus();
+}
 static void BrowseHdAud() {
     wchar_t file[MAX_PATH] = L"";
     OPENFILENAMEW o = {sizeof o};
@@ -1685,7 +1803,7 @@ static void BrowseHdAud() {
     UpdateHdAudStatus();
 }
 // Zip... : a pack zip from the disk, unpacked into the game's folder by a worker (the result comes as WM_APP_HDGET).
-static void PickHdZip(bool movies) {
+static void PickHdZip(int pack) {
     if (g_worker.joinable()) { HdWork(L"Please wait: the launcher is still busy."); return; }
     wchar_t file[MAX_PATH] = L"";
     OPENFILENAMEW of = {sizeof of};
@@ -1697,7 +1815,7 @@ static void PickHdZip(bool movies) {
     if (!GetOpenFileNameW(&of)) return;
     EnableWindow(g_hdGetBtn, FALSE);
     HdWork(L"HD pack: checking the zip...");
-    g_worker = std::thread(UnpackHdZip, std::wstring(file), movies);
+    g_worker = std::thread(UnpackHdZip, std::wstring(file), pack);
 }
 
 static void Start() {
@@ -1726,6 +1844,269 @@ static void Launch(const std::wstring& dir) {
     ShellExecuteW(nullptr, L"open", (dir + L"\\launcher.exe").c_str(), L"--launcher", dir.c_str(), SW_SHOWNORMAL);
 }
 
+static bool LauncherCommand(HWND h, int id, int code);
+// ---- Add to Steam: an entry for this launcher in Steam's list of non-Steam games (userdata\<id>\config\shortcuts.vdf).
+// Binary format: 0 name = a list, 1 name text = a string, 2 name int32, 8 = end of the list. Each game is a list "0", "1", ...
+static bool VdfWalk(const std::string& d, size_t& p, int depth, int& items, std::vector<std::pair<std::string, std::string>>& strs) {
+    while (p < d.size()) {
+        unsigned char t = (unsigned char)d[p++];
+        if (t == 8) return true;
+        size_t e = d.find('\0', p);
+        if (e == std::string::npos || depth > 8) return false;
+        std::string name = d.substr(p, e - p);
+        p = e + 1;
+        if (t == 0) {
+            if (depth == 1) items++;
+            if (!VdfWalk(d, p, depth + 1, items, strs)) return false;
+        } else if (t == 1) {
+            e = d.find('\0', p);
+            if (e == std::string::npos) return false;
+            strs.push_back({name, d.substr(p, e - p)});
+            p = e + 1;
+        } else if (t == 2) { if (p + 4 > d.size()) return false; p += 4; }
+        else return false;
+    }
+    return false;
+}
+static std::string Utf8(const std::wstring& w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+static uint32_t Crc32(const std::string& s) {
+    uint32_t c = ~0u;
+    for (unsigned char b : s) { c ^= b; for (int i = 0; i < 8; i++) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0); }
+    return ~c;
+}
+static int SteamAddTo(const std::wstring& config, const std::string& exe, const std::string& start, const std::string& args) {   // 1 added, 2 was there, 0 failed
+    std::wstring file = config + L"\\shortcuts.vdf";
+    std::string d;
+    if (Exists(file)) {
+        HANDLE f = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return 0;
+        LARGE_INTEGER z = {};
+        GetFileSizeEx(f, &z);
+        DWORD got = 0;
+        if (z.QuadPart > 0 && z.QuadPart < 64 << 20) { d.resize((size_t)z.QuadPart); if (!ReadFile(f, d.data(), (DWORD)d.size(), &got, nullptr)) got = 0; }
+        CloseHandle(f);
+        if (got != d.size() || z.QuadPart >= 64 << 20) return 0;
+    }
+    if (d.empty()) d = std::string("\0shortcuts\0\x08\x08", 13);
+    size_t p = 0;
+    int items = 0;
+    std::vector<std::pair<std::string, std::string>> strs;
+    if (!VdfWalk(d, p, 0, items, strs) || p != d.size() || d.size() < 13 || d.compare(d.size() - 2, 2, "\x08\x08")) return 0;   // not as we know it: hands off
+    for (auto& q : strs) if (!_stricmp(q.first.c_str(), "exe") && !_stricmp(q.second.c_str(), exe.c_str())) return 2;
+    std::string e;
+    auto str = [&](const char* k, const std::string& v) { e += '\x01'; e += k; e += '\0'; e += v; e += '\0'; };
+    auto num = [&](const char* k, uint32_t v) { e += '\x02'; e += k; e += '\0'; e.append((const char*)&v, 4); };
+    e += '\0'; e += std::to_string(items); e += '\0';
+    num("appid", Crc32(exe + "Project Gauntlet") | 0x80000000u);
+    str("AppName", "Project Gauntlet"); str("Exe", exe); str("StartDir", start);
+    str("icon", Exists(g_instDir + L"\\gauntlet.ico") ? Utf8(g_instDir + L"\\gauntlet.ico") : "");
+    str("ShortcutPath", ""); str("LaunchOptions", args);
+    num("IsHidden", 0); num("AllowDesktopConfig", 1); num("AllowOverlay", 1); num("OpenVR", 0); num("Devkit", 0);
+    str("DevkitGameID", ""); num("DevkitOverrideAppID", 0); num("LastPlayTime", 0); str("FlatpakAppID", "");
+    e += '\0'; e += "tags"; e += '\0'; e += '\x08'; e += '\x08';
+    d.insert(d.size() - 2, e);
+    std::wstring tmp = file + L".new";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    DWORD w = 0;
+    bool ok = WriteFile(f, d.data(), (DWORD)d.size(), &w, nullptr) && w == d.size();
+    CloseHandle(f);
+    if (ok && Exists(file)) ok = CopyFileW(file.c_str(), (file + L".bak-gauntlet").c_str(), FALSE);
+    if (ok) ok = MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
+}
+static void AddToSteam(HWND h) {
+    wchar_t b[MAX_PATH] = L"", self[MAX_PATH];
+    DWORD n = sizeof b, user = 0, pid = 0, z = sizeof user;
+    bool test = GetEnvironmentVariableW(L"GT_STEAM_DIR", b, MAX_PATH) > 0;   // tests: another folder than the real Steam
+    if (!test) {
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", RRF_RT_REG_SZ, nullptr, b, &n);
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", RRF_RT_REG_DWORD, nullptr, &user, &z);
+        z = sizeof pid;
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", L"pid", RRF_RT_REG_DWORD, nullptr, &pid, &z);
+    }
+    std::wstring steam = b;
+    for (auto& c : steam) if (c == L'/') c = L'\\';
+    if (steam.empty() || !Exists(steam + L"\\userdata")) { SetWindowTextW(g_status, L"Steam was not found on this PC, or nobody has signed in to it yet."); return; }
+    bool running = false;
+    if (HANDLE p = pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr) { running = WaitForSingleObject(p, 0) == WAIT_TIMEOUT; CloseHandle(p); }
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::string exe = "\"" + Utf8(self) + "\"", start = "\"" + Utf8(g_instDir) + "\"";
+    std::string args = g_portable ? "--launcher --portable --dir " + start : "";
+    int added = 0, there = 0, bad = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((steam + L"\\userdata\\*").c_str(), &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {   // the user who is signed in; without one, everybody who used Steam here
+            unsigned long id = wcstoul(fd.cFileName, nullptr, 10);
+            std::wstring cfg = steam + L"\\userdata\\" + fd.cFileName + L"\\config";
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !id || (user && id != user) || !Exists(cfg)) continue;
+            int k = SteamAddTo(cfg, exe, start, args);
+            (k == 1 ? added : k == 2 ? there : bad)++;
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+    SetWindowTextW(g_status, added ? (running ? L"Added to Steam. Now close Steam completely and start it again."
+                                              : L"Added to Steam. You find it in your library.")
+                             : there ? L"Project Gauntlet is already in your Steam library. Not there yet? Restart Steam."
+                             : bad ? L"Steam's list of games could not be changed." : L"Nobody has signed in to Steam on this PC yet.");
+    InvalidateRect(h, nullptr, FALSE);
+}
+
+// ---- Controller: D-pad / left stick moves, A chooses, B goes back. SDL3.dll next to the game reads every kind of controller.
+static struct {
+    HMODULE dll;
+    bool (*Init)(uint32_t); void (*Quit)(); bool (*SetHint)(const char*, const char*); void (*Update)();
+    uint32_t* (*Gamepads)(int*); void (*Free)(void*); void* (*Open)(uint32_t); void (*Close)(void*); bool (*Connected)(void*);
+    bool (*Button)(void*, int); int16_t (*Axis)(void*, int); int (*Mappings)(const char*);
+} g_sdl;
+static std::vector<void*> g_pads;
+static int g_padWas, g_padLook;
+static ULONGLONG g_padAgain;
+static void PadStop() {
+    if (!g_sdl.dll) return;
+    for (void* p : g_pads) g_sdl.Close(p);
+    g_pads.clear();
+    g_sdl.Quit();
+    FreeLibrary(g_sdl.dll);
+    g_sdl = {};
+}
+static void PadStart() {
+    std::wstring f = g_instDir + L"\\SDL3.dll";
+    if (g_sdl.dll || !Exists(f) || !(g_sdl.dll = LoadLibraryW(f.c_str()))) return;
+    bool ok = true;
+    auto get = [&](auto& fn, const char* name) { fn = (std::remove_reference_t<decltype(fn)>)(void*)GetProcAddress(g_sdl.dll, name); ok = ok && fn; };
+    get(g_sdl.Init, "SDL_Init"); get(g_sdl.Quit, "SDL_Quit"); get(g_sdl.SetHint, "SDL_SetHint"); get(g_sdl.Update, "SDL_UpdateGamepads");
+    get(g_sdl.Gamepads, "SDL_GetGamepads"); get(g_sdl.Free, "SDL_free"); get(g_sdl.Open, "SDL_OpenGamepad"); get(g_sdl.Close, "SDL_CloseGamepad");
+    get(g_sdl.Connected, "SDL_GamepadConnected"); get(g_sdl.Button, "SDL_GetGamepadButton"); get(g_sdl.Axis, "SDL_GetGamepadAxis");
+    get(g_sdl.Mappings, "SDL_AddGamepadMappingsFromFile");
+    if (ok) {
+        g_sdl.SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");   // there is no SDL window here; PadPoll looks who is in front
+        ok = g_sdl.Init(0x2000);                                      // SDL_INIT_GAMEPAD
+    }
+    if (!ok) { FreeLibrary(g_sdl.dll); g_sdl = {}; return; }
+    g_sdl.Mappings(Utf8(g_instDir + L"\\gamecontrollerdb.txt").c_str());
+    g_padLook = 0;
+}
+enum { PAD_UP = 1, PAD_DOWN = 2, PAD_LEFT = 4, PAD_RIGHT = 8, PAD_A = 16, PAD_B = 32 };
+static void PadMove(int dir) {   // the nearest control in that direction
+    HWND cur = GetFocus(), best = nullptr;
+    RECT c;
+    if (!cur || !IsChild(g_wnd, cur) || !IsWindowVisible(cur)) { SetFocus(GetNextDlgTabItem(g_wnd, nullptr, FALSE)); return; }
+    GetWindowRect(cur, &c);
+    long bestCost = LONG_MAX;
+    for (HWND w : g_pageCtl[g_page]) {
+        wchar_t cls[16] = L"";
+        GetClassNameW(w, cls, 16);
+        if (w == cur || !IsWindowVisible(w) || !IsWindowEnabled(w) || !(GetWindowLongW(w, GWL_STYLE) & WS_TABSTOP)) continue;
+        if (g_page == PG_HD && !_wcsicmp(cls, L"EDIT")) continue;   // a path cannot be typed with a controller
+        RECT r;
+        GetWindowRect(w, &r);
+        bool vert = dir == PAD_UP || dir == PAD_DOWN;
+        long cy = (r.top + r.bottom - c.top - c.bottom) / 2, cx = (r.left + r.right - c.left - c.right) / 2;
+        long along = dir == PAD_DOWN ? cy : dir == PAD_UP ? -cy : dir == PAD_RIGHT ? cx : -cx;
+        long gap = vert ? std::max({0L, r.left - c.right, c.left - r.right}) : std::max({0L, r.top - c.bottom, c.top - r.bottom});
+        long off = vert ? std::labs(r.left - c.left) : std::labs(cy);
+        if (along <= (vert ? (c.bottom - c.top) / 2 : 4) || (!vert && gap)) continue;
+        long cost = along * 4 + gap * 8 + off;
+        if (cost < bestCost) { bestCost = cost; best = w; }
+    }
+    if (best) SetFocus(best);
+}
+static void PadPress(HWND h, int k) {
+    static const struct { int k; WORD vk; } keys[] = {{PAD_UP, VK_UP}, {PAD_DOWN, VK_DOWN}, {PAD_LEFT, VK_LEFT}, {PAD_RIGHT, VK_RIGHT}, {PAD_A, VK_RETURN}, {PAD_B, VK_ESCAPE}};
+    WORD vk = 0;
+    for (auto& q : keys) if (q.k == k) vk = q.vk;
+    if (!IsWindowEnabled(h)) {   // a question or a file window is open: it gets the keys
+        INPUT in[2] = {};
+        in[0].type = in[1].type = INPUT_KEYBOARD;
+        in[0].ki.wVk = in[1].ki.wVk = vk;
+        in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, in, sizeof *in);
+        return;
+    }
+    if (Painted(g_page)) {
+        if (k == PAD_B && g_page == PG_MAIN) return;   // B by accident must not close the launcher
+        if (k != PAD_LEFT && k != PAD_RIGHT) SendMessageW(h, WM_KEYDOWN, vk, 0);
+        return;
+    }
+    HWND f = GetFocus();
+    wchar_t cls[16] = L"";
+    if (f) GetClassNameW(f, cls, 16);
+    if (g_capture >= 0) { if (k == PAD_B) { g_capture = -1; RefreshMaps(); } return; }   // waits for a key of the keyboard
+    if (!_wcsicmp(cls, L"COMBOBOX")) {
+        bool open = SendMessageW(f, CB_GETDROPPEDSTATE, 0, 0);
+        if (open || k == PAD_LEFT || k == PAD_RIGHT) { SendMessageW(f, WM_KEYDOWN, vk, 0); return; }
+        if (k == PAD_A) { SendMessageW(f, CB_SHOWDROPDOWN, TRUE, 0); return; }
+    }
+    if (k == PAD_B) LauncherCommand(h, IDCANCEL, BN_CLICKED);
+    else if (k == PAD_A) { if (!_wcsicmp(cls, L"BUTTON")) PostMessageW(f, BM_CLICK, 0, 0); }
+    else PadMove(k);
+}
+static void PadPoll(HWND h) {
+    static bool busy;
+    int now = 0;
+    static std::vector<int> script;   // tests: GT_LAUNCHER_PAD=<u d l r a b, one press each 0.6 s>
+    static ULONGLONG next = GetTickCount64() + 2500;
+    static bool read;
+    if (!read) {
+        read = true;
+        wchar_t t[128];
+        if (GetEnvironmentVariableW(L"GT_LAUNCHER_PAD", t, 128))
+            for (wchar_t* q = t; *q; q++) { const wchar_t* i = wcschr(L"udlrab", *q); if (i) script.push_back(1 << (i - L"udlrab")); }
+    }
+    if (busy) return;
+    if (!script.empty() && GetTickCount64() >= next) {
+        int k = script[0];
+        script.erase(script.begin());
+        next = GetTickCount64() + 600;
+        PadPress(h, k);
+        return;
+    }
+    if (!g_sdl.dll) return;
+    g_sdl.Update();
+    if (g_padLook-- <= 0) {   // once a second: controllers that came or went
+        g_padLook = 33;
+        bool same = true;
+        int n = 0;
+        uint32_t* ids = g_sdl.Gamepads(&n);
+        for (void* p : g_pads) if (!g_sdl.Connected(p)) same = false;
+        if (!same || n != (int)g_pads.size()) {
+            for (void* p : g_pads) g_sdl.Close(p);
+            g_pads.clear();
+            for (int i = 0; ids && i < n; i++) if (void* p = g_sdl.Open(ids[i])) g_pads.push_back(p);
+            g_padWas = -1;    // what is held right now does not count
+        }
+        if (ids) g_sdl.Free(ids);
+    }
+    for (void* p : g_pads) {
+        int x = g_sdl.Axis(p, 0), y = g_sdl.Axis(p, 1);
+        if (g_sdl.Button(p, 11) || y < -18000) now |= PAD_UP;
+        if (g_sdl.Button(p, 12) || y > 18000) now |= PAD_DOWN;
+        if (g_sdl.Button(p, 13) || x < -18000) now |= PAD_LEFT;
+        if (g_sdl.Button(p, 14) || x > 18000) now |= PAD_RIGHT;
+        if (g_sdl.Button(p, 0) || g_sdl.Button(p, 6)) now |= PAD_A;   // the lower button (A, cross) or START
+        if (g_sdl.Button(p, 1)) now |= PAD_B;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    if (g_padWas < 0 || pid != GetCurrentProcessId()) { g_padWas = now ? (g_padWas < 0 && pid == GetCurrentProcessId() ? -1 : now) : 0; return; }
+    int press = now & ~g_padWas, held = now & 15;
+    ULONGLONG t = GetTickCount64();
+    if (press) g_padAgain = t + 400;
+    else if (held && t >= g_padAgain) { press = held; g_padAgain = t + 110; }
+    g_padWas = now;
+    busy = true;    // a press may open a window with its own message loop: the poll goes on there
+    for (int k = 1; k <= PAD_B; k <<= 1) if (press & k) { busy = false; PadPress(h, k); break; }
+    busy = false;
+}
+
 static bool LauncherCommand(HWND h, int id, int code) {
     if (id >= ID_KEY0 && id < ID_KEY0 + 18) {
         if (code == BN_CLICKED) { g_capture = id - ID_KEY0; RefreshMaps(); }
@@ -1733,7 +2114,12 @@ static bool LauncherCommand(HWND h, int id, int code) {
     }
     if (id >= ID_PADM0 && id < ID_PADM0 + 14) {
         int sel = (int)SendDlgItemMessageW(h, id, CB_GETCURSEL, 0, 0);
-        if (code == CBN_SELCHANGE && sel >= 0 && sel < kNumSrc) { g_padm[id - ID_PADM0] = kSrc[sel].v; SaveMaps(); }
+        if (code == CBN_SELCHANGE && sel >= 0 && sel < kNumSrc) { g_padm[g_mapPlayer][id - ID_PADM0] = kSrc[sel].v; SaveMaps(); }
+        return true;
+    }
+    if (id == ID_PADPLAYER) {
+        int sel = (int)SendDlgItemMessageW(h, id, CB_GETCURSEL, 0, 0);
+        if (code == CBN_SELCHANGE && sel >= 0 && sel < 4) { g_mapPlayer = sel; RefreshMaps(); }
         return true;
     }
     if (id == ID_BACK0 + (int)PG_ONLINE) { ShowPage(PG_MAIN); return true; }
@@ -1774,9 +2160,10 @@ static bool LauncherCommand(HWND h, int id, int code) {
         else SetDlgItemTextW(h, ID_STATUS, L"No bug report yet: press F12 in the game when you see a problem. It saves a zip on your Desktop.");
         return true;
     }
+    case ID_STEAM: AddToSteam(h); return true;
     case ID_CTL_DEFAULTS:
-        std::copy(kKeyDef, kKeyDef + 18, g_keys);
-        std::copy(kPadDef, kPadDef + 14, g_padm);
+        if (g_mapPlayer == 0) std::copy(kKeyDef, kKeyDef + 18, g_keys);   // the keyboard is player 1's
+        std::copy(kPadDef, kPadDef + 14, g_padm[g_mapPlayer]);            // the other players keep their buttons
         g_capture = -1;
         SaveMaps();
         RefreshMaps();
@@ -1847,7 +2234,9 @@ static bool LauncherCommand(HWND h, int id, int code) {
         g_worker = std::thread(DownloadUpdate);
         return true;
     case ID_UNINSTALL:
+        PadStop();   // SDL3.dll must be free to go
         if (Uninstall(g_instDir) == 0) DestroyWindow(h);
+        else PadStart();
         return true;
     case ID_ANDROID:
         if (g_worker.joinable()) return true;
@@ -1864,29 +2253,44 @@ static bool LauncherCommand(HWND h, int id, int code) {
         return true;
     case ID_HD_GET: {
         if (g_worker.joinable()) { HdWork(L"Please wait: the launcher is still busy."); return true; }
-        int r = MessageBoxW(h, L"Download the HD pack for Project Gauntlet?\n\n"
-                               L"Yes: HD textures, HD movies and HD audio (6.6 GB to download, 6.6 GB on the disk).\n"
-                               L"No: HD textures only (2.8 GB).\n\n"
-                               L"They come from the project's Google Drive folder and go into the textures and movies "
-                               L"folders and hdaudio.pak next to the game. A download that breaks off goes on when you press the button again.",
-                            kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
+        UpdateHdAll();   // what is there now
+        auto list = [](int packs) {
+            std::wstring t;
+            double gb = 0;
+            for (auto& p : kPacks)
+                if (packs & p.bit) { t += (t.empty() ? L"" : L", ") + std::wstring(p.name); gb += p.gb; }
+            wchar_t b[32];
+            swprintf(b, 32, L" (%.1f GB)", gb);
+            return t + b;
+        };
+        int missing = kPackAll & ~g_hdHave, yes = missing && g_hdHave ? missing : kPackAll, no = missing && g_hdHave ? kPackAll : kPackTex;
+        std::wstring q = L"Download the HD pack for Project Gauntlet?\n\nYes: " + std::wstring(yes == kPackAll ? L"everything: " : L"only what is missing: ") + list(yes) +
+                         L".\nNo: " + (no == kPackAll ? L"everything again: " : L"only the ") + list(no) + L".\n\n"
+                         L"The files come from the project's Google Drive folder and go into the textures, movies and models "
+                         L"folders and hdaudio.pak next to the game. A download that breaks off goes on when you press the button again.";
+        int r = MessageBoxW(h, q.c_str(), kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
         if (r != IDYES && r != IDNO) return true;
         EnableWindow(g_hdGetBtn, FALSE);
         HdWork(L"HD pack: starting...");
-        g_worker = std::thread(GetHdPack, r == IDYES);
+        g_worker = std::thread(GetHdPack, r == IDYES ? yes : no);
         return true;
     }
     case ID_HD_BROWSE: BrowseHd(); return true;
-    case ID_HD_ZIP: PickHdZip(false); return true;
+    case ID_HD_ZIP: PickHdZip(kPackTex); return true;
     case ID_HDM_BROWSE: BrowseHdMov(); return true;
+    case ID_HDC_BROWSE: BrowseHdChr(); return true;
+    case ID_HDC_ZIP: PickHdZip(kPackChr); return true;
+    case ID_HDC_EDIT:
+        if (code == EN_KILLFOCUS) { UpdateHdChrStatus(); SaveSettings(); }
+        return true;
     case ID_HDA_BROWSE: BrowseHdAud(); return true;
     case ID_HDA_EDIT:
         if (code == EN_KILLFOCUS) { UpdateHdAudStatus(); SaveSettings(); }
         return true;
-    case ID_HD_USE: case ID_HD_MOVIES: case ID_HDA_USE:
+    case ID_HD_USE: case ID_HD_MOVIES: case ID_HDA_USE: case ID_HDC_USE:
         if (code == BN_CLICKED) { SaveSettings(); UpdateHdAll(); }
         return true;
-    case ID_HDM_ZIP: PickHdZip(true); return true;
+    case ID_HDM_ZIP: PickHdZip(kPackMov); return true;
     case ID_HD_EDIT:
         if (code == EN_KILLFOCUS) { UpdateHdStatus(); SaveSettings(); }
         return true;
@@ -1958,6 +2362,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER: {   // embers: only the area right of the menu / panel is repainted
         if (wp == 2) { NetPoll(); return 0; }   // Play Online status
+        if (wp == 3) { PadPoll(h); return 0; }
         g_tick++;
         RECT r = {S(740), S(180), S(kArtW), S(kArtH)};
         InvalidateRect(h, &r, FALSE);
@@ -2045,8 +2450,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORBTN:
         {
             HWND w = (HWND)lp;
-            int hd = w == g_hdStatus ? g_hdState[0] : w == g_hdMovStatus ? g_hdState[1] : w == g_hdAudStatus ? g_hdState[2] : -1;
-            if (w == g_hdSum) hd = std::max({g_hdState[0], g_hdState[1], g_hdState[2]});
+            int hd = w == g_hdStatus ? g_hdState[0] : w == g_hdMovStatus ? g_hdState[1] : w == g_hdAudStatus ? g_hdState[2] : w == g_hdChrStatus ? g_hdState[3] : -1;
+            if (w == g_hdSum) hd = std::max({g_hdState[0], g_hdState[1], g_hdState[2], g_hdState[3]});
             SetTextColor((HDC)wp, hd == 1 ? RGB(132, 214, 112) : hd == 2 ? RGB(255, 120, 96) : hd == 0 || w == g_status || w == g_hdLast ? kDim : kText);
         }
         SetBkMode((HDC)wp, TRANSPARENT);
@@ -2105,24 +2510,18 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP_HDGET:
         if (g_worker.joinable()) g_worker.join();
         EnableWindow(g_hdGetBtn, TRUE);
-        if (wp) {
-            if (lp & 1) {
-                SetWindowTextW(g_hd, (g_instDir + L"\\textures").c_str());      // the pack that came is the one in use
-                SetOn(ID_HD_USE, true);
-            }
-            if (lp & 2) {
-                SetWindowTextW(g_hdMov, (g_instDir + L"\\movies").c_str());                                    // the movies folder next to the game
-                SetOn(ID_HD_MOVIES, true);
-            }
-            if (lp & 4) {                                                                                       // hdaudio.pak next to the game
-                SetWindowTextW(g_hdAud, L"");
-                SetOn(ID_HDA_USE, true);
-            }
+        if (lp) {   // the packs that came are the ones in use, also when a later one failed
+            if (lp & kPackTex) { SetWindowTextW(g_hd, (g_instDir + L"\\textures").c_str()); SetOn(ID_HD_USE, true); }
+            if (lp & kPackMov) { SetWindowTextW(g_hdMov, (g_instDir + L"\\movies").c_str()); SetOn(ID_HD_MOVIES, true); }
+            if (lp & kPackAud) { SetWindowTextW(g_hdAud, L""); SetOn(ID_HDA_USE, true); }   // hdaudio.pak next to the game
+            if (lp & kPackChr) { SetWindowTextW(g_hdChr, (g_instDir + L"\\models").c_str()); SetOn(ID_HDC_USE, true); }
             SaveSettings();
-            UpdateHdStatus();
-            UpdateHdMovStatus();
-            UpdateHdAudStatus();
-            HdWork(lp == 2 ? L"HD movies ready." : lp == 1 ? L"HD textures ready." : L"HD pack ready.");
+            UpdateHdAll();
+        }
+        if (wp) {
+            std::wstring t = L"HD pack ready.";
+            for (auto& p : kPacks) if (lp == p.bit) t = p.name + std::wstring(L" ready.");
+            HdWork(t);
         } else {
             HdWork(L"The HD pack could not be set up.");
             MessageBoxW(h, g_error.c_str(), kAppName, MB_OK | MB_ICONERROR);
@@ -2141,7 +2540,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP_UPDATING:
         if (g_worker.joinable()) g_worker.join();
-        if (wp) { DestroyWindow(h); return 0; }
+        if (wp) { PadStop(); DestroyWindow(h); return 0; }
         SetWindowTextW(g_status, L"The update could not be downloaded. Try again later.");
         g_updBusy = false;
         InvalidateRect(h, nullptr, FALSE);
@@ -2256,25 +2655,24 @@ static void CreateLauncherControls() {
     MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel
     back(PG_GAMEPLAY);
     // HD textures
-    // two rows, one per pack: its folder (used in place), or its zip (unpacked into the game's folder). Each row
-    // refuses the other pack, so textures and movies do not get mixed up.
-    g_hdUse = MakeCheck(L"Use the HD textures", ID_HD_USE, x, t + 124, 400);
-    g_hd = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HD_EDIT, x, t + 166, fw - 270, 36);
-    Make(L"BUTTON", L"Pick folder", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_BROWSE, x + fw - 260, t + 162, 125, 44, g_smallFont);
-    Make(L"BUTTON", L"Pick zip", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_ZIP, x + fw - 125, t + 162, 125, 44, g_smallFont);
-    g_hdStatus = Make(L"STATIC", L"", SS_LEFT, ID_HD_STATUS, x, t + 210, fw, 32, g_smallFont);
-    MakeCheck(L"Use the HD movies", ID_HD_MOVIES, x, t + 252, 400);
-    g_hdMov = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HDM_EDIT, x, t + 294, fw - 270, 36);
-    Make(L"BUTTON", L"Pick folder", BS_PUSHBUTTON | WS_TABSTOP, ID_HDM_BROWSE, x + fw - 260, t + 290, 125, 44, g_smallFont);
-    Make(L"BUTTON", L"Pick zip", BS_PUSHBUTTON | WS_TABSTOP, ID_HDM_ZIP, x + fw - 125, t + 290, 125, 44, g_smallFont);
-    g_hdMovStatus = Make(L"STATIC", L"", SS_LEFT, ID_HDM_STATUS, x, t + 338, fw, 32, g_smallFont);
-    MakeCheck(L"Use the HD audio", ID_HDA_USE, x, t + 380, 400);
-    g_hdAud = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, ID_HDA_EDIT, x, t + 422, fw - 135, 36);
-    Make(L"BUTTON", L"Pick file", BS_PUSHBUTTON | WS_TABSTOP, ID_HDA_BROWSE, x + fw - 125, t + 418, 125, 44, g_smallFont);
-    g_hdAudStatus = Make(L"STATIC", L"", SS_LEFT, ID_HDA_STATUS, x, t + 466, fw, 32, g_smallFont);
-    g_hdLast = Make(L"STATIC", L"", SS_LEFT, ID_HD_LAST, x, t + 520, fw, 84, g_smallFont);   // runtime hdstatus.c
-    g_hdGetBtn = Make(L"BUTTON", L"No pack yet? Download it...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 640, 270, 52, g_smallFont);
-    g_hdWork = Make(L"STATIC", L"", SS_LEFT, ID_HD_WORK, x + 290, t + 644, fw - 290, 60, g_smallFont);
+    // One row per pack: its folder (used in place), or its zip (unpacked into the game's folder). Each row refuses the
+    // other packs, so they do not get mixed up.
+    auto row = [&](int y, const wchar_t* use, int idUse, int idEdit, int idBrowse, int idZip, int idStatus, HWND& edit, HWND& status) {
+        HWND c = MakeCheck(use, idUse, x, y, 400);
+        int b = idZip ? 270 : 135;
+        edit = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, idEdit, x, y + 38, fw - b, 34);
+        Make(L"BUTTON", idZip ? L"Pick folder" : L"Pick file", BS_PUSHBUTTON | WS_TABSTOP, idBrowse, x + fw - b + 10, y + 35, 125, 40, g_smallFont);
+        if (idZip) Make(L"BUTTON", L"Pick zip", BS_PUSHBUTTON | WS_TABSTOP, idZip, x + fw - 125, y + 35, 125, 40, g_smallFont);
+        status = Make(L"STATIC", L"", SS_LEFT, idStatus, x, y + 78, fw, 28, g_smallFont);
+        return c;
+    };
+    g_hdUse = row(t + 118, L"Use the HD textures", ID_HD_USE, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_ZIP, ID_HD_STATUS, g_hd, g_hdStatus);
+    row(t + 228, L"Use the HD characters", ID_HDC_USE, ID_HDC_EDIT, ID_HDC_BROWSE, ID_HDC_ZIP, ID_HDC_STATUS, g_hdChr, g_hdChrStatus);
+    row(t + 338, L"Use the HD movies", ID_HD_MOVIES, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, g_hdMov, g_hdMovStatus);
+    row(t + 448, L"Use the HD audio", ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, 0, ID_HDA_STATUS, g_hdAud, g_hdAudStatus);
+    g_hdLast = Make(L"STATIC", L"", SS_LEFT, ID_HD_LAST, x, t + 562, fw, 104, g_smallFont);   // runtime hdstatus.c
+    g_hdGetBtn = Make(L"BUTTON", L"No pack yet? Download it...", BS_PUSHBUTTON | WS_TABSTOP, ID_HD_GET, x, t + 676, 270, 50, g_smallFont);
+    g_hdWork = Make(L"STATIC", L"", SS_LEFT, ID_HD_WORK, x + 290, t + 676, fw - 290, 56, g_smallFont);
     back(PG_HD);
     // Play Online (runtime net.c: GT_NET=host / join:<code or address>)
     {
@@ -2304,6 +2702,10 @@ static void CreateLauncherControls() {
         Make(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, ID_KEY0 + i, x + 250, t + 164 + i * 32, 180, 30, g_smallFont);
     std::vector<Choice> src;
     for (auto& s : kSrc) src.push_back({s.label, nullptr});
+    static const Choice players[4] = {{L"Gamepad: player 1", nullptr}, {L"Gamepad: player 2", nullptr},
+                                      {L"Gamepad: player 3", nullptr}, {L"Gamepad: player 4", nullptr}};
+    MakeCombo(ID_PADPLAYER, players, 4, x + 450, t + 122, fw - 450, g_smallFont);
+    SendDlgItemMessageW(g_wnd, ID_PADPLAYER, CB_SETCURSEL, 0, 0);
     for (int i = 0; i < 14; i++) MakeCombo(ID_PADM0 + i, src.data(), kNumSrc, x + 450, t + 164 + i * 32, fw - 450, g_smallFont);
     Make(L"BUTTON", L"Defaults", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_DEFAULTS, x, t + 745, 170, 44, g_smallFont);
     Make(L"BUTTON", L"Back", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_BACK, x + fw - 170, t + 745, 170, 44, g_smallFont);
@@ -2395,6 +2797,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!wcscmp(argv[i], L"--update")) update = true;
         else if (!wcscmp(argv[i], L"--uninstall")) uninstall = true;
         else if (!wcscmp(argv[i], L"--launcher")) launcher = true;
+        else if (!wcscmp(argv[i], L"--portable")) g_portable = true;   // from the Steam entry of a RecompLauncher copy
         else if (!wcscmp(argv[i], L"--dir") && i + 1 < argc) dirArg = argv[++i];
         else if (!wcscmp(argv[i], L"--iso") && i + 1 < argc) isoArg = argv[++i];
         else if (!wcscmp(argv[i], L"--hd") && i + 1 < argc) hdArg = argv[++i];
@@ -2477,6 +2880,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetTimer(g_wnd, 1, 40, nullptr);   // embers
     if (launcher) {
         CreateLauncherControls();
+        PadStart();
+        SetTimer(g_wnd, 3, 30, nullptr);
         // tests: GT_LAUNCHER_AT=x,y places the window (a second monitor), GT_LAUNCHER_PAGE=n opens page n (PG_*)
         wchar_t tv[64];
         int tx = 0, ty = 0;

@@ -37,6 +37,11 @@ typedef struct {
  * untouched and every machine starts from the same files. */
 char g_hdd_root[32] = "out\\hdd";
 static char SAVE_DIR[64];
+/* GT_HDDDIR=<folder> (test runs only): another hard disk folder, so a copy of a save can be played. */
+__attribute__((constructor)) static void hdd_dir_env(void) {
+    const char *e = getenv("GT_HDDDIR");
+    if (e && *e && strlen(e) < sizeof g_hdd_root) snprintf(g_hdd_root, sizeof g_hdd_root, "%s", e);
+}
 static const char *save_dir(void) {
     snprintf(SAVE_DIR, sizeof SAVE_DIR, "%s\\p1\\UDATA\\4d57000e", g_hdd_root);
     return SAVE_DIR;

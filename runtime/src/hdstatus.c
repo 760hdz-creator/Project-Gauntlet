@@ -1,4 +1,4 @@
-/* The proof that the HD movies and the HD audio are in use: counts what was really shown and heard and writes it to
+/* The proof that the HD movies, the HD audio and the HD characters are in use: counts what was really shown and heard and writes it to
  * out/hdstatus.ini. The launcher (installer/setup.cpp) shows it as "Last play". Failing to write it changes nothing. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -12,6 +12,7 @@
 
 static struct { int on, hd, orig, bad, pictures; char last[64], broken[64]; } mov;
 static struct { int state; unsigned sounds, tunes; } aud = { -1, 0, 0 };
+static struct { int state; volatile LONG hd, orig; char last[64], broken[64]; } mdl = { -1 };   /* state: 0 off or no folder, 1 on */
 static volatile LONG n_sound, n_tune;
 static int dirty;
 
@@ -30,6 +31,17 @@ void hds_audio_pack(int state, unsigned sounds, unsigned tunes) { aud.state = st
 void hds_audio_sound(void) { InterlockedIncrement(&n_sound); }
 void hds_audio_tune(void) { InterlockedIncrement(&n_tune); }
 
+void hds_model(int what, const char *key) {   /* the game's thread and the loading threads */
+    switch (what) {
+    case HDS_MODEL_OFF: mdl.state = 0; break;
+    case HDS_MODEL_ON: mdl.state = 1; break;
+    case HDS_MODEL_NONE: InterlockedIncrement(&mdl.orig); break;
+    case HDS_MODEL_SHOWN: InterlockedIncrement(&mdl.hd); snprintf(mdl.last, sizeof mdl.last, "%s", key); break;
+    case HDS_MODEL_BAD: InterlockedIncrement(&mdl.orig); snprintf(mdl.broken, sizeof mdl.broken, "%s", key); break;
+    }
+    dirty = 1;
+}
+
 void hds_tick(void) {
     static DWORD next; static LONG s0, t0; static int on0 = -1;
     DWORD now = GetTickCount();
@@ -43,12 +55,20 @@ void hds_tick(void) {
     fprintf(f, "[last]\r\ntime=%s\r\nmovies=%d\r\nmovies_hd=%d\r\nmovies_original=%d\r\nmovies_bad=%d\r\nmovies_pictures=%d\r\nmovies_last=%s\r\nmovies_broken=%s\r\n",
             when, mov.on, mov.hd, mov.orig, mov.bad, mov.pictures, mov.last, mov.broken);
     fprintf(f, "audio=%d\r\naudio_pack=%d\r\naudio_sounds=%ld\r\naudio_tunes=%ld\r\n", on, aud.state, (long)s, (long)t);
+    if (mdl.state >= 0)
+        fprintf(f, "models=%d\r\nmodels_hd=%ld\r\nmodels_original=%ld\r\nmodels_last=%s\r\nmodels_broken=%s\r\n", mdl.state, (long)mdl.hd, (long)mdl.orig, mdl.last, mdl.broken);
     fclose(f);
 }
 
-const char *hds_text(int audio) {
-    static char b[2][200];
-    if (audio) {
+const char *hds_text(int what) {
+    static char b[3][200];
+    if (what == 2) {
+        if (mdl.broken[0]) snprintf(b[2], sizeof b[2], "Problem: the HD files of %s are damaged.", mdl.broken);
+        else if (mdl.hd) snprintf(b[2], sizeof b[2], "Working: %ld HD character%s shown so far. A change counts from the next start.", (long)mdl.hd, mdl.hd == 1 ? "" : "s");
+        else if (mdl.state == 0) snprintf(b[2], sizeof b[2], "Off, or no HD characters next to the game. A change counts from the next start.");
+        else if (mdl.orig) snprintf(b[2], sizeof b[2], "NOT working: no HD files found for the characters played so far.");
+        else snprintf(b[2], sizeof b[2], "No HD character shown yet this session.");
+    } else if (what) {
         if (aud.state == 1) snprintf(b[1], sizeof b[1], hda_on() ? "Working: %ld HD sounds and %ld HD tunes played so far." : "Off. The HD audio file is loaded and good.", (long)n_sound, (long)n_tune);
         else snprintf(b[1], sizeof b[1], aud.state == 2 ? "NOT working: hdaudio.pak is damaged." : "NOT working: hdaudio.pak was not found next to the game.");
         if (aud.state < 0) snprintf(b[1], sizeof b[1], "Off.");
@@ -58,5 +78,5 @@ const char *hds_text(int audio) {
         else if (mov.on && mov.orig) snprintf(b[0], sizeof b[0], "NOT working: no HD files found for the movies played so far.");
         else snprintf(b[0], sizeof b[0], "No HD movie shown yet this session.");
     }
-    return b[audio ? 1 : 0];
+    return b[what];
 }

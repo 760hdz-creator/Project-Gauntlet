@@ -28,6 +28,11 @@ int invui_hud_hide_quad(uint32_t q) { (void)q; return 0; }
 int invui_hud_hide_text(uint32_t x, uint32_t y, uint32_t str) { (void)x; (void)y; (void)str; return 0; }
 void invui_panel_hook(uint32_t x0, uint32_t alpha) { (void)x0; (void)alpha; }
 void invui_shop_tick(X86Context *c, uint32_t port, uint32_t esp) { (void)c; (void)port; (void)esp; }
+void hdm_traverse(int on) { (void)on; }
+void hdm_node(uint32_t node) { (void)node; }
+void hdm_anim(uint32_t atree) { (void)atree; }
+void hdm_part_begin(X86Context *c) { (void)c; }
+void hdm_part_end(X86Context *c) { (void)c; }
 
 typedef struct { uint32_t va; GuestFunc fn; } FuncEntry;
 extern const FuncEntry g_functable[];

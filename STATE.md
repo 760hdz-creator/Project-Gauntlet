@@ -5428,3 +5428,5 @@ Builds: `out/gauntlet_hd.exe` (= `out/gauntlet.exe`) and `out/launcher_new.exe` 
 - NOT TESTED: setup / update run, Linux and Android game run, netplay with familiars, a real controller in the launcher, the real Steam.
 - Drive still answered "too many downloads" for the textures zip at 10:10 PM; sizes of all four files match `gt_hdget.py`. Run `gt_hdget.py --root <test folder> --textures` once when it is back.
 - The disc image is no longer in the repo root: `game/` is the only extracted copy here. Never delete it.
+- CLEANUP 12-26 (user said yes): 411 GB of `out/` deleted: all `shots_*`, `share_1221`, `share_1224`, the old textures zip in `share_new`, `bk_game_1226*`, `bk_models_1226*`, `inst_test`, `launch_chr`, old test exes. List: `out/cleanup_1226.txt`.
+  Older entries still name them. Model backup that is left: `out/models_pre`. Test runs write up to 2 GB of pictures each: delete `out/shots_*` after looking at them.

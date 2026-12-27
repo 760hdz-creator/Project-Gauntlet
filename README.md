@@ -227,6 +227,8 @@ The **HD Content** page shows what is on and working. Turn HD audio on or off in
 
 Xbox, PlayStation, Switch Pro, 8BitDo and most other controllers work. Change the buttons under **Recomp Settings > Controls**: pick a player, each of the 4 players has their own buttons.
 
+![Launcher controls page with the player list](docs/images/launcher_controls.jpg)
+
 The Windows launcher works with a controller too: D-pad or left stick moves, A chooses, B goes back.
 
 **Steam (Windows):** click **ADD TO STEAM** in the launcher, then restart Steam.

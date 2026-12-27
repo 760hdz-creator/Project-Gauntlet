@@ -5421,4 +5421,10 @@ Builds: `out/gauntlet_hd.exe` (= `out/gauntlet.exe`) and `out/launcher_new.exe` 
   entries. Linux: compiles only. Not tested: netplay (code read: same path for the synced pads, GT_INVUI is synced), 4 players. Test switches: GT_FAMILIAR=0..7, GT_TESTLEVEL=n (with GT_GOLD=1), GT_FAMLOG=1.
 - **Falcon / eagle at arm height (user report 9:47 PM; fixed, INSTALLED 12-26, old exe = `gauntlet.exe.bak-2026-12-26d`):** PlayerProcessFamiliar places the animal with the hero's class data (PDAT +164). Only the
   Valkyrie's is not zero (-1.0, 1.7, 0). `gt_fam_data` (familiar.c, table BFD5C0) now gives the data of the animal's class. Tested: falcon / owl / falcon again, eagle at 80, Valkyrie with an owl.
-- WAITS FOR THE USER: play test, commit, push and release.
+## 2026-12-26, 10:45 PM: v0.2.22 (START HERE)
+- Everything of 12-21 to 12-26 is in v0.2.22 (GitLab, forge, GitHub): familiars, HD characters, buttons per player, spell light, fires, Speed in the shop, launcher with controller and Steam. Notes `out/notes0222.md`,
+  hashes `out/sha0222.txt`. Linux + Android kit through G:\gt-old\wsl_rel0222.sh + wsl_pkg0222.sh (old kit: dist/_cache/android-kit-0221).
+- TESTED: zip --prepare into out/inst_test/d0222 (81 s) and that game played (familiar picked three times, 0 FATAL). Launcher pages looked at. Oracle 863 / 54 / 173 (the known failures; new stubs in runtime/oracle/oracle.c).
+- NOT TESTED: setup / update run, Linux and Android game run, netplay with familiars, a real controller in the launcher, the real Steam.
+- Drive still answered "too many downloads" for the textures zip at 10:10 PM; sizes of all four files match `gt_hdget.py`. Run `gt_hdget.py --root <test folder> --textures` once when it is back.
+- The disc image is no longer in the repo root: `game/` is the only extracted copy here. Never delete it.

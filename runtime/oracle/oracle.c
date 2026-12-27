@@ -33,6 +33,17 @@ void hdm_node(uint32_t node) { (void)node; }
 void hdm_anim(uint32_t atree) { (void)atree; }
 void hdm_part_begin(X86Context *c) { (void)c; }
 void hdm_part_end(X86Context *c) { (void)c; }
+void gt_fam_data(uint32_t pl) { (void)pl; }
+void gt_fam_init(X86Context *c, uint32_t e, uint32_t p) { (void)c; (void)e; (void)p; }
+void gt_fam_menu(uint32_t p) { (void)p; }
+int gt_fam_pick(uint32_t id, uint32_t p) { (void)id; (void)p; return 0; }
+void gt_fam_setup(X86Context *c, uint32_t e) { (void)c; (void)e; }
+void gt_fam_texmods(X86Context *c, uint32_t e, uint32_t p, int on) { (void)c; (void)e; (void)p; (void)on; }
+uint32_t gt_item_players(uint32_t n, uint32_t item) { (void)item; return n; }
+uint32_t gt_shop_rows(uint32_t table) { return table; }
+void gt_speed_merge(uint32_t p) { (void)p; }
+void gt_spell(uint32_t a, uint32_t b) { (void)a; (void)b; }
+void gt_tex_repair(X86Context *c, uint32_t id) { (void)c; (void)id; }
 
 typedef struct { uint32_t va; GuestFunc fn; } FuncEntry;
 extern const FuncEntry g_functable[];

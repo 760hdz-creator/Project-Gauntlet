@@ -29,6 +29,10 @@ import urllib.request
 import zipfile
 import zlib
 
+if os.name == "nt":
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import bootstrap  # noqa: E402,F401  (its tls(): downloads work although Windows keeps expired certificates)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 NDK_VER = "r27c"

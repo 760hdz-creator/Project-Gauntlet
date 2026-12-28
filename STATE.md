@@ -5630,3 +5630,36 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - Tool: out/pixcmp.py <secs> <exe A> <exe B> [A:KEY=VAL ..] (env T = tag, ROUTE = input file; out/input_a1q.txt fights in A1).
 - By hand on two PCs with rb13 (Tower and G1): "smooth, no slow downs, sound is good". Desktop log: 60 fps with 11,700 to 12,740 draws (rb12: 43 to 52), 1 sample of 52 below 59 (39.5 fps, 7,916 draws), no corrections in the last minute.
 - Both PCs have rb13 (the laptop: backup gauntlet.exe.bak-rb12); rb12 and rb13 refuse to play together. Open: speed of rb13 on the laptop not measured.
+
+## FOG BACK AS IT WAS, DRY DESERT, POINTER, SCREENS STAY AWAKE (2026-12-27 night), uncommitted, version 0.2.22rb14
+
+- The ice fix (one limit for all added light, mist half as thick over bright ground) was on everywhere. fx_ice() (gpu_d3d11.c) is 1 in levelI* and in the Tower's ice wing
+  (by the heroes' place, goes over in 14 units and a second): no fog there and the one limit (composite pass, dir.y). Elsewhere both are off.
+  A1, user's settings, HDR on, living fog: build before the ice fix against now 0.14 of 255 on average, against the build with it 1.36. D1, J1, K2, C1: the fix had changed 0.04 to 0.64.
+- C1 and C2 have no weather (the dust looked like snow). Kind 5 (dust) still exists: GT_WEATHERKIND=5.
+- Pointer: hidden after 2 s without a move, over the picture only (wndproc). Tested with GT_FG=3 and out/curtest.py.
+- keep_awake: SetThreadExecutionState from the window thread, off while minimised. Read back with CallNtPowerInformation: 3 while the game runs, 0 after.
+- fx_fog had a "times 3.2" for living mist in front of the line that sets the value, so it never did anything; removed. The look everybody knows is without it.
+- Tools: out/look.py (levels in parallel, pictures of the same frame can be compared between builds; four at once at most), out/curtest.py.
+
+## LIVING FOG THAT IS SEEN TO MOVE (2026-12-28), uncommitted, version 0.2.22rb15
+
+- The user: "i dont notice the fog moving when i have living selected". It moved, but slowly and as an even veil. Thicker alone (GT_FOGMIST=320) is MORE even and moves less.
+  Living only: banks with clear gaps (mn * 4.2 - 2.35), 1.7 times smaller, drift 0.5 a second (was 0.132), mist 2.6 times, less even haze (0.8, was 1.35), breath faster and deeper, wakes 3.6 (was 2.6), paler mist.
+  A1, half a second apart, lower half of the picture: change 2.6 -> 7.2 of 255. Seen in A1, G1, J1. Light and Strong are untouched.
+- Tool: out/sheet_m.py <run names of look.py>: change between pictures and contrast.
+
+## INTRO VOLUME (2026-12-28), uncommitted, version 0.2.22rb16
+
+- GT_VOLINTRO (Recomp Settings > Audio > Intro, default 55): midway, opening and title2.wmv, on top of GT_VOLMOVIE. They are mastered at -6 to -7 LUFS;
+  with the user's Movies at 70 the start was at -15 dB, Tower and menus after it at -22 to -28. dsound_movie() is told each movie by fs.c.
+- out/loud.py <wavdump>: loudness per 3 seconds. GT_WAVDUMP works with GT_NOAUDIO=1; do not leave GT_NOAUDIO out (it plays on the user's speakers).
+
+## v0.2.23 (2026-12-28)
+
+- Launcher front page: "What's new" panel (setup.cpp DrawNotes). Its text is PATCHNOTES.md, packed into the program: write the new version's section FIRST in every release. When an update is ready
+  the notes of that release (forge, up to "Good to know") stand above it. Wheel, Left/Right, Page keys and the controller scroll. Test: out/updsrv.py with GT_UPDATE_API, out/lnprev.ps1.
+- GT_FULLLEVELS (levels as for 4 players) does not block achievements any more (achv.c cheats_on). A scripted run (GT_INPUT) always does.
+- PACKAGE FROM A CLEAN CLONE, never from this folder: package.py copies the files of the folder it runs in, private uncommitted parts included.
+- FOUND in the test install: "certificate has expired" at github.com and the forge. GitHub's certificate changed on 2026-12-27 to a chain over ISRG Root X2; Windows' store holds an expired copy of that
+  one (ended 2025-09-15) and Python takes it. New installs of 0.2.22 and older fail on such PCs. bootstrap.tls() leaves expired certificates out; gt_android, gt_hdget and gt_nvget import it.

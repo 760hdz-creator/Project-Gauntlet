@@ -513,7 +513,20 @@ static bool JsonStr(const std::string& j, const char* key, size_t& pos, std::str
     v.clear();
     for (p++; p < j.size() && j[p] != '"'; p++) {
         char ch = j[p];
-        if (ch == '\\' && p + 1 < j.size()) { p++; ch = j[p] == 'n' ? '\n' : j[p]; }
+        if (ch == '\\' && p + 1 < j.size()) {
+            ch = j[++p];
+            if (ch == 'n') ch = '\n';
+            else if (ch == 't') ch = ' ';
+            else if (ch == 'r') continue;
+            else if (ch == 'u' && p + 4 < j.size()) {   // the forge writes < > & like this
+                wchar_t u = (wchar_t)strtoul(j.substr(p + 1, 4).c_str(), nullptr, 16);
+                char o[8];
+                int n = WideCharToMultiByte(CP_UTF8, 0, &u, 1, o, 8, nullptr, nullptr);
+                v.append(o, n);
+                p += 4;
+                continue;
+            }
+        }
         v += ch;
     }
     pos = p;
@@ -759,7 +772,7 @@ static const Cheat kCheats[] = {
     {L"Open all Tower gates (all crystals)", L"GT_CRYSTALS", L"1", nullptr, nullptr},
     {L"All shards and runes (unlocks the final worlds)", L"GT_SHARDS", L"7FE", L"GT_RUNES", L"FFFF"},
     {L"Unlock all characters (secret characters)", L"GT_ALLCHARS", L"1", nullptr, nullptr},
-    {L"Levels as for 4 players (items, traps, generators)", L"GT_FULLLEVELS", L"1", nullptr, nullptr},
+    {L"Levels as for 4 players (harder; achievements still unlock)", L"GT_FULLLEVELS", L"1", nullptr, nullptr},
     {L"Normal item timers in boss fights (not 3x faster)", L"GT_BOSSTIMER", L"1", nullptr, nullptr},
     // Cloud9 skip (GT_SKIPCLOUD9) is hidden until it is tested in the Spire (K1):
     // {L"Skip the Cloud9 bonus level (counts as completed)", L"GT_SKIPCLOUD9", L"1", nullptr, nullptr},
@@ -1476,6 +1489,91 @@ static void DrawMenu(Gdiplus::Graphics& g) {
         GpText(g, t.c_str(), kMenuCX, y + h / 2, h * 0.37f, tb, true, 440);
     }
 }
+// ---- patch notes on the main page: PATCHNOTES.md (packed into the program), above it the notes of an update that is ready ----
+struct NoteLine { int kind; std::wstring text; };   // 0 paragraph, 1 version, 2 heading, 3 bullet
+static std::vector<NoteLine> g_notes;
+static float g_notesY, g_notesH, g_notesScale;      // scrolled by, whole height (art pixels), the scale that height was measured at
+static const float kNL = 666, kNT = 300, kNR = 1166, kNB = 838, kNHead = 62, kNFoot = 14;
+static void AddNotes(const std::string& md) {
+    for (size_t a = 0; a < md.size();) {
+        size_t e = md.find('\n', a);
+        if (e == std::string::npos) e = md.size();
+        std::string l = md.substr(a, e - a), t;
+        a = e + 1;
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        if (l.empty()) continue;
+        int kind = 0;
+        if (!l.compare(0, 2, "- ")) { kind = 3; l.erase(0, 2); }
+        else if (l[0] == '#') { kind = l.compare(0, 3, "## ") ? 2 : 1; l.erase(0, l.find_first_not_of("# ")); }
+        else if (l.size() > 4 && !l.compare(0, 2, "**") && l.find("**", 2) == l.size() - 2) kind = 2;
+        for (size_t i = 0; i < l.size(); i++) {   // plain text: no ** or `, [name](link) -> name
+            if (l[i] == '*' && i + 1 < l.size() && l[i + 1] == '*') { i++; continue; }
+            if (l[i] == '`') continue;
+            size_t m = l[i] == '[' ? l.find("](", i) : std::string::npos, c = m == std::string::npos ? m : l.find(')', m);
+            if (c != std::string::npos) { t += l.substr(i + 1, m - i - 1); i = c; continue; }
+            t += l[i];
+        }
+        g_notes.push_back({kind, (kind == 1 ? L"Version " : L"") + Widen(t)});
+    }
+}
+static void LoadNotes() {   // at the start, and again when the update check found something
+    g_notes.clear();
+    g_notesY = g_notesScale = 0;
+    if (g_updAvail) {
+        std::string n = g_upd.notes;
+        for (const char* end : {"**Good to know**", "Installed copies update"}) n = n.substr(0, n.find(end));
+        AddNotes("## " + g_upd.tag + " is ready: choose UPDATE\n" + n);
+    }
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_PATCHNOTES), RT_RCDATA);
+    HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
+    if (g) AddNotes(std::string((const char*)LockResource(g), SizeofResource(nullptr, r)));
+}
+static bool ScrollNotes(float by) {
+    float most = std::max(0.0f, g_notesH - (kNB - kNT - kNHead - kNFoot)), y = std::min(most, std::max(0.0f, g_notesY + by));
+    if (y == g_notesY) return false;
+    g_notesY = y;
+    return true;
+}
+static void DrawNotes(Gdiplus::Graphics& g) {
+    if (g_notes.empty()) return;
+    Gdiplus::RectF box(SF(kNL), SF(kNT), SF(kNR - kNL), SF(kNB - kNT));
+    Gdiplus::SolidBrush back(Gdiplus::Color(222, 12, 6, 10)), gold(kGold), wheat(kWheat), burly(kBurly), peru(kPeru);
+    Gdiplus::Pen pen(kPeru, std::max(1.0f, SF(1.6f)));
+    g.FillRectangle(&back, box);
+    g.DrawRectangle(&pen, box);
+    GpText(g, L"\u25C6   WHAT'S NEW   \u25C6", (kNL + kNR) / 2, kNT + 31, 23, wheat, true, kNR - kNL);
+    g.DrawLine(&pen, SF(kNL + 24), SF(kNT + 56), SF(kNR - 24), SF(kNT + 56));
+    Gdiplus::FontFamily serif(L"Georgia"), sans(L"Segoe UI");
+    Gdiplus::Font fv(&serif, SF(23), Gdiplus::FontStyleBold, Gdiplus::UnitPixel), fh(&sans, SF(18), Gdiplus::FontStyleBold, Gdiplus::UnitPixel),
+        ft(&sans, SF(18), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    float top = kNT + kNHead, view = kNB - top - kNFoot, y = top + 6 - g_notesY, k = (float)g_scale;
+    bool measure = g_notesScale != k;
+    g.SetClip(Gdiplus::RectF(SF(kNL), SF(top), SF(kNR - kNL), SF(view)));
+    for (size_t i = 0; i < g_notes.size(); i++) {
+        const NoteLine& n = g_notes[i];
+        const Gdiplus::Font& f = n.kind == 1 ? fv : n.kind == 2 ? fh : ft;
+        float x = kNL + (n.kind == 3 ? 44 : 24), w = kNR - 34 - x;
+        y += n.kind == 1 ? (i ? 22 : 0) : n.kind == 2 ? 10 : 5;
+        if (!measure && y > kNB) break;
+        Gdiplus::RectF m;
+        g.MeasureString(n.text.c_str(), -1, &f, Gdiplus::RectF(0, 0, SF(w), 10000), &m);
+        float h = m.Height / k;
+        if (y + h > top && y < kNB) {
+            if (n.kind == 3) g.DrawString(L"\u2022", -1, &ft, Gdiplus::PointF(SF(kNL + 25), SF(y)), &peru);
+            g.DrawString(n.text.c_str(), -1, &f, Gdiplus::RectF(SF(x), SF(y), SF(w), m.Height + 4), nullptr,
+                         n.kind == 1 ? (Gdiplus::Brush*)&gold : n.kind == 2 ? &burly : &wheat);
+        }
+        y += h;
+    }
+    if (measure) { g_notesH = y + g_notesY - top + 8; g_notesScale = k; ScrollNotes(0); }
+    g.ResetClip();
+    if (g_notesH > view) {   // how far down
+        float len = std::max(30.0f, view * view / g_notesH), at = (view - len) * g_notesY / (g_notesH - view);
+        Gdiplus::SolidBrush rail(Gdiplus::Color(70, 205, 133, 63));
+        g.FillRectangle(&rail, SF(kNR - 16), SF(top), SF(6), SF(view));
+        g.FillRectangle(&peru, SF(kNR - 16), SF(top + at), SF(6), SF(len));
+    }
+}
 // Embers rising from the portal (always on)
 static void DrawEmbers(Gdiplus::Graphics& g) {
     float minX = Painted(g_page) || !g_launcher ? 0 : (float)kPanel.right + 12;
@@ -2035,7 +2133,7 @@ static void PadPress(HWND h, int k) {
     }
     if (Painted(g_page)) {
         if (k == PAD_B && g_page == PG_MAIN) return;   // B by accident must not close the launcher
-        if (k != PAD_LEFT && k != PAD_RIGHT) SendMessageW(h, WM_KEYDOWN, vk, 0);
+        if (g_page == PG_MAIN || (k != PAD_LEFT && k != PAD_RIGHT)) SendMessageW(h, WM_KEYDOWN, vk, 0);
         return;
     }
     HWND f = GetFocus();
@@ -2353,6 +2451,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
             if (g_launcher && Painted(g_page)) DrawMenu(g);
             DrawEmbers(g);
+            if (g_launcher && g_page == PG_MAIN) DrawNotes(g);
         }
         BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
                mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
@@ -2390,12 +2489,17 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             if (i >= 0) LauncherCommand(h, MenuItems()[i].id, BN_CLICKED);
         }
         return 0;
+    case WM_MOUSEWHEEL:
+        if (g_launcher && g_page == PG_MAIN && ScrollNotes(-GET_WHEEL_DELTA_WPARAM(wp) * 0.6f)) InvalidateRect(h, nullptr, FALSE);
+        return 0;
     case WM_KEYDOWN:   // painted menus (the message loop sends these keys here, not through IsDialogMessage)
         if (g_launcher && Painted(g_page)) {
             int n = (int)MenuItems().size();
             if (wp == VK_UP) g_menuSel = (g_menuSel + n - 1) % n;
             else if (wp == VK_DOWN || wp == VK_TAB) g_menuSel = (g_menuSel + 1) % n;
             else if (wp == VK_RETURN || wp == VK_SPACE) LauncherCommand(h, MenuItems()[g_menuSel].id, BN_CLICKED);
+            else if (g_page == PG_MAIN && (wp == VK_RIGHT || wp == VK_NEXT)) ScrollNotes(90);   // the patch notes
+            else if (g_page == PG_MAIN && (wp == VK_LEFT || wp == VK_PRIOR)) ScrollNotes(-90);
             else if (wp == VK_ESCAPE) { if (g_page == PG_HUB) ShowPage(PG_MAIN); else PostMessageW(h, WM_CLOSE, 0, 0); }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -2491,6 +2595,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             SetWindowTextW(g_status, (L"Version " + Widen(g_upd.tag) + L" is available (you have " + kVersion +
                                       L"). Update rebuilds the game in a few minutes; saves are kept.").c_str());
             g_updAvail = true;
+            LoadNotes();
             InvalidateRect(h, nullptr, FALSE);
         } else {
             SetWindowTextW(g_status, lp ? (std::wstring(L"Up to date (version ") + kVersion + L").").c_str()
@@ -2614,6 +2719,7 @@ static void CreateLauncherControls() {
     g_status = Make(L"STATIC", L"Checking for updates...", SS_CENTER, ID_STATUS, (int)kMenuCX - 320, 704, 640, 60, g_smallFont);
     g_hdSum = Make(L"STATIC", L"", SS_CENTER, ID_HD_SUM, (int)kMenuCX - 320, 768, 640, 30, g_smallFont);
     page(PG_MAIN);
+    LoadNotes();
     // Display
     MakeCheck(L"Fullscreen", ID_FULLSCREEN, x, t + 130, 200);   // F11 toggles it in game
     MakeCheck(L"Widescreen", ID_WIDESCREEN, x + 220, t + 130, 200);

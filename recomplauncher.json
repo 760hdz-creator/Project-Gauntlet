@@ -145,7 +145,7 @@
     },
     {
       "id": "weather", "label": "Weather", "group": "Graphics",
-      "help": "Rain, storms, snow and dust in levels under the open sky. Halls and caves stay dry.",
+      "help": "Rain, storms, snow and volcanic ash in the levels they suit. Halls and caves stay dry.",
       "choices": [
         { "label": "Off", "set": { "settings/GT_WEATHER": "0" } },
         { "label": "Subtle", "set": { "settings/GT_WEATHER": "1" } },

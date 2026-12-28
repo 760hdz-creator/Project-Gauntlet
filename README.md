@@ -75,7 +75,20 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 ## Features
 
-**New in 0.2.22**
+**New in 0.2.23**
+
+- **Living fog.** Banks of mist drift and swell, and part around heroes and monsters. [See it](#lighting-and-effects)
+- **Weather.** Rain, storms, snow and volcanic ash, each in the levels it suits.
+- **Smoother online play.** Your own hero reacts at once, also with some lag. [More](#online-play-beta)
+- **Faster.** Busy places like the Tower run much smoother.
+- **Patch notes** on the front of the launcher.
+- **Levels as for 4 players** no longer blocks achievements.
+- **Fixed:** ice levels that were far too bright, pale squares around items, a mouse pointer that stayed on the screen, monitors that went to sleep during play, and a very loud intro.
+
+![Living fog: off on the left, on on the right](docs/images/fog_living.jpg)
+
+<details>
+<summary><b>New in 0.2.22</b></summary>
 
 - **Choose your familiar.** From level 30, ask Sumner in the Tower and pick any of the eight. [How](#your-familiar)
 - **HD characters.** 56 new 3D models: all 14 characters in all four colours. Part of our free [HD pack](#hd-pack).
@@ -85,6 +98,10 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - **Launcher:** works with a controller, and adds the game to Steam with one button.
 
 ![Sumner's menu with the new Familiar entry, and the picker](docs/images/familiar_menu.jpg)
+
+</details>
+
+All versions: [PATCHNOTES.md](PATCHNOTES.md)
 
 **The game**
 
@@ -97,7 +114,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 **Optional extras**
 
 - [HD pack](#hd-pack): characters, textures, portraits, movies and audio.
-- [Better lighting](#lighting-and-effects), ray tracing, fog, reflections and motion blur.
+- [Better lighting](#lighting-and-effects), ray tracing, living fog, weather, reflections and motion blur.
 - [Frame generation and HDR](#frame-generation-and-hdr).
 - AMD FSR and NVIDIA DLSS upscaling.
 - Gore: blood that stays on the floor.
@@ -174,7 +191,7 @@ You need a disc image (`.iso` or `.xiso`) of your own Gauntlet: Dark Legacy (Xbo
 3. Click **Install** and wait a few minutes. The first time it also downloads a compiler (about 190 MB).
 4. Start **Project Gauntlet** and click **Play**.
 
-![Launcher](docs/images/launcher.jpg)
+![Launcher with the patch notes](docs/images/launcher.jpg)
 
 If the setup fails, attach `%TEMP%\ProjectGauntlet-setup.log` to a bug report.
 
@@ -294,6 +311,9 @@ Up to 4 players on Windows and Linux together. No account and no server.
 - Everyone needs the same version and has to join before the game starts.
 - The host's saves and gameplay settings are used. Your own saves are not touched.
 - Movies are skipped, and Recomp Settings is closed while you play online.
+- **Rollback:** when everyone plays on Windows, your own hero reacts at once and the game corrects itself when another player's
+  buttons arrive late. With a Linux player in the game, everyone waits for the slowest connection, as before.
+- Tested on two PCs in one home network. Tell us how it runs over the internet.
 
 ## Settings
 
@@ -304,9 +324,9 @@ others say "next start".
 |---|---|
 | Display | Resolution, widescreen, ultra wide, 60 fps, camera zoom, graphics card |
 | Graphics | Quality presets (Low to Ultra), anti-aliasing, FSR / DLSS, frame generation, HDR, Reflex |
-| Effects | Lighting, materials, reflections, fog, motion blur, colours |
+| Effects | Lighting, materials, reflections, fog, weather, motion blur, colours |
 | Gameplay | HUD, item wheel, gore, achievements |
-| Audio (in the game) | HD audio and all volume sliders |
+| Audio (in the game) | HD audio and all volume sliders, with one for the intro |
 | HD Content | HD textures, characters, movies and audio |
 | Controls | Buttons and keys |
 | Cheats | God mode, max level, max gold, all gates, all shards and runes, all characters, normal item timers in boss fights, levels filled as for 4 players |
@@ -339,13 +359,18 @@ Ray traced and Path traced need Windows and a card with ray tracing (NVIDIA RTX,
 | Materials | Shiny stone floors and metal (needs Enhanced or better) |
 | Smooth characters | Round shading on heroes and monsters (needs Enhanced or better) |
 | Water reflections | Water, slime and lava mirror what is near (needs Enhanced or better) |
-| Fog and light beams | Mist on the floor and glowing air around torches |
+| Fog and light beams | Light or Strong: mist on the floor and glowing air around torches. Living: banks of mist that drift and part around whoever walks. Off in the ice levels |
+| Weather | Rain, storms, snow and volcanic ash in the levels they suit. It stays dry under roofs, in halls and in caves |
 | Motion blur | Fast things smear; your hero stays sharp |
 | Colour mood | Original, Warm, Cold, Gothic or Vivid |
 
 Left: fog off. Right: fog Strong.
 
 ![Fog off vs fog Strong in the Tower](docs/images/fog_tower.jpg)
+
+Weather: rain in the swamp, snow at the docks.
+
+![Rain in the swamp and snow at the docks](docs/images/weather.jpg)
 
 ![Colour moods](docs/images/picture_moods.jpg)
 
@@ -384,6 +409,7 @@ Each player gets a panel in their own corner. You can change its size, style and
 
 23 to unlock: levels, hero level, gold, enemies, shards, runestones, co-op and the ending. See them all under **Recomp
 Settings > Achievements**. With a cheat on, nothing unlocks until you restart the game.
+**Levels as for 4 players** does not count as a cheat: it only makes the game harder.
 
 ![Achievement pop-up](docs/images/achievement_popup.jpg)
 

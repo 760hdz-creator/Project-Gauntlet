@@ -186,6 +186,15 @@ static float db_gain(int32_t vol) {
  * square of the fraction (50% sounds about half as loud). Read on the game's thread: at start and from rs_set.
  * Music = the game's two mono Xbox ADPCM ring buffers of 0x1F80 bytes (refilled by aud_poll); nothing else has
  * that size and format. */
+/* The movies of the start (logo, opening, title) are about 10 dB louder than the Tower and the menus after them: GT_VOLINTRO, default 55,
+ * on top of GT_VOLMOVIE. fs.c names each movie the game opens. */
+static float g_intro_gain = 0.3025f; static int g_intro;
+void dsound_movie(const char *path) {
+    const char *n = path; size_t l = strlen(path);
+    for (const char *p = path; *p; p++) if (*p == '\\' || *p == '/') n = p + 1;
+    if (l < 4 || _stricmp(path + l - 4, ".wmv")) return;
+    g_intro = !_stricmp(n, "midway.wmv") || !_stricmp(n, "opening.wmv") || !_stricmp(n, "title2.wmv");
+}
 static float g_vol_gain[3] = { 1.0f, 1.0f, 1.0f };   /* music, other sounds, movies; the master is folded in */
 /* One slider per kind of sound (user request: "a level music slider, an effects slider, an announcer slider etc."). The kind of
  * each of the game's 1222 bank sounds comes from tools/hdaudio/sndcat.py (the categories of the HD audio work), found by the
@@ -217,6 +226,7 @@ void dsound_volumes(void) {
         f[i] = (p / 100.0f) * (p / 100.0f);
     }
     for (int i = 0; i < 3; i++) g_vol_gain[i] = f[0] * f[i + 1];
+    { const char *e = getenv("GT_VOLINTRO"); float p = e && *e ? (float)atof(e) : 55.0f; p = p < 0 ? 0 : p > 100.0f ? 100.0f : p; g_intro_gain = (p / 100.0f) * (p / 100.0f); }
     for (int i = 0; i < SND_GROUPS; i++) {
         const char *e = g_grp_key[i] ? getenv(g_grp_key[i]) : NULL;
         float p = e && *e ? (float)atof(e) : 100.0f;
@@ -301,7 +311,7 @@ static void mix_stream(float *out, int n) {
     const Fmt *f = &s->fmt;
     if (f->tag != WAVE_FORMAT_PCM_ || !f->block_align) return;
     double step = (double)f->rate / OUT_RATE;
-    float gv = g_vol_gain[2];
+    float gv = g_vol_gain[2] * (g_intro ? g_intro_gain : 1);
     for (int i = 0; i < n; i++) {
         if (s->wr - s->rd < f->block_align) return;   /* underrun */
         const uint8_t *p = s->fifo + (s->rd % FIFO_BYTES);

@@ -4081,7 +4081,7 @@ static const RsRow kRsEffects[] = {
     { "Lighting", "GT_FX", "Torches light the rooms (ray traced: real shadows; path traced: light also bounces; both need an RTX or RX 6000 card)", 4,
       { "Original", "Enhanced", "Ray traced", "Path traced" }, { "", "1", "2", "3" }, 0 },
     { "Fog and light beams", "GT_FOG", "Mist, glowing air, beams of light. Living: thick mist that parts around whoever walks", 4, { "Off", "Light", "Strong", "Living" }, { "", "1", "2", "3" }, 0 },
-    { "Weather", "GT_WEATHER", "Rain, storms, snow, desert dust, volcanic ash: each level has its own; halls stay dry", 3, { "Off", "Subtle", "Strong" }, { "", "1", "2" }, 0 },
+    { "Weather", "GT_WEATHER", "Rain, storms, snow, volcanic ash: each level has its own; halls stay dry", 3, { "Off", "Subtle", "Strong" }, { "", "1", "2" }, 0 },
     { "Motion blur", "GT_BLUR", "Smears what moves fast; your hero stays sharp", 3, { "Off", "Light", "Strong" }, { "", "1", "2" }, 0 },
     { "Colour mood", "GT_MOOD", "The look of the whole picture", 5, { "Original", "Warm", "Cold", "Gothic", "Vivid" }, { "", "1", "2", "3", "4" }, 0 },
     { "Brightness", "GT_BRIGHT", "Lighter or darker picture", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
@@ -4172,6 +4172,7 @@ static const RsRow kRsAudio[] = {
     { "Magic", "GT_VOLMAGIC", "Spells, potions, turbo attacks and boss magic (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
     { "Ambience", "GT_VOLAMB", "Wind, water, fire and the sounds of each place (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
     { "Menus and pickups", "GT_VOLUI", "Menu clicks, gold, keys and items picked up (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
+    { "Intro", "GT_VOLINTRO", "The logo and the opening movies when the game starts (part of Movies)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "", "70", "85", "100" }, 4 },
     { "Movies", "GT_VOLMOVIE", "The sound of the movies", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
 };
 #define PADROW(lbl, i) { lbl, "GT_PADMAP", "The button on your controller for this game button", 0, {0}, {0}, 0, 0, RS_PADMAP, i }
@@ -4193,7 +4194,7 @@ static const RsRow kRsCheats[] = {
     { "Open all Tower gates", "GT_CRYSTALS", "All crystals", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "All shards and runes", "GT_SHARDS", "Unlocks the final worlds", 2, { "Off", "On" }, { "", "7FE" }, 0 },
     { "Unlock all characters", "GT_ALLCHARS", "Secret characters on the select screen", 2, { "Off", "On" }, { "", "1" }, 0 },
-    { "Levels as for 4 players", "GT_FULLLEVELS", "Items, traps and monster generators of a 4 player game (from the next level on)", 2, { "Off", "On" }, { "", "1" }, 0 },
+    { "Levels as for 4 players", "GT_FULLLEVELS", "Items, traps and generators of a 4 player game. Harder; achievements still unlock", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "Normal item timers at bosses", "GT_BOSSTIMER", "Items last as long as elsewhere (game: 3 times shorter)", 2, { "Off", "On" }, { "", "1" }, 0 },
 };
 #define RS_N(a) ((int)(sizeof a / sizeof a[0]))

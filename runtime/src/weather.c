@@ -1,4 +1,4 @@
-/* Weather (GT_WEATHER=1 subtle, 2 strong; default off): rain, storms, snow and dust in the levels that lie under the open
+/* Weather (GT_WEATHER=1 subtle, 2 strong; default off): rain, storms and snow in the levels that lie under the open
  * sky, ash with embers and smoke in the volcanic ones. Halls, caves and boss dens have none: the table says what each level gets (made from the levels' own pictures).
  * Particles are a function of the time alone, in a box around the players that wraps, so they stay in place in the world when
  * the camera moves. gpu_d3d11.c draws them with the blood drops: depth-tested, no depth written, stopped while the game is
@@ -16,7 +16,7 @@ static const struct { const char *lv; int kind; float scale; int cavern; } kLeve
     /* Rain is rare on purpose: a swamp, a graveyard and an airship in a thunderstorm. The castle, the green valley, the tree tops, the
      * province's fields and town and the other sky levels are dry (the user, 2026-12-27: no rain in the castle, not everywhere). */
     { "levelB4", WX_ASH }, { "levelB5", WX_ASH }, { "levelB6", WX_ASH, 2 },        /* mountain: lava caves, the volcano, the dragon */
-    { "levelC1", WX_DUST }, { "levelC2", WX_DUST },                                /* desert */
+    /* The desert (C1, C2) is dry: its dust looked like snow (the user, 2026-12-27). */
     { "levelD1", WX_RAIN },                                                        /* forest: the swamp */
     { "levelF1", WX_ASH }, { "levelF2", WX_ASH },                                  /* underworld */
     { "levelG3", WX_STORM },                                                       /* province: the cemetery */

@@ -23,6 +23,10 @@ import urllib.error
 import urllib.request
 import zipfile
 
+if os.name == "nt":
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import bootstrap  # noqa: E402,F401  (its tls(): downloads work although Windows keeps expired certificates)
+
 VERSION = "2.14.16"
 URL = "https://github.com/NVIDIA-RTX/Streamline/releases/download/v%s/streamline-sdk-v%s.zip" % (VERSION, VERSION)
 ZIP_SIZE = 276016170

@@ -90,8 +90,31 @@ static void toggle_fullscreen(HWND h) {
     }
 }
 
+/* The mouse pointer goes away after two seconds without a move and comes back with the next one. */
+static int g_cur_off; static POINT g_cur_at;
+/* A pad is no input for Windows: without this the screens go to sleep and the PC after them while somebody plays. Not while the
+ * window is minimised. The request ends with this thread. */
+static void keep_awake(int on) { SetThreadExecutionState(on ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS); }
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
+    case WM_CREATE: keep_awake(1); SetTimer(h, 1, 2000, NULL); GetCursorPos(&g_cur_at); break;
+    case WM_SIZE: keep_awake(w != SIZE_MINIMIZED); break;
+    case WM_MOUSEMOVE: {   /* Windows also sends one when nothing moved */
+        POINT p; GetCursorPos(&p);
+        if (p.x == g_cur_at.x && p.y == g_cur_at.y) break;
+        g_cur_at = p; SetTimer(h, 1, 2000, NULL);
+        if (g_cur_off) { g_cur_off = 0; SetCursor(LoadCursor(NULL, IDC_ARROW)); }
+        break;
+    }
+    case WM_TIMER:
+        if (w == 1 && !g_cur_off) {
+            POINT p; RECT r; GetCursorPos(&p); GetClientRect(h, &r); MapWindowPoints(h, NULL, (POINT *)&r, 2);
+            HWND u = WindowFromPoint(p);
+            if (PtInRect(&r, p) && (u == h || IsChild(h, u))) { g_cur_off = 1; g_cur_at = p; SetCursor(NULL); }
+        }
+        break;
+    case WM_SETCURSOR: if (g_cur_off && LOWORD(l) == HTCLIENT) { SetCursor(NULL); return TRUE; } break;
     case WM_CLOSE: LOG("[gpu] window closed\n"); ExitProcess(0);
     case WM_APP + 77: {   /* p2_open: the pacer's child window, made on this (the window's) thread */
         RECT r; GetClientRect(h, &r);
@@ -884,8 +907,7 @@ static const char *fx_ps_src =
     "  float far = min(length(c), ft.y), tr = 1; float3 rd = normalize(c), amb = t2.SampleLevel(sm, uv, 0).rgb, s = 0;\n"
     "  amb = lerp(dot(amb, float3(0.299, 0.587, 0.114)).xxx, amb, 0.75) * ft.w + float3(0.030, 0.034, 0.042) * ft.w;\n"   /* the air takes the colour of the place */
     /* living fog: its mist has a pale, cool colour of its own (mc); in the colour of the floor nobody would see it move */
-    "  float al = dot(amb, float3(0.299, 0.587, 0.114)); float3 mc = lerp(amb, al * float3(0.88, 1.0, 1.14), 0.7) * 2.0 + float3(0.12, 0.138, 0.165); mc /= max(1, dot(mc, 0.3333) / 0.62);\n"
-    "  float thin = 1 - 0.5 * smoothstep(0.3, 0.65, al);\n"      /* on snow and ice, already bright, the same mist only takes the contrast away */
+    "  float al = dot(amb, float3(0.299, 0.587, 0.114)); float3 mc = lerp(amb, al * float3(0.88, 1.0, 1.14), 0.7) * 2.0 + float3(0.17, 0.19, 0.22); mc /= max(1, dot(mc, 0.3333) / 0.72);\n"
     "  [loop] for (int i = 0; i < 24; i++) {\n"                /* steps get shorter toward the surface, where the mist lies */
     "    float a0 = 1 - (float)i / 24, a1 = 1 - (float)(i + 1) / 24, am = 1 - (i + jit) / 24;\n"
     "    float dt = far * (a0 * a0 - a1 * a1); float3 q = rd * (far * (1 - am * am)), w = float3(dot(wx.xyz, q) + wx.w, dot(wy.xyz, q) + wy.w, dot(wz.xyz, q) + wz.w);\n"
@@ -893,19 +915,19 @@ static const char *fx_ps_src =
      * hero's height. The mist swells and sinks, each place at its own time, and the haze drifts in patches. */
     "    float3 wn = w; float rho = 1, br = 1, hz = 1;\n"
     "    if (fv.w > 0) { float2 gu = (w.xz - fv.xy) * fv.z, ge = saturate(min(gu, 1 - gu) * 10); float4 fl = t3.SampleLevel(sm, gu, 0) * (ge.x * ge.y * saturate((11 - (w.y - fd.z)) / 7) * fv.w);\n"
-    "      wn.xz -= fl.xy * 16; rho = max(0, 1 + fl.z * 2.6); float ph = Ns(float3(w.xz * 0.028, 1.7)) * 12.6;\n"
-    "      br = 1 + fw.y * (0.6 * sin(fw.x * 0.55 + ph) + 0.4 * sin(fw.x * 0.31 + ph * 1.7));\n"
-    "      wn.xz = float2(wn.x * 0.83 - wn.z * 0.56, wn.x * 0.56 + wn.z * 0.83) + 9 * float2(Ns(float3(wn.xz * 0.07, 5.3)), Ns(float3(wn.zx * 0.07, 11.9)));\n"   /* turned and bent: the noise's square cells must not show */
+    "      wn.xz -= fl.xy * 16; rho = max(0, 1 + fl.z * 3.6); float ph = Ns(float3(w.xz * 0.028, 1.7)) * 12.6;\n"
+    "      br = 1 + fw.y * (0.6 * sin(fw.x * 0.95 + ph) + 0.4 * sin(fw.x * 0.57 + ph * 1.7));\n"
+    "      wn.xz = float2(wn.x * 0.83 - wn.z * 0.56, wn.x * 0.56 + wn.z * 0.83) + 9 * float2(Ns(float3(wn.xz * 0.07, 5.3)), Ns(float3(wn.zx * 0.07, 11.9))); wn.xz *= 1.7;\n"   /* turned and bent: the noise's square cells must not show */
     "      hz = 0.25 + 1.5 * Ns(wn * float3(0.045, 0.09, 0.045) + float3(fw.x * 0.06, -fw.x * 0.02, fw.x * 0.035)); hz = lerp(hz, hz * rho, 0.7) * fw.z; }\n"
     "    float h = w.y - fd.z, d = fd.x * hz, m = fd.y * exp(-max(h, 0) / (fd.w * br * fw.w) - max(-h - 2, 0) / 4) * saturate((90 - length(q)) / 50) * rho * br;\n"
     "    if (m > 0.0005) { float mn = Ns(wn * float3(0.11, 0.2, 0.11) + float3(ft.x, 0, ft.x * 0.6)) * 1.5 + Ns(wn * float3(0.31, 0.4, 0.31) - float3(ft.x * 1.7, 0, 0)) * 0.7 - 0.55;\n"
-    "      if (fv.w > 0) { mn += 0.5 * Ns(wn * float3(0.85, 0.7, 0.85) + float3(ft.x * 2.3, -ft.x, ft.x)) - 0.25; mn = mn * 2.4 - 0.75; }\n"   /* living: torn into wisps */
+    "      if (fv.w > 0) { mn += 0.5 * Ns(wn * float3(0.85, 0.7, 0.85) + float3(ft.x * 2.3, -ft.x, ft.x)) - 0.25; mn = mn * 4.2 - 2.35; }\n"   /* living: torn into wisps */
     "      d += m * saturate(mn); }\n"
     "    float3 l = fv.w > 0 ? lerp(amb, mc, saturate((d - fd.x * hz) / max(d, 1e-5) + 0.35)) : amb;\n"
     "    [loop] for (int j = 0; j < min((int)ln.x, 12); j++) {\n"
     "      float3 e = lp[j].xyz - q; float g = saturate(1 - dot(e, e) / (lp[j].w * lp[j].w)); g *= g;\n"
     "      if (g > 0.02) l += lc[j].rgb * (g * g * ft.z * (j < 4 ? See(q, e, 0.9, jit) : 1)); }\n"
-    "    d *= thin * saturate((ft.y - length(q)) / 60);\n"             /* painted skies keep their colours */
+    "    d *= saturate((ft.y - length(q)) / 60);\n"             /* painted skies keep their colours */
     "    if (fs.w > 0) { float2 k = float2(dot(w, bu.xyz), dot(w, bv.xyz)); float b = smoothstep(0.58, 0.82, Ns(float3(k * float2(0.2, 0.3), 3.7)));\n"
     "      b *= saturate(h * 0.5 + 1) * saturate((ft.y - length(q)) / 60); if (b > 0) s += float3(1, 0.92, 0.78) * (tr * dt * b * fs.w * See(q, fs.xyz * 14, 1, jit)); }\n"
     "    float a = exp(-d * dt); s += l * (tr * (1 - a)); tr *= a; }\n"
@@ -947,9 +969,10 @@ static const char *fx_ps_src =
     "  float3 hs = h4.rgb * dir.x; float hm = max(hs.r, max(hs.g, hs.b)); if (hm > 1e-4) hs *= 0.7 * (1 - exp(-hm / 0.7)) / hm;\n"
     /* Lights, fog, bloom and highlights together get one limit. Each had its own, but on white ice they added up: with lights and living
      * fog 16% of the Tower's ice wing was pure white (2% in the game itself). ru = how much of the room up to 0.96 the added light
-     * takes, in the channel with the least room; the first half stays as it is, the rest bends and never gets past it. */
+     * takes, in the channel with the least room; the first half stays as it is, the rest bends and never gets past it.
+     * On ice only (dir.y, fx_ice): elsewhere it took the fog and the lamps' glow away (the user, 2026-12-27). */
     "  float3 b0 = bs * fg.a, a0 = ad * fg.a + fg.rgb + b * par.y + hs * (ao * fg.a), rm = a0 / max(0.96 - b0, 0.02); float ru = max(rm.r, max(rm.g, rm.b));\n"
-    "  if (ru > 0.5) a0 *= (1 - 0.5 * exp(1 - 2 * ru)) / ru;\n"
+    "  if (ru > 0.5) a0 *= lerp(1, (1 - 0.5 * exp(1 - 2 * ru)) / ru, dir.y);\n"
     "  return float4(b0 + a0, 1);\n"
     "#endif\n"
     "}\n";
@@ -1759,7 +1782,7 @@ static void fx_lights_upload(ZSurface *z, const float *c20) {
 /* The grid of the living fog for this frame -> a texture; fv = its corner, 1 / size, strength; fw = seconds, breath, haze, height. */
 static void fx_fog_live(float fv[4], float fw[4], double now, float base, float breath) {
     extern int g_level_epoch; FogSim fs; LARGE_INTEGER q0, q1, qf; static double ms; static int src, bur;
-    fw[0] = breath; fw[1] = 0.38f; fw[2] = 1.35f; fw[3] = 1.25f;
+    fw[0] = breath; fw[1] = 0.5f; fw[2] = 0.8f; fw[3] = 1.25f;
     fv[2] = 1.0f / FS_N; fv[3] = 1e-4f;                  /* no level: it still breathes, nothing pushes it */
     if (!g_fx.simt) {
         D3D11_TEXTURE2D_DESC d = {0};
@@ -1783,6 +1806,27 @@ static void fx_fog_live(float fv[4], float fw[4], double now, float base, float 
 /* Fog (GT_FOG): the air lights up where torches, crystals and spells are, and lies as mist on the floor the players stand on.
  * Its colour is the scene's own, blurred very wide. Runs at half the size of the light pass. Result in g_fx.t6. */
 int hud_players_floor(float *y);
+/* 1 = on ice: no fog there, and one limit for all added light (white ice turned pure white). The ice realm (levelI*) and the Tower's
+ * ice wing (its pads 900..904 lie around -168, 20); between the wing and the hall it goes over in 14 units and about a second. */
+static float fx_ice(void) {
+    extern char g_level_file[16]; static float v; static uint32_t at; static char was[16];
+    if (at == frame_no) return v;
+    at = frame_no;
+    float want = 0;
+    if (!_strnicmp(g_level_file, "levelI", 6)) want = 1;
+    else if (!_stricmp(g_level_file, "levelL1")) {
+        float x = 0, z = 0; int n = 0;
+        for (int i = 0; i < 4; i++) { uint32_t p = 0xBB4F60u + i * 0x6140u; if (RD32(p + 0xE8)) { x += stain_f32(p + 0x44); z += stain_f32(p + 0x4C); n++; } }
+        if (n) {
+            x /= n; z /= n;
+            float dx = fmaxf(x + 72, 0), dz = fmaxf(fmaxf(-30 - z, z - 70), 0); want = 1 - sqrtf(dx * dx + dz * dz) / 14;
+            if (!(want > 0)) want = 0;
+        }
+    }
+    if (strcmp(was, g_level_file)) { snprintf(was, sizeof was, "%s", g_level_file); v = want; }
+    else v += fabsf(want - v) < 0.004f ? want - v : (want - v) * 0.05f;
+    return v;
+}
 static void fx_fog(Surface *s, ZSurface *z, ID3D11ShaderResourceView *color, const float *c20) {
     float c[20], T[3][3], y;
     memcpy(c, c20, sizeof c);
@@ -1814,17 +1858,17 @@ static void fx_fog(Surface *s, ZSurface *z, ID3D11ShaderResourceView *color, con
     int floor = hud_players_floor(&y);
     if (floor) g_fx.base = fabsf(y - g_fx.base) > 25 ? y : g_fx.base + (y - g_fx.base) * 0.03f;     /* stairs: the mist follows slowly */
     if (g_fx.log && frame_no % 300 == 149) LOG("[fog] floor %d at %.2f, mist from %.2f\n", floor, y, g_fx.base);
-    float k = g_fx.fog >= 2 ? 1.6f : 0.9f;
+    float k = g_fx.fog >= 2 ? 1.6f : 0.9f, air = 1 - fx_ice();
     static double was; static float breath;
     double now = sched_now_100ns() / 1e7; float dt = now > was && now - was < 0.1 ? (float)(now - was) : 0.0167f;
     was = now;
-    if (g_fx.live > 0) { g_fx.fog_t += dt * 0.132f; breath += dt; if (breath > 4000) breath = 0; } else g_fx.fog_t += 0.0022f;
+    if (g_fx.live > 0) { g_fx.fog_t += dt * 0.5f; breath += dt; if (breath > 4000) breath = 0; } else g_fx.fog_t += 0.0022f;
     G.fw[3] = 1;
-    if (g_fx.live > 0) { fx_fog_live(G.fv, G.fw, now, g_fx.base, breath); G.fd[1] *= 3.2f; }
-    G.fd[0] = 0.0022f * k * g_fx.haze; G.fd[1] = floor ? 0.095f * k * g_fx.mist : 0; G.fd[2] = g_fx.base; G.fd[3] = 1.8f + 0.5f * k;
+    if (g_fx.live > 0) fx_fog_live(G.fv, G.fw, now, g_fx.base, breath);
+    G.fd[0] = 0.0022f * k * g_fx.haze * air; G.fd[1] = floor ? 0.095f * k * g_fx.mist * air * (g_fx.live > 0 ? 2.6f : 1) : 0; G.fd[2] = g_fx.base; G.fd[3] = 1.8f + 0.5f * k;
     float sun[4];
     fx_sun(sun);
-    memcpy(G.fs, sun, 12); G.fs[3] = sun[3] > 0 ? 0.011f * k * g_fx.beams : 0;
+    memcpy(G.fs, sun, 12); G.fs[3] = sun[3] > 0 ? 0.011f * k * g_fx.beams * air : 0;
     G.ft[0] = g_fx.fog_t; G.ft[1] = 130; G.ft[2] = 0.35f; G.ft[3] = 1.15f;
     float n[3] = { 0, 0, 0 };                                /* beams: two world axes across the sun's direction */
     for (int i = 0; i < 3; i++) n[i] = row[i][0] * sun[0] + row[i][1] * sun[1] + row[i][2] * sun[2];
@@ -2139,7 +2183,7 @@ static void fx_apply(Surface *s, ZSurface *z) {
     fx_pass(1, &g_fx.lt1, NULL, g_fx.aw, g_fx.ah, g_fx.lt.srv, z->srv, NULL, NULL, c);
     if (g_fx.spn) fx_pass(1, &g_fx.sp1, NULL, g_fx.aw, g_fx.ah, g_fx.sp.srv, z->srv, NULL, NULL, c);   /* the bump makes single-pixel glints */
 compose:
-    c[19] = g_fx.t6 ? (float)s->hw / (g_fx.aw / 2) : 0;
+    c[19] = g_fx.t6 ? (float)s->hw / (g_fx.aw / 2) : 0; c[17] = fx_ice();
     g_fx.t4 = g_fx.view >= 10 ? g_fx.lt.srv : g_fx.lt1.srv; g_fx.t8 = g_fx.spn ? g_fx.sp1.srv : NULL;   /* 10, 11: not blurred */
     g_fx.t9 = g_fx.lit && g_fx.mat_w == s->hw && g_fx.mat_h == s->hh ? g_fx.mat_srv : NULL;      /* where lava glows */
     fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
@@ -2209,7 +2253,7 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
     if (g_fx.lit) { c[16] = g_fx.light; c[17] = 0; } else c[12] = c[13] = c[16] = 0;
     ID3D11ShaderResourceView *t6 = g_fx.fog ? g_fx.a1.srv : NULL;
     g_fx.t6 = t6;
-    c[19] = t6 ? (float)s->hw / (g_fx.aw / 2) : 0;
+    c[19] = t6 ? (float)s->hw / (g_fx.aw / 2) : 0; c[17] = fx_ice();
     g_fx.t4 = g_fx.lt1.srv; g_fx.t8 = g_fx.lit && g_fx.spn ? g_fx.sp1.srv : NULL;
     g_fx.t10 = g_fx.lit && g_wt.on && g_wt.drawn ? g_wt.r.srv : NULL;      /* the real frame's reflections */
     g_fx.t9 = g_fx.lit && g_fx.mat_w == s->hw && g_fx.mat_h == s->hh ? g_fx.mat_srv : NULL;      /* where lava glows */

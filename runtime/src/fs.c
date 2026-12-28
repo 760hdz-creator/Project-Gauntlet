@@ -266,7 +266,7 @@ static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint3
         }
     }
     script_file_event(gpath);
-    if (!is_dir) hdmovie_open(gpath);
+    if (!is_dir) { void dsound_movie(const char *path); hdmovie_open(gpath); dsound_movie(gpath); }
     return STATUS_SUCCESS;
 }
 

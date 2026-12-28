@@ -28,6 +28,10 @@ import urllib.error
 import urllib.request
 import zipfile
 
+if os.name == "nt":
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import bootstrap  # noqa: E402,F401  (its tls(): downloads work although Windows keeps expired certificates)
+
 FOLDER = "https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6"
 PARTS = {
     "textures": ("1dXicUhQz2JrGVlwKLc6YnL70gyjTS6ll", "ProjectGauntlet-HD-Textures.zip", 2815956106,

@@ -5663,3 +5663,6 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - PACKAGE FROM A CLEAN CLONE, never from this folder: package.py copies the files of the folder it runs in, private uncommitted parts included.
 - FOUND in the test install: "certificate has expired" at github.com and the forge. GitHub's certificate changed on 2026-12-27 to a chain over ISRG Root X2; Windows' store holds an expired copy of that
   one (ended 2025-09-15) and Python takes it. New installs of 0.2.22 and older fail on such PCs. bootstrap.tls() leaves expired certificates out; gt_android, gt_hdget and gt_nvget import it.
+- RELEASED v0.2.23 (2026-12-28 about 12:45 AM, GitLab + forge + GitHub, tag v0.2.23 = 505e872). Notes out/notes0223.md, hashes out/sha0223.txt, all 9 downloads match. Homepage card deployed (forge-infra 6ade576).
+  TESTED: zip --prepare with the compiler download (86 s), that build played in A1 and D1. NOT TESTED: setup / update run, Linux and Android game run, online play over the internet or with this version.
+  The desktop has 0.2.23 with the private parts and the new launcher.exe (backups gauntlet.exe.bak-2026-12-28c, launcher.exe.bak-2026-12-28). The laptop still has rb13.

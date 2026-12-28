@@ -15,6 +15,18 @@ https://github.com/user-attachments/assets/d2f7fe60-79e7-4eda-be32-1c2e189957b8
 
 **Gauntlet: Dark Legacy (Xbox) rebuilt as a native game for Windows, Linux and Android.**
 
+<a id="fog-and-weather"></a>
+
+**Living fog:** off on the left, on on the right
+
+![Living fog: off on the left, on on the right](docs/images/fog_living.jpg)
+
+**Weather:** rain in the swamp, snow at the docks, ash in the underworld
+
+![Weather off on the left, on on the right: rain, snow and volcanic ash](docs/images/weather.jpg)
+
+**HD characters:** original on top, our HD pack below
+
 ![Eight character portraits: original on top, our HD pack below](docs/images/portraits.jpg)
 
 [![Download the latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
@@ -77,15 +89,13 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 **New in 0.2.23**
 
-- **Living fog.** Banks of mist drift and swell, and part around heroes and monsters. [See it](#lighting-and-effects)
-- **Weather.** Rain, storms, snow and volcanic ash, each in the levels it suits.
+- **Living fog.** Banks of mist drift and swell, and part around heroes and monsters. [See it](#fog-and-weather)
+- **Weather.** Rain, storms, snow and volcanic ash, each in the levels it suits. [See it](#fog-and-weather)
 - **Smoother online play.** Your own hero reacts at once, also with some lag. [More](#online-play-beta)
 - **Faster.** Busy places like the Tower run much smoother.
 - **Patch notes** on the front of the launcher.
 - **Levels as for 4 players** no longer blocks achievements.
 - **Fixed:** ice levels that were far too bright, pale squares around items, a mouse pointer that stayed on the screen, monitors that went to sleep during play, and a very loud intro.
-
-![Living fog: off on the left, on on the right](docs/images/fog_living.jpg)
 
 <details>
 <summary><b>New in 0.2.22</b></summary>
@@ -368,9 +378,7 @@ Left: fog off. Right: fog Strong.
 
 ![Fog off vs fog Strong in the Tower](docs/images/fog_tower.jpg)
 
-Weather: rain in the swamp, snow at the docks.
-
-![Rain in the swamp and snow at the docks](docs/images/weather.jpg)
+Living fog and weather, off and on: [pictures at the top](#fog-and-weather).
 
 ![Colour moods](docs/images/picture_moods.jpg)
 

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "rt.h"
+#include "rb.h"
 #ifndef _WIN32
 /* Linux: fibers on ucontext, each with an 8 MB lazily committed stack (DXVK, vkd3d's HLSL compiler and the
  * Vulkan driver also run on these stacks: more room than the 256 KB Windows fibers). */
@@ -187,6 +188,7 @@ GThread *sched_create_thread(uint32_t start, uint32_t arg1, uint32_t arg2, uint3
     if (stack_size < 0x10000) stack_size = 0x10000;
     uint32_t stack = mem_alloc(stack_size, 0x1000);
     if (!stack) rt_fatal("no memory for thread stack");
+    rb_stack(stack, stack_size);
     t->kthread = karea_alloc(KTHREAD_SIZE);
     t->kpcr = karea_alloc(KPCR_SIZE);
     WR8(t->kthread, 6); /* DISPATCHER_HEADER.Type = ThreadObject */
@@ -274,10 +276,15 @@ static void idle_sleep(void) {
 /* Deterministic mode pacing: guest time may run ahead of wall time by at most a round, then the host waits; when the
  * host falls behind (slow frame, a netplay wait) rounds run back to back until guest time catches up, but never more
  * than 100 ms of backlog (then the game runs slower instead of fast-forwarding). */
+static RB_KEEP int64_t pace_shift;
+void sched_pace_shift(int64_t t) { pace_shift += t; }   /* net.c: guest time a little later (or earlier) against wall time */
 static void det_pace(int idle_ok) {
-    static uint64_t base;   /* wall - guest at the start, moved forward when the backlog is dropped */
+    static int nopace = -1; if (nopace < 0) { const char *e = getenv("GT_NOPACE"); nopace = e && *e == '1'; }   /* tests: guest time as fast as it goes */
+    if (g_rb_fast || nopace) return;   /* rollback plays frames again: as fast as it can */
+    static RB_KEEP uint64_t base;   /* wall - guest at the start, moved forward when the backlog is dropped */
     uint64_t wall = sched_wall_100ns();
     if (!base) base = wall - g_vtime + 1;
+    base += (uint64_t)pace_shift; pace_shift = 0;
     int64_t ahead = (int64_t)(g_vtime + base) - (int64_t)wall;
     if (ahead < -1000000) { base += (uint64_t)(-ahead - 1000000); ahead = -1000000; }
     if (ahead > 0 && idle_ok) idle_sleep();
@@ -297,7 +304,7 @@ void sched_run(void) {
             current = t;
             slice_start = sched_wall_100ns();
             det_calls = det_treads = 0;
-            SwitchToFiber(t->fiber);
+            { RB_TIC; SwitchToFiber(t->fiber); RB_TOC(2); }
             current = NULL;
             if (g_det && det_watching()) det_slice_end(t->kthread, t->state == T_DONE ? 0 : RD32(t->ctx.esp));
             {   /* GT_SLICELOG=<ms>: log guest slices longer than ms (threads that do not reach a yield point) */
@@ -310,8 +317,9 @@ void sched_run(void) {
             }
         }
         if (!alive) return;
-        if (g_det) { g_vtime += DET_QUANTUM; det_round(); }
-        kernel_poll();
+        if (g_det) { RB_TIC; g_vtime += DET_QUANTUM; det_round(); RB_TOC(1); }
+        { RB_TIC; kernel_poll(); RB_TOC(3); }
+        if (g_rb) rb_round();
 #ifndef _WIN32
         linux_pump_events();   /* SDL events belong to this (main) thread; the Windows build has a window thread */
 #endif
@@ -342,6 +350,35 @@ void sched_run(void) {
 
 #ifdef __ANDROID__
 volatile int g_android_relaunch;
+#endif
+
+/* ---- rollback (rb.c): the threads. Their list is a static variable and comes back with the others; here: each GThread, the used
+ * part of its fiber's stack and the registers the switch away from it left in the fiber. The stack must be put back at the same address,
+ * so it is written into the fiber it came from; fibers are never deleted. A thread made after the save drops out of the list. */
+#ifdef _WIN32
+/* the x64 fiber object: stack top at +10, saved CONTEXT at +30 (Rsp at +98 of it), the size of a CONTEXT */
+#define FB_BASE(f) (*(uint8_t **)((uint8_t *)(f) + 0x10))
+#define FB_CTX(f)  ((uint8_t *)(f) + 0x30)
+#define FB_CTXSIZE sizeof(CONTEXT)
+#define FB_RSP(f)  ((uint8_t *)((CONTEXT *)FB_CTX(f))->Rsp)
+void rb_sched_save(RbBuf *b) {
+    for (GThread *t = threads; t; t = t->next) {
+        uint8_t *sp = FB_RSP(t->fiber), *base = FB_BASE(t->fiber);
+        size_t n = (size_t)(base - sp);
+        if (sp > base || n > (1u << 20)) rt_fatal("rollback: this Windows keeps fibers in another way (stack %p, top %p)", sp, base);
+        rb_put(b, t, sizeof *t); rb_put(b, FB_CTX(t->fiber), FB_CTXSIZE);
+        rb_put(b, &n, sizeof n); rb_put(b, sp, n);
+    }
+}
+void rb_sched_load(RbBuf *b) {
+    for (GThread *t = threads; t; t = t->next) {
+        size_t n; rb_get(b, t, sizeof *t); rb_get(b, FB_CTX(t->fiber), FB_CTXSIZE); rb_get(b, &n, sizeof n);
+        rb_get(b, FB_BASE(t->fiber) - n, n);
+    }
+}
+#else
+void rb_sched_save(RbBuf *b) { (void)b; rt_fatal("rollback: not on this system yet"); }
+void rb_sched_load(RbBuf *b) { (void)b; }
 #endif
 
 void sched_sleep_until(uint64_t t100ns) {

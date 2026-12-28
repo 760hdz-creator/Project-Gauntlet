@@ -39,5 +39,6 @@ int mv_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D11
  * for one that turns a few degrees. A, b: this frame's view -> the last frame's (A q + b), for points mvec.c did not keep.
  * Returns 0 without a last frame (a cut). */
 int mv_interp(float A[9], float b[3], const float (**pq)[4]);
+void mv_light(int on);              /* 1: only mv_interp is wanted, no vectors (mv_draw returns 0); forgets the last frame when it changes */
 void mv_skip(void);                 /* instead of mv_flip: forget this frame, the next one moves from the one before it */
 void mv_flip(void);                 /* once per shown frame, after mv_match */

@@ -42,6 +42,7 @@
  * waist joint. The forward lean stays whole. Draw-only, as all here. GT_HDM_TWIST=<percent kept>, default 50, 100 = off.
  */
 #define WIN32_LEAN_AND_MEAN
+#include "rb.h"
 #include <windows.h>
 #include <math.h>
 #include <stdio.h>
@@ -497,7 +498,7 @@ static void post_flush(int n) {
 }
 
 void hdm_traverse(int on) {
-    if (!enabled()) return;
+    if (g_rb_fast || !enabled()) return;
     if (on) {
         g_trav = 1; g_any = 0; g_travs++;
         for (int n = 0; n < NPL; n++) {
@@ -528,6 +529,7 @@ void hdm_traverse(int on) {
 }
 
 void hdm_node(uint32_t node) {
+    if (g_rb_fast) return;
     if (!g_any) return;
     int n, x, b = find_bone(node, &n, &x);
     if (b < 0 || x) return;
@@ -561,6 +563,7 @@ static int in_tree(const GP *p, uint32_t node) {
 /* DoAnimateTree: [atree] its first node (the player record's +0x7C points there too), atree + 4 the play state: [0] the sequence table (0x30 bytes
  * each, the name first), s16 [0xC] their number, s16 [0xE] the one playing (tools/hdchar/ANIM_FORMAT.md). */
 void hdm_anim(uint32_t atree) {
+    if (g_rb_fast) return;
     uint32_t nd = atree ? RD32(atree) : 0, tab = nd ? RD32(atree + 4u) : 0;
     if (!tab || g_gait <= 0) return;
     for (int n = 0; n < NPL; n++) {
@@ -580,7 +583,7 @@ void hdm_anim(uint32_t atree) {
 }
 
 void hdm_part_begin(X86Context *c) {
-    if (!g_any) return;
+    if (g_rb_fast || !g_any) return;
     uint32_t node = RD32(c->esp + 8u);
     int n, x, b = find_bone(node, &n, &x);
     /* The glow of a Wizard's hand hangs on such a bone's node: counted as a body part, the whole mesh was drawn with the glow's
@@ -621,7 +624,7 @@ void hdm_part_begin(X86Context *c) {
 
 void hdm_part_end(X86Context *c) {
     (void)c;
-    if (g_cur < 0) return;
+    if (g_rb_fast || g_cur < 0) return;
     int n = g_cur >> 8, b = g_cur & 255;
     g_cur = -1;
     Event *e = post(EV_END);

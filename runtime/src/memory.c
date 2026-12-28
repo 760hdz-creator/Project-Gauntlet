@@ -74,8 +74,9 @@ void mem_init(void) {
 
 /* ---- guest heap: first-fit over [HEAP_BASE, HEAP_END), host-side block table ---- */
 typedef struct { uint32_t va, size; } Block;
-static Block *blocks;   /* sorted by va, allocated blocks only */
-static int nblocks, capblocks;
+#define MAX_BLOCKS 32768
+static Block blocks[MAX_BLOCKS];   /* sorted by va, allocated blocks only; static: rollback (rb.c) copies it with the other variables */
+static int nblocks;
 
 /* How much is free, and the largest piece: the game draws a texture it got no memory for with the one bound before. */
 void mem_report(const char *why, uint32_t size) {
@@ -103,15 +104,12 @@ uint32_t mem_alloc(uint32_t size, uint32_t align) {
         uint32_t start = (cur + align - 1) & ~(align - 1);
         uint32_t limit = i < nblocks ? blocks[i].va : g_mem_reserve && size < 0x40000 ? RESERVE_END : HEAP_END;
         if (start + size <= limit && start + size > start) {
-            if (nblocks == capblocks) {
-                capblocks = capblocks ? capblocks * 2 : 256;
-                blocks = realloc(blocks, capblocks * sizeof(Block));
-            }
+            if (nblocks == MAX_BLOCKS) { mem_report("NO BLOCKS for", size); return 0; }
             memmove(&blocks[i + 1], &blocks[i], (nblocks - i) * sizeof(Block));
             blocks[i].va = start;
             blocks[i].size = size;
             nblocks++;
-            memset(g_mem + start, 0, size);
+            gt_mark(start, size); memset(g_mem + start, 0, size);
             return start;
         }
         if (i >= nblocks) {
@@ -176,6 +174,6 @@ uint32_t karea_alloc(uint32_t size) {
     uint32_t va = karea_next;
     karea_next += (size + 15) & ~15u;
     if (karea_next > KAREA_BASE + KAREA_SIZE) rt_fatal("kernel area exhausted");
-    memset(g_mem + va, 0, size);
+    gt_mark(va, size); memset(g_mem + va, 0, size);
     return va;
 }

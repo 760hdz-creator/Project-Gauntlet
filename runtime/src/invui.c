@@ -20,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 
+#include "rb.h"
 #include <time.h>
 #include <windows.h>
 #include <d3d11.h>
@@ -1429,7 +1430,7 @@ static void fav_toggle(uint32_t type, uint32_t flags) {
     else return;   /* full: unmark one first */
     char buf[WHEEL_FAV_MAX * 20] = "";
     for (int i = 0; i < g_fav_n; i++) { size_t l = strlen(buf); snprintf(buf + l, sizeof buf - l, "%s%X:%X", i ? "," : "", g_fav[i][0], g_fav[i][1]); }
-    rs_set("GT_WHEELFAV", buf);
+    if (!g_rb) rs_set("GT_WHEELFAV", buf);   /* rollback: the mark may be taken back, so it lasts for this session only */
     g_fav_gen = g_rs_gen;
 }
 /* The wheel's list: this player's held slots, favourites first. Returns the count; *sel_pos = the selection's place. */
@@ -2155,7 +2156,7 @@ uint32_t gt_shop_rows(uint32_t table) {
     if (!mine) return table;
     while (at < n && (int)RD32(table + (uint32_t)at * SHOP_ENTRY + 0x48u) <= 400) at++;
     uint32_t e = mine + (uint32_t)at * SHOP_ENTRY;
-    memcpy(g_mem + mine, g_mem + table, (size_t)at * SHOP_ENTRY);
+    { gt_mark(mine, (size_t)(n + 2) * SHOP_ENTRY); memcpy(g_mem + mine, g_mem + table, (size_t)at * SHOP_ENTRY); }
     memcpy(g_mem + e + SHOP_ENTRY, g_mem + table + (uint32_t)at * SHOP_ENTRY, (size_t)(n - at) * SHOP_ENTRY);
     memset(g_mem + e, 0, SHOP_ENTRY);
     memcpy(g_mem + e, "SHP_EXTRA_SPEED", 16);
@@ -4056,7 +4057,7 @@ static const RsRow kRsDisplay[] = {
     { "Resolution", "GT_SCALE", "Rendering resolution (Auto fits your screen)", 6, { "Auto", "2x", "3x", "4x", "5x", "6x" },
       { "", "2", "3", "4", "5", "6" }, 0, RS_RESTART },
 #ifdef _WIN32
-    { "Graphics card", "GT_GPU", "The graphics card the game runs on (Auto: the one Windows picks)", 5, { "Auto", "Card 1", "Card 2", "Card 3", "Card 4" },
+    { "Graphics card", "GT_GPU", "The graphics card the game runs on (Auto: the fastest one)", 5, { "Auto", "Card 1", "Card 2", "Card 3", "Card 4" },
       { "", "1", "2", "3", "4" }, 0, RS_RESTART, RS_GPU },
     { "Graphics API", "GT_PRESENT", "How the picture reaches the screen. Auto: DirectX 11, and Vulkan when frame generation or FSR 3 need it", 2,
       { "Auto", "Vulkan" }, { "", "vulkan" }, 0 },
@@ -4079,7 +4080,8 @@ static const RsRow kRsDisplay[] = {
 static const RsRow kRsEffects[] = {
     { "Lighting", "GT_FX", "Torches light the rooms (ray traced: real shadows; path traced: light also bounces; both need an RTX or RX 6000 card)", 4,
       { "Original", "Enhanced", "Ray traced", "Path traced" }, { "", "1", "2", "3" }, 0 },
-    { "Fog and light beams", "GT_FOG", "Mist on the floor, glowing air around torches, beams of light", 3, { "Off", "Light", "Strong" }, { "", "1", "2" }, 0 },
+    { "Fog and light beams", "GT_FOG", "Mist, glowing air, beams of light. Living: thick mist that parts around whoever walks", 4, { "Off", "Light", "Strong", "Living" }, { "", "1", "2", "3" }, 0 },
+    { "Weather", "GT_WEATHER", "Rain, storms, snow, desert dust, volcanic ash: each level has its own; halls stay dry", 3, { "Off", "Subtle", "Strong" }, { "", "1", "2" }, 0 },
     { "Motion blur", "GT_BLUR", "Smears what moves fast; your hero stays sharp", 3, { "Off", "Light", "Strong" }, { "", "1", "2" }, 0 },
     { "Colour mood", "GT_MOOD", "The look of the whole picture", 5, { "Original", "Warm", "Cold", "Gothic", "Vivid" }, { "", "1", "2", "3", "4" }, 0 },
     { "Brightness", "GT_BRIGHT", "Lighter or darker picture", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
@@ -4757,8 +4759,13 @@ static void set_selection(uint32_t pl_va, uint32_t mi_va, int slot) {
     WR32(mi_va + 0x24u, RD32(VA_MINI_INV_ITEMS + (count - 1u) * 12u + 8u));
 }
 
+static int prev_lb[4], prev_rb[4], prev_r3[4];
+void invui_rb_vars(void) {   /* rollback (rb.c): what the game can feel; the rest of this file only draws */
+#define V(x) rb_var(&x, sizeof x)
+    V(prev_lb); V(prev_rb); V(prev_r3); V(g_shop); V(g_fav); V(g_fav_n); V(g_fav_gen); V(g_level_file); V(g_level_epoch);
+#undef V
+}
 int invui_wheel_input(int port, int16_t rx, int16_t ry, int lb, int rb, int r3) {
-    static int prev_lb[4], prev_rb[4], prev_r3[4];
     if (port < 0 || port > 3) return 0;
     uint32_t pl_va = VA_PLAYERS + (uint32_t)port * PLAYER_STRIDE;
     uint32_t mi_va = VA_MINI_INV_STATE + (uint32_t)port * MINI_INV_STRIDE;

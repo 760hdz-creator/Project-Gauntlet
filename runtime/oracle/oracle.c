@@ -19,6 +19,7 @@ void gt_floor_step(int phase, uint32_t esp) { (void)phase; (void)esp; }
 void gt_item_step(int phase, uint32_t esp) { (void)phase; (void)esp; }
 void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) { (void)phase; (void)esp; (void)ret; }
 void gt_walls_dbg(int phase, uint32_t mv, uint32_t pos, uint32_t player, uint32_t ret) { (void)phase; (void)mv; (void)pos; (void)player; (void)ret; }
+uint8_t g_page_w[(1u << 20) + 8]; int g_rb_skip;
 float g_cull_x = 1, g_cull_far = 1, g_cull_zoom = 1, g_cull_pad = 4;
 int g_item_boss_x1;
 int invui_enabled(void) { return 0; }
@@ -43,6 +44,10 @@ uint32_t gt_item_players(uint32_t n, uint32_t item) { (void)item; return n; }
 uint32_t gt_shop_rows(uint32_t table) { return table; }
 void gt_speed_merge(uint32_t p) { (void)p; }
 void gt_spell(uint32_t a, uint32_t b) { (void)a; (void)b; }
+int gt_verts(uint32_t e, uint32_t n) { (void)e; (void)n; return 0; }   /* the oracle runs the original drawing code */
+void gt_verts_done(void) {}
+void gt_strip_begin(void) {}
+int gt_strip(uint32_t r, uint32_t n) { (void)r; (void)n; return 0; }
 void gt_tex_repair(X86Context *c, uint32_t id) { (void)c; (void)id; }
 
 typedef struct { uint32_t va; GuestFunc fn; } FuncEntry;

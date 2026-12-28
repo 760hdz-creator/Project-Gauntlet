@@ -50,7 +50,7 @@ static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, ID_HDA_STATUS, ID_HDC_USE, ID_HDC_EDIT, ID_HDC_BROWSE, ID_HDC_ZIP, ID_HDC_STATUS, ID_HD_LAST, ID_HD_SUM, ID_HD_WORK, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_WEATHER, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_STEAM, ID_PADPLAYER, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_ONLINE, PG_COUNT };
@@ -686,6 +686,8 @@ static int g_nFsr = 11;   // 16 with an NVIDIA RTX card
 static const Choice kReflex[] = {{L"Off (default)", nullptr}, {L"On", L"1"}, {L"On + Boost", L"2"}};
 static bool g_nvidia;
 static const Choice kPbr[] = {{L"Off (default)", nullptr}, {L"On", L"1"}};
+static const Choice kFogs[] = {{L"Off (default)", nullptr}, {L"Light", L"1"}, {L"Strong", L"2"}, {L"Living", L"3"}};
+static const Choice kWeather[] = {{L"Off (default)", nullptr}, {L"Subtle", L"1"}, {L"Strong", L"2"}};
 static const Choice kFog[] = {{L"Off (default)", nullptr}, {L"Light", L"1"}, {L"Strong", L"2"}};
 static const Choice kMood[] = {{L"Original (default)", nullptr}, {L"Warm", L"1"}, {L"Cold", L"2"}, {L"Gothic", L"3"}, {L"Vivid", L"4"}};
 static const Choice kPercent[] = {{L"-30%", L"-30"}, {L"-20%", L"-20"}, {L"-10%", L"-10"}, {L"0 (default)", nullptr}, {L"+10%", L"10"}, {L"+20%", L"20"}, {L"+30%", L"30"}};
@@ -722,7 +724,7 @@ static ComboSetting kCombos[] = {{ID_SCALE, L"GT_SCALE", kScale, 6}, {ID_MSAA, L
                                        {ID_FRAMEGEN, L"GT_FG", kFrameGen, 3 /* InitMonitors: 4 with an RTX card */}, {ID_REFLEX, L"GT_REFLEX", kReflex, 3},
                                        {ID_HDR, L"GT_HDR", kHdr, 2}, {ID_HDRWHITE, L"GT_HDRWHITE", kHdrWhite, 6}, {ID_HDRHL, L"GT_HDRHL", kHdrHl, 3}, {ID_PBR, L"GT_PBR", kPbr, 2}, {ID_SMOOTH, L"GT_SMOOTH", kPbr, 2}, {ID_REFLECT, L"GT_REFLECT", kPbr, 2},
                                        {ID_FSR, L"GT_FSR", kFsr, 11 /* InitMonitors: g_nFsr */}, {ID_ZOOM, L"GT_ZOOM", kZoom, 6},
-                                       {ID_FOG, L"GT_FOG", kFog, 3}, {ID_BLUR, L"GT_BLUR", kFog, 3}, {ID_MOOD, L"GT_MOOD", kMood, 5},
+                                       {ID_FOG, L"GT_FOG", kFogs, 4}, {ID_WEATHER, L"GT_WEATHER", kWeather, 3}, {ID_BLUR, L"GT_BLUR", kFog, 3}, {ID_MOOD, L"GT_MOOD", kMood, 5},
                                        {ID_BRIGHT, L"GT_BRIGHT", kPercent, 7}, {ID_CONTRAST, L"GT_CONTRAST", kPercent, 7}, {ID_COLOR, L"GT_COLOR", kPercent, 7},
                                        {ID_MONITOR, L"GT_MONITOR", kMonitor, 1},
                                        {ID_DRAWDIST, L"GT_DRAWDIST", kDrawDist, 4}};
@@ -1579,7 +1581,7 @@ static void BuildArt(int w, int h) {
         text(x, t + 24, g_titleFont, kAccent, L"Effects");
         text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
         rows({{150, L"Lighting"}, {200, L"Fog and light beams"}, {250, L"Motion blur"}, {300, L"Colour mood"}, {350, L"Brightness"},
-              {400, L"Contrast"}, {450, L"Colour strength"}, {500, L"Materials"}, {550, L"Smooth characters"}, {600, L"Water reflections"}});
+              {400, L"Contrast"}, {450, L"Colour strength"}, {500, L"Materials"}, {550, L"Smooth characters"}, {600, L"Water reflections"}, {650, L"Weather"}});
         return;
     }
     if (g_launcher && g_page == PG_GAMEPLAY) {
@@ -2319,7 +2321,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
         }
         return true;
     case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HITFLASH: case ID_LIGHTING: case ID_MONITOR: case ID_DRAWDIST:
-    case ID_ZOOM: case ID_FOG: case ID_BLUR: case ID_MOOD: case ID_BRIGHT: case ID_CONTRAST: case ID_COLOR: case ID_HDR: case ID_HDRWHITE: case ID_HDRHL: case ID_PBR: case ID_SMOOTH: case ID_REFLECT:
+    case ID_ZOOM: case ID_FOG: case ID_WEATHER: case ID_BLUR: case ID_MOOD: case ID_BRIGHT: case ID_CONTRAST: case ID_COLOR: case ID_HDR: case ID_HDRWHITE: case ID_HDRHL: case ID_PBR: case ID_SMOOTH: case ID_REFLECT:
         if (code == CBN_SELCHANGE) { ShowQuality(); SaveSettings(); }
         return true;
     case ID_QUALITY:
@@ -2641,7 +2643,7 @@ static void CreateLauncherControls() {
     back(PG_GRAPHICS);
     // Effects
     MakeCombo(ID_LIGHTING, kLighting, 4, cx, t + 145, cw);
-    MakeCombo(ID_FOG, kFog, 3, cx, t + 195, cw);
+    MakeCombo(ID_FOG, kFogs, 4, cx, t + 195, cw);
     MakeCombo(ID_BLUR, kFog, 3, cx, t + 245, cw);
     MakeCombo(ID_MOOD, kMood, 5, cx, t + 295, cw);
     MakeCombo(ID_BRIGHT, kPercent, 7, cx, t + 345, cw);
@@ -2650,6 +2652,7 @@ static void CreateLauncherControls() {
     MakeCombo(ID_PBR, kPbr, 2, cx, t + 495, cw);
     MakeCombo(ID_SMOOTH, kPbr, 2, cx, t + 545, cw);
     MakeCombo(ID_REFLECT, kPbr, 2, cx, t + 595, cw);
+    MakeCombo(ID_WEATHER, kWeather, 3, cx, t + 645, cw);
     back(PG_EFFECTS);
     // Gameplay
     MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel

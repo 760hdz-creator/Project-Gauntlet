@@ -17,6 +17,8 @@
  *
  *   GT_NET=host            host on GT_NETPORT (default 27450), wait for GT_NETPLAYERS players in all (default 2)
  *   GT_NET=join:<address>  join a host: IPv4 address or name, optional :port
+ *   GT_NETROLLBACK=0       host: always wait for everybody's inputs (lockstep); otherwise rollback, see further down
+ *   GT_NETPRED=<frames>    rollback: at most so many unconfirmed frames (default 12)
  *   GT_NETDELAY=<frames>   input delay (default: from the round trip time the host measures while the guests join,
  *                          2..8 frames; the host's value is used)
  * Test hooks: GT_NETLAG=<ms> delays every packet sent, GT_NETLOSS=<percent> drops that share, GT_NETSTALL=<frame>:<ms>
@@ -51,10 +53,12 @@ typedef int SOCKET;
 #include <string.h>
 #include <ctype.h>
 #include "rt.h"
+#include "rb.h"
 
 #define NET_MAGIC   0x314E5447u   /* "GTN1" */
 #define NET_PROTO   1
-#define PAD_BYTES   20            /* XINPUT_GAMEPAD (buttons, 8 analog buttons, 4 thumb axes), host LB/RB/L3/R3 bits */
+#define GAME_PAD    20            /* XINPUT_GAMEPAD (buttons, 8 analog buttons, 4 thumb axes), host LB/RB/L3/R3 bits */
+#define PAD_BYTES   21            /* the same and the view that player's picture needs (gpu_view_need) */
 #define REDUNDANT   8             /* frames of inputs per packet */
 #define RING        256           /* frames kept */
 #define FILL_MS     150
@@ -62,7 +66,7 @@ typedef int SOCKET;
 #define MAXP        4
 #define CHUNK       1000
 
-enum { P_HELLO = 1, P_WELCOME, P_REJECT, P_FILE, P_FILEACK, P_START, P_INPUT, P_TICK, P_PING, P_PONG, P_PUNCH };
+enum { P_HELLO = 1, P_WELCOME, P_REJECT, P_FILE, P_FILEACK, P_START, P_INPUT, P_TICK, P_PING, P_PONG, P_PUNCH, P_RINPUT, P_RTICK };
 
 typedef struct { uint8_t b[PAD_BYTES]; } Pad;
 
@@ -81,6 +85,7 @@ static Pad last_pad[MAXP];
 static uint32_t produced;               /* host: highest frame whose input set is final */
 static Pad cur[MAXP];                   /* the input set of the frame being played */
 static uint32_t hashes_f[16]; static uint64_t hashes_v[16];   /* this PC's recent state hashes (frame % 60 == 0) */
+static uint32_t keep_f[16]; static uint64_t keep_v[16];   /* rollback: hashes of frames not confirmed yet */
 static int out_of_sync;
 static Pad mine[RING]; static uint32_t mine_frame[RING], mine_last;
 static uint32_t my_hash_f; static uint64_t my_hash;
@@ -90,6 +95,8 @@ static uint32_t guest_need;             /* guest: the next frame this PC needs *
 uint64_t det_state_hash(void);   /* det.c */
 extern char g_hdd_root[32];      /* fs.c */
 extern uint64_t g_det_epoch;     /* kernel.c */
+void sched_pace_shift(int64_t t100ns);   /* sched.c */
+int rb_can(void);                /* rb.c */
 #ifndef _WIN32
 void linux_pump_events(void);
 #endif
@@ -196,19 +203,22 @@ static void idle_ms(int ms) {
 #endif
 }
 
+int g_net_rb;
+static int guest_can[MAXP];
+
 /* ------------------------------------------------------------------ session setup */
 
 /* Settings that change the game itself: every PC must use the host's. */
 static const char *const sim_keys[] = {
     "GT_FPS", "GT_ITEMFIX", "GT_FLOORFIX", "GT_GORE", "GT_GORESCALE", "GT_DRAWDIST", "GT_GOD", "GT_MAXLEVEL",
     "GT_CRYSTALS", "GT_BOSSHP", "GT_BOSSTIMER", "GT_UNLOCK", "GT_POWERUPS", "GT_ALLCHARS", "GT_GOLD", "GT_RUNES",
-    "GT_SHARDS", "GT_SKIPCLOUD9", "GT_FULLLEVELS", "GT_QUIT", "GT_INVUI", "GT_WHEELFAV", "GT_TELEPORT", "GT_VBLANKHZ", NULL };
+    "GT_SHARDS", "GT_SKIPCLOUD9", "GT_FULLLEVELS", "GT_QUIT", "GT_INVUI", "GT_WHEELFAV", "GT_TELEPORT", "GT_VBLANKHZ", "GT_NETEXIT", NULL };
 
 static const char *build_id(void) {
 #ifdef GT_VERSION
-    return GT_VERSION "/net2";
+    return GT_VERSION "/net5";
 #else
-    return "dev/net2";
+    return "dev/net5";
 #endif
 }
 
@@ -850,7 +860,7 @@ static void host_setup(int port) {
                 }
                 if (joined >= nplayers) continue;
                 s = joined++;
-                peer[s] = from; peer_ok[s] = 1;
+                peer[s] = from; peer_ok[s] = 1; guest_can[s] = buf[6];
                 LOG("[net] player %d joined from %s:%d\n", s + 1, inet_ntoa(from.sin_addr), ntohs(from.sin_port));
             }
             if (s < 0) continue;
@@ -888,11 +898,15 @@ static void host_setup(int port) {
         if (delay < 2) delay = 2;
         if (delay > 8) delay = 8;
     }
+    e = getenv("GT_NETROLLBACK");
+    g_net_rb = rb_can() && !(e && *e == '0');
+    for (int i = 1; i < nplayers; i++) if (g_net_rb && !guest_can[i]) { g_net_rb = 0; LOG("[net] player %d's version has no rollback: everybody waits for everybody\n", i + 1); }
+    if (g_net_rb && !fixed_delay) delay = worst < 40 ? 1 : worst < 80 ? 2 : worst < 130 ? 3 : 4;   /* the rest is guessed and corrected */
     for (int i = 1; i < nplayers; i++) {   /* START (if all are lost, a guest also starts on the first frame inputs) */
-        put32(out, NET_MAGIC); out[4] = P_START; out[5] = (uint8_t)i; out[6] = (uint8_t)nplayers; out[7] = (uint8_t)delay;
+        put32(out, NET_MAGIC); out[4] = P_START; out[5] = (uint8_t)i; out[6] = (uint8_t)nplayers; out[7] = (uint8_t)(delay | (g_net_rb ? 0x80 : 0));
         for (int k = 0; k < 5; k++) send_to(&peer[i], out, 8);
     }
-    LOG("[net] all %d players in, round trip %u ms: input delay %d frames, starting\n", nplayers, worst, delay);
+    LOG("[net] all %d players in, round trip %u ms: input delay %d frames, %s, starting\n", nplayers, worst, delay, g_net_rb ? "rollback" : "lockstep");
 }
 
 static int guest_setup(const char *target, int port) {
@@ -926,7 +940,7 @@ static int guest_setup(const char *target, int port) {
         if (wall_ms() - last >= 100) {
             last = wall_ms();
             if (!welcomed) {
-                put32(out, NET_MAGIC); out[4] = P_HELLO; out[5] = NET_PROTO; out[6] = out[7] = 0;
+                put32(out, NET_MAGIC); out[4] = P_HELLO; out[5] = NET_PROTO; out[6] = (uint8_t)rb_can(); out[7] = 0;
                 int k = 8 + snprintf((char *)out + 8, 200, "%s", build_id()) + 1;
                 send_to(&peer[0], out, k);
             } else {
@@ -958,9 +972,10 @@ static int guest_setup(const char *target, int port) {
                 }
                 LOG("[net] joined as player %d of %d (input delay %d, %u hard disk files)\n", my_slot + 1, nplayers,
                     delay, total_files);
-                snprintf(g_hdd_root, sizeof g_hdd_root, "out\\nethdd");
-                CreateDirectoryA("out", NULL); CreateDirectoryA("out/nethdd", NULL);
-                clear_dir("out/nethdd");
+                { const char *n = getenv("GT_NETHDDN"); snprintf(g_hdd_root, sizeof g_hdd_root, "out\\nethdd"); if (n && *n) snprintf(g_hdd_root, sizeof g_hdd_root, "out\\nethdd%d", atoi(n) & 0xFFFF); }   /* test: several guests on one PC */
+                char hddf[32]; snprintf(hddf, sizeof hddf, "out/%s", g_hdd_root + 4);
+                CreateDirectoryA("out", NULL); CreateDirectoryA(hddf, NULL);
+                clear_dir(hddf);
                 last = 0;
             }
             if (buf[4] == P_FILE && welcomed && n >= 21) {
@@ -982,7 +997,7 @@ static int guest_setup(const char *target, int port) {
                         LOG("[net] bad file name from the host\n");
                         return 0;
                     }
-                    char full[300]; snprintf(full, sizeof full, "out/nethdd/%s", fpath);
+                    char full[300]; snprintf(full, sizeof full, "out/%s/%s", g_hdd_root + 4, fpath);
                     mkdirs_for(full);
                     size_t fl = strlen(full);
                     if (fl && full[fl - 1] != '/') {
@@ -996,10 +1011,13 @@ static int guest_setup(const char *target, int port) {
                 }
             }
             if (buf[4] == P_PING && n >= 16) { buf[4] = P_PONG; send_to(&peer[0], buf, 16); continue; }
-            if ((buf[4] == P_START || buf[4] == P_TICK) && welcomed && have >= total_files) {
+            if ((buf[4] == P_START || buf[4] == P_TICK || buf[4] == P_RTICK) && welcomed && have >= total_files) {
                 free(fbuf); free(got_map);
-                if (buf[7] <= 8) delay = buf[7];
-                LOG("[net] starting, input delay %d frames\n", delay);
+                int d = buf[4] == P_RTICK ? buf[6] : buf[7];
+                if ((d & 0x7F) <= 8) delay = d & 0x7F;
+                g_net_rb = d >> 7;
+                if (g_net_rb && !rb_can()) { LOG("[net] the host plays with rollback, this version cannot\n"); return 0; }
+                LOG("[net] starting, input delay %d frames, %s\n", delay, g_net_rb ? "rollback" : "lockstep");
                 return 1;
             }
         }
@@ -1007,6 +1025,7 @@ static int guest_setup(const char *target, int port) {
     }
 }
 
+static void rb_net_start(void);
 void net_init(void) {
     const char *e = getenv("GT_NET");
     if (!e || !*e) return;
@@ -1027,6 +1046,7 @@ void net_init(void) {
     for (uint32_t f = 1; f <= (uint32_t)delay + 1; f++) { tick_frame[f % RING] = f; memset(ticks[f % RING], 0, sizeof ticks[0]); }
     produced = (uint32_t)delay + 1;
     mine_last = produced;
+    if (g_net_rb) rb_net_start();
 }
 
 /* ------------------------------------------------------------------ frames */
@@ -1036,10 +1056,23 @@ int gt_net_skip_movie(void) { return g_net != 0; }
 int net_players(void) { return nplayers; }
 int net_out_of_sync(void) { return out_of_sync; }
 
+/* The game updates what its culling lets through, so all PCs must cull alike: for the widest view any player has in this frame. Each
+ * player's need travels with the pad (byte 20: width in the high four bits, zoom in the low four, steps of g_view_wide and g_view_zooms), so a frame played again
+ * culls as on every other PC. (Before: factor 3 and zoom 2 for all, 2.5 times the draws in the Tower.) */
+extern float g_cull_x, g_cull_zoom;
+extern const float g_view_wide[16], g_view_zooms[16];   /* gpu_d3d11.c */
+uint8_t gpu_view_need(void);   /* gpu_d3d11.c */
+static void view_apply(void) {
+    int w = 0, z = 0;
+    for (int s = 0; s < nplayers; s++) { int v = cur[s].b[GAME_PAD]; if (v >> 4 > w) w = v >> 4; if ((v & 15) > z) z = v & 15; }
+    g_cull_x = 1.0f / g_view_wide[w]; g_cull_zoom = 1.0f / g_view_zooms[z];
+}
+static void view_alone(void) { g_cull_x = 1.0f / 3.0f; g_cull_zoom = 0.5f; }   /* the session is over: wide enough for any picture */
+
 /* hle.c: the pad the game reads for a port during this frame */
 void net_pad(int port, uint8_t *pad) {
-    if (port < 0 || port >= MAXP) { memset(pad, 0, PAD_BYTES); return; }
-    memcpy(pad, cur[port].b, PAD_BYTES);
+    if (port < 0 || port >= MAXP) { memset(pad, 0, GAME_PAD); return; }
+    memcpy(pad, cur[port].b, GAME_PAD);
 }
 
 static void hash_check(int slot, uint32_t f, uint64_t h) {
@@ -1088,9 +1121,11 @@ static void send_ticks(void) {
     }
 }
 
+static void rb_packet(const uint8_t *b, int n, const struct sockaddr_in *from);
 static void handle_packets(void) {
     uint8_t buf[1500]; struct sockaddr_in from; int n;
     while ((n = recv_from(buf, sizeof buf, &from)) > 0) {
+        if (g_net_rb) { rb_packet(buf, n, &from); continue; }
         if (g_net == 1 && buf[4] == P_INPUT && n >= 28) {
             int s = buf[5], k = buf[6];
             if (s < 1 || s >= nplayers || !peer_ok[s] || !same_addr(&from, &peer[s]) || n < 28 + k * PAD_BYTES) continue;
@@ -1147,6 +1182,7 @@ static void host_produce(void) {
     }
 }
 
+static void rb_send(void);
 /* det.c, every scheduler round: keep packets flowing while the game shows a movie or loads (no frame ends then), so
  * nobody takes the silence for a lost player. */
 void net_round(void) {
@@ -1156,29 +1192,31 @@ void net_round(void) {
     if (now - last < 50) return;
     last = now;
     handle_packets();
-    if (g_net == 1) send_ticks(); else send_inputs();
+    if (g_net_rb) rb_send(); else if (g_net == 1) send_ticks(); else send_inputs();
+}
+
+static void stall_test(uint32_t f) {
+        static int stall_f = -2, stall_ms, stall_silent;
+    if (stall_f == -2) { const char *e = getenv("GT_NETSTALL"); stall_f = -1; if (e) sscanf(e, "%d:%d:%d", &stall_f, &stall_ms, &stall_silent); }
+    if ((int)f == stall_f) {
+        LOG("[net] test: stalling %d ms at frame %u\n", stall_ms, f);
+        uint64_t until = wall_ms() + (uint64_t)stall_ms;
+        while (wall_ms() < until) { if (!stall_silent) net_round(); idle_ms(5); }   /* :1 = frozen (silent), else a slow load */
+    }
 }
 
 /* det.c gt_frame_end: frame f is over. Send this PC's pad for frame f + 1 + delay, then wait for frame f + 1's set. */
 void hle_net_sample(uint8_t *pad20);   /* hle.c: this PC's own pad (controller, keyboard, scripted input) */
 void net_frame_end(uint32_t f) {
-    if (!g_net) return;
+    if (!g_net || g_net_rb) return;   /* rollback: rb.c, after the scheduler round */
     uint32_t target = f + 1 + (uint32_t)delay;
-    Pad p; hle_net_sample(p.b);
+    Pad p; hle_net_sample(p.b); p.b[GAME_PAD] = gpu_view_need();
     mine[target % RING] = p; mine_frame[target % RING] = target; mine_last = target;
     if (f % 60 == 0) {
         my_hash_f = f; my_hash = det_state_hash();
         hashes_f[(f / 60) % 16] = f; hashes_v[(f / 60) % 16] = my_hash;
     }
-    {
-        static int stall_f = -2, stall_ms, stall_silent;
-        if (stall_f == -2) { const char *e = getenv("GT_NETSTALL"); stall_f = -1; if (e) sscanf(e, "%d:%d:%d", &stall_f, &stall_ms, &stall_silent); }
-        if ((int)f == stall_f) {
-            LOG("[net] test: stalling %d ms at frame %u\n", stall_ms, f);
-            uint64_t until = wall_ms() + (uint64_t)stall_ms;
-            while (wall_ms() < until) { if (!stall_silent) net_round(); idle_ms(5); }   /* :1 = frozen (silent), else a slow load */
-        }
-    }
+    stall_test(f);
     uint32_t need = f + 1;
     guest_need = need;
     uint64_t last_tx = 0;
@@ -1201,11 +1239,252 @@ void net_frame_end(uint32_t f) {
         if (tick_frame[need % RING] == need) break;
         if (g_net == 2 && wall_ms() - peer_seen[0] > DROP_MS) {
             LOG("[net] the host is gone (no packets for %d s): playing on alone\n", DROP_MS / 1000);
-            g_net = 0;
+            g_net = 0; view_alone();
             memset(cur, 0, sizeof cur);
             return;
         }
         idle_ms(1);
     }
     memcpy(cur, ticks[need % RING], sizeof cur);
+    view_apply();
+}
+
+/* ------------------------------------------------------------------ rollback (rb.c)
+ *
+ * When every player's build can do it (HELLO says so, START and the RTICK packets carry the host's decision), nobody waits
+ * for the others' inputs: a frame is played with what is known, and for a pad that has not arrived with the last one that did (a held
+ * button stays held, and the game makes no new press of it). When the real input arrives and differs, rb.c goes back to the frame before
+ * it and plays the frames again.
+ *   - An input is final once the host has it; the host sends every player's final inputs on, each player's on their own, so a pad that is
+ *     there does not wait for one that is late.
+ *   - A frame is confirmed when all its inputs are final and it was played with them. Nobody plays more than GT_NETPRED (12)
+ *     frames past the last confirmed one. Files are opened and written in confirmed frames only (net_rb_confirm).
+ *   - The PC that is ahead slows down a little (each packet says which frame its sender is at), so that nobody does all the work. */
+static int max_pred = 12;
+static Pad fin[MAXP][RING]; static uint8_t fin_has[MAXP][RING]; static uint32_t fin_f[MAXP][RING];
+static uint32_t fin_to[MAXP];              /* every input of that player up to this frame is final (here) */
+static Pad used[RING][MAXP];               /* the inputs each frame was played with */
+static uint32_t playing, confirmed;        /* the frame being played; the last confirmed one */
+static uint32_t guest_has[MAXP][MAXP];     /* host: how far each guest has each player's final inputs */
+static uint32_t host_has;                  /* guest: how far the host has this PC's inputs */
+static uint32_t their_frame[MAXP]; static int their_ahead[MAXP], my_ahead[MAXP];   /* in 1/16 frames; time sync */
+static uint32_t my_frame;
+static Pad quant_last;
+#define RB_PADS 14                         /* inputs of one player per packet, with four players */
+
+static int fin_is(int s, uint32_t f) { return fin_has[s][f % RING] && fin_f[s][f % RING] == f; }
+static void fin_put(int s, uint32_t f, const void *pad) {
+    if (f <= fin_to[s] || f > fin_to[s] + RING / 2 || fin_is(s, f)) return;
+    memcpy(fin[s][f % RING].b, pad, PAD_BYTES); fin_f[s][f % RING] = f; fin_has[s][f % RING] = 1;
+    while (fin_is(s, fin_to[s] + 1)) fin_to[s]++;
+}
+
+/* A stick that shakes a little would make every guess wrong: 16 steps each way, and it must move most of a step to change. */
+static void quantise(Pad *p) {
+    for (int i = 0; i < 4; i++) {
+        int16_t v, o; memcpy(&v, p->b + 10 + 2 * i, 2); memcpy(&o, quant_last.b + 10 + 2 * i, 2);
+        int q = v > 31000 ? 32767 : v < -31000 ? -32767 : ((v + 32768 + 1024) / 2048 - 16) * 2048;
+        if (q > 32767) q = 32767;
+        if (abs(v - o) < 1500 && !(q == 0 && o)) q = o;
+        int16_t w = (int16_t)q; memcpy(p->b + 10 + 2 * i, &w, 2);
+    }
+    for (int i = 0; i < 8; i++) {
+        int v = p->b[2 + i], o = quant_last.b[2 + i], q = v > 239 ? 255 : v < 16 ? 0 : (v + 16) / 32 * 32;
+        if (q > 255) q = 255;
+        if (abs(v - o) < 24 && q && q != 255) q = o;
+        p->b[2 + i] = (uint8_t)q;
+    }
+    quant_last = *p;
+}
+
+/* RINPUT (guest to host): magic, type, slot, count, 0, sender's frame(4), ahead(4), hash frame(4), hash(8), first frame(4), have x 4 (4 each), pads
+ * RTICK (host to guest): magic, type, players, delay | 80, 0, sender's frame(4), ahead(4), hash frame(4), hash(8), the host has your
+ * inputs up to(4), then per player: first frame(4), count(1), pads */
+static int rb_head(uint8_t *p, int type, int peer_slot) {
+    put32(p, NET_MAGIC); p[4] = (uint8_t)type; p[5] = p[6] = p[7] = 0;
+    put32(p + 8, my_frame); put32(p + 12, (uint32_t)my_ahead[peer_slot]); put32(p + 16, my_hash_f); put64(p + 20, my_hash);
+    return 28;
+}
+static void rb_send(void) {
+    uint8_t p[1500];
+    if (g_net == 2) {
+        int n = rb_head(p, P_RINPUT, 0), k = 0; uint32_t first = host_has + 1;
+        p[5] = (uint8_t)my_slot; put32(p + n, first); n += 4;
+        for (int s = 0; s < MAXP; s++) { put32(p + n, fin_to[s]); n += 4; }
+        for (; k < 2 * RB_PADS && first + (uint32_t)k <= mine_last && mine_frame[(first + k) % RING] == first + (uint32_t)k; k++) { memcpy(p + n, mine[(first + k) % RING].b, PAD_BYTES); n += PAD_BYTES; }
+        p[6] = (uint8_t)k; send_to(&peer[0], p, n);
+        return;
+    }
+    int pads = 2 * RB_PADS * 2 / nplayers;         /* 28, 18 or 14 each: under 1200 bytes */
+    for (int g = 1; g < nplayers; g++) {
+        if (!peer_ok[g]) continue;
+        int n = rb_head(p, P_RTICK, g);
+        p[5] = (uint8_t)nplayers; p[6] = (uint8_t)(delay | 0x80); put32(p + n, fin_to[g]); n += 4;
+        for (int s = 0; s < nplayers; s++) {
+            uint32_t first = guest_has[g][s] + 1; int k = 0, at = n; n += 5;
+            for (; k < pads && first + (uint32_t)k <= fin_to[s] && fin_is(s, first + (uint32_t)k); k++) { memcpy(p + n, fin[s][(first + k) % RING].b, PAD_BYTES); n += PAD_BYTES; }
+            put32(p + at, first); p[at + 4] = (uint8_t)k;
+        }
+        send_to(&peer[g], p, n);
+    }
+}
+static void rb_hash_out(void);
+static void rb_heard(int s, const uint8_t *b) {
+    peer_seen[s] = wall_ms();
+    uint32_t f = get32(b + 8);
+    if (f < their_frame[s]) return;                /* an old packet */
+    their_frame[s] = f; their_ahead[s] = (int)get32(b + 12);
+    int a = ((int)my_frame - (int)f) * 16;
+    my_ahead[s] += (a - my_ahead[s]) / 8;           /* smooth */
+}
+static void rb_packet(const uint8_t *b, int n, const struct sockaddr_in *from) {
+    if (g_net == 1 && b[4] == P_RINPUT && n >= 48) {
+        int s = b[5], k = b[6];
+        if (s < 1 || s >= nplayers || !peer_ok[s] || !same_addr(from, &peer[s]) || n < 48 + k * PAD_BYTES) return;
+        rb_heard(s, b); hash_check(s, get32(b + 16), get64(b + 20));
+        uint32_t first = get32(b + 28);
+        for (int i = 0; i < MAXP; i++) { uint32_t h = get32(b + 32 + 4 * i); if (h > guest_has[s][i] && h <= fin_to[i]) guest_has[s][i] = h; }
+        for (int i = 0; i < k; i++) fin_put(s, first + (uint32_t)i, b + 48 + i * PAD_BYTES);
+    } else if (g_net == 2 && b[4] == P_RTICK && n >= 32 && same_addr(from, &peer[0])) {
+        rb_heard(0, b); hash_check(0, get32(b + 16), get64(b + 20));
+        uint32_t h = get32(b + 28); if (h > host_has && h <= mine_last) host_has = h;
+        int at = 32;
+        for (int s = 0; s < nplayers && at + 5 <= n; s++) {
+            uint32_t first = get32(b + at); int k = b[at + 4]; at += 5;
+            if (at + k * PAD_BYTES > n) return;
+            for (int i = 0; i < k; i++) fin_put(s, first + (uint32_t)i, b + at + i * PAD_BYTES);
+            at += k * PAD_BYTES;
+        }
+    }
+}
+
+/* Host: its own pad is final at once. A player who left plays on with a neutral pad; one who has sent nothing for FILL_MS while the
+ * others cannot go on without them keeps their last pad (`stuck`). */
+static void rb_host_fill(uint32_t want, int stuck) {
+    static const Pad neutral; uint64_t now = wall_ms();
+    /* Never so far that a guest who comes back would miss inputs that are no longer kept: then everybody waits, until that guest is
+     * back or counts as gone. */
+    if (stuck) for (int g = 1; g < nplayers; g++) if (peer_ok[g]) for (int s = 0; s < nplayers; s++)
+        if (want > guest_has[g][s] + RING / 2) want = guest_has[g][s] + RING / 2;
+    while (fin_to[0] < mine_last) fin_put(0, fin_to[0] + 1, mine[(fin_to[0] + 1) % RING].b);
+    for (int s = 1; s < nplayers; s++) {
+        if (peer_ok[s] && now - peer_seen[s] > DROP_MS) { peer_ok[s] = 0; LOG("[net] player %d left (no packets for %d s)\n", s + 1, DROP_MS / 1000); }
+        if (!peer_ok[s]) while (fin_to[s] < want) fin_put(s, fin_to[s] + 1, neutral.b);
+        else if (stuck && now - peer_seen[s] >= FILL_MS) while (fin_to[s] < want) fin_put(s, fin_to[s] + 1, fin[s][fin_to[s] % RING].b);
+    }
+}
+
+/* the first frame that was played with an input that turned out otherwise (0 = none); moves `confirmed` on */
+static uint32_t rb_check(void) {
+    for (uint32_t f = confirmed + 1; f <= playing; f++) {
+        int all = 1;
+        for (int s = 0; s < nplayers; s++) {
+            if (!fin_is(s, f)) { all = 0; continue; }
+            if (memcmp(fin[s][f % RING].b, used[f % RING][s].b, PAD_BYTES)) return f;
+        }
+        if (all && f == confirmed + 1) confirmed = f;
+    }
+    rb_hash_out();
+    return 0;
+}
+
+static struct { uint32_t back, again, deepest, stalls, waits; uint64_t stall_ms, wait_ms, t0; uint32_t next; double back_ms, back_max; } rbs;
+void net_rb_count(uint32_t frames, double ms) { rbs.back++; rbs.again += frames; if (frames > rbs.deepest) rbs.deepest = frames; rbs.back_ms += ms; if (ms > rbs.back_max) rbs.back_max = ms; }
+
+/* Nothing more can be played until inputs come: keep the packets going. 0 = the host is gone. */
+static int rb_idle(uint64_t *last_tx, uint32_t want) {
+    if (g_net == 1) rb_host_fill(want, 1);
+    if (g_net == 2 && wall_ms() - peer_seen[0] > DROP_MS) {
+        LOG("[net] the host is gone (no packets for %d s): playing on alone\n", DROP_MS / 1000);
+        g_net = 0; view_alone(); memset(cur, 0, sizeof cur);
+        return 0;
+    }
+    if (wall_ms() - *last_tx >= 15) { *last_tx = wall_ms(); rb_send(); }
+    idle_ms(1);
+    return 1;
+}
+
+/* rb.c, once for each new frame f that ended: this PC's pad, the packets, the time sync */
+void net_rb_frame(uint32_t f) {
+    uint32_t target = f + 1 + (uint32_t)delay;
+    Pad p; hle_net_sample(p.b); p.b[GAME_PAD] = gpu_view_need(); quantise(&p);
+    mine[target % RING] = p; mine_frame[target % RING] = target; mine_last = target;
+    my_frame = f;
+    stall_test(f);
+    handle_packets();
+    if (g_net == 1) rb_host_fill(f + 1, 0);
+    rb_send();
+    int lead = -100000;                            /* half the difference: the way there and back cancels out */
+    for (int s = 0; s < nplayers; s++) if (s != my_slot && (g_net == 1 ? peer_ok[s] : !s)) { int l = (my_ahead[s] - their_ahead[s]) / 2; if (l > lead) lead = l; }
+    if (lead > 16) sched_pace_shift((lead < 128 ? lead - 8 : 120) * 1000);   /* more than a frame ahead: 1.6 ms later for each, 12 at most (a slow PC sets the pace) */
+    if (lead < -99999) lead = 0;
+    if (f >= rbs.next) {
+        if (rbs.next)
+            LOG("[net] f=%u (600 frames in %.1f s): %u corrections, %.1f frames each (most %u), %.1f ms each (most %.1f); waited %u times (%u ms), %u for files (%u ms); lead %.1f frames, %u unconfirmed\n", f, (wall_ms() - rbs.t0) / 1000.0,
+                rbs.back, rbs.back ? (double)rbs.again / rbs.back : 0.0, rbs.deepest, rbs.back ? rbs.back_ms / rbs.back : 0.0, rbs.back_max, rbs.stalls, (unsigned)rbs.stall_ms,
+                rbs.waits, (unsigned)rbs.wait_ms, lead / 16.0, f - confirmed);
+        memset(&rbs, 0, sizeof rbs); rbs.next = f + 600; rbs.t0 = wall_ms();
+    }
+}
+
+/* rb.c: frame f is over, may f + 1 be played? Waits while too many frames are unconfirmed. Returns a frame to correct, or 0. */
+uint32_t net_rb_wait(uint32_t f) {
+    uint64_t last_tx = wall_ms(), t0 = last_tx; int waited = 0;
+    for (;;) {
+        if (!g_net) return 0;
+        handle_packets();
+        if (g_net == 1) rb_host_fill(f + 1, 0);
+        uint32_t bad = rb_check();
+        if (!bad && f + 1 > confirmed + (uint32_t)max_pred) { if (!waited++) rbs.stalls++; if (rb_idle(&last_tx, confirmed + 1)) continue; return 0; }
+        if (waited) rbs.stall_ms += wall_ms() - t0;
+        return bad;
+    }
+}
+
+/* fs.c through rb_need_confirmed, in the middle of the frame being played: wait until it is confirmed. Returns a frame to correct, or 0. */
+uint32_t net_rb_confirm(void) {
+    uint64_t last_tx = 0, t0 = wall_ms(); int waited = 0;
+    for (;;) {
+        if (!g_net) return 0;
+        handle_packets();
+        if (g_net == 1) rb_host_fill(playing, 0);
+        uint32_t bad = rb_check();
+        if (bad || confirmed >= playing) { if (waited) { rbs.waits++; rbs.wait_ms += wall_ms() - t0; } return bad; }
+        waited = 1;
+        if (!rb_idle(&last_tx, playing)) return 0;
+    }
+}
+
+/* rb.c: the inputs frame f will be played with */
+void net_rb_inputs(uint32_t f) {
+    if (!g_net) return;
+    memset(cur, 0, sizeof cur);
+    for (int s = 0; s < nplayers; s++) {
+        if (fin_is(s, f)) cur[s] = fin[s][f % RING];
+        else if (s == my_slot && mine_frame[f % RING] == f) cur[s] = mine[f % RING];
+        else if (fin_to[s]) cur[s] = fin[s][fin_to[s] % RING];
+    }
+    memcpy(used[f % RING], cur, sizeof cur);
+    view_apply();
+    playing = f;
+}
+uint32_t net_rb_confirmed(void) { return confirmed; }
+/* rb.c: a state was saved at the end of frame f (again, when the frame was played again): its hash counts once the frame is confirmed */
+void net_rb_hash(uint32_t f, uint64_t h) { hashes_f[(f / 60) % 16] = 0; keep_f[(f / 60) % 16] = f; keep_v[(f / 60) % 16] = h; }
+static void rb_hash_out(void) {
+    for (int i = 0; i < 16; i++) if (keep_f[i] && keep_f[i] <= confirmed && playing > keep_f[i]) {
+        hashes_f[i] = keep_f[i]; hashes_v[i] = keep_v[i];
+        if (keep_f[i] > my_hash_f) { my_hash_f = keep_f[i]; my_hash = keep_v[i]; }
+        keep_f[i] = 0;
+    }
+}
+
+static void rb_net_start(void) {
+    const char *e = getenv("GT_NETPRED"); if (e && *e) max_pred = atoi(e);
+    if (max_pred < 1) max_pred = 1;
+    if (max_pred > 13) max_pred = 13;              /* rb.c keeps 16 states */
+    static const Pad neutral;                      /* frames 1..delay+1 have no inputs from anyone */
+    for (int s = 0; s < MAXP; s++) for (uint32_t f = 1; f <= (uint32_t)delay + 1; f++) fin_put(s, f, neutral.b);
+    for (int g = 0; g < MAXP; g++) for (int s = 0; s < MAXP; s++) guest_has[g][s] = (uint32_t)delay + 1;
+    host_has = (uint32_t)delay + 1; playing = 1; confirmed = 1;
 }

@@ -138,7 +138,7 @@ static DWORD WINAPI prof_thread(void *p) {
             }
         }
         ResumeThread(g_main_thread);
-        for (int i = -1, m = 0; i < got && m < 10; i++) {
+        for (int i = -1, m = 0; i < got && m < (getenv("GT_PROFDEEP") ? 40 : 10); i++) {
             uintptr_t v = i < 0 ? cx.Rip : st[i];
             if (v > base + 0x1000 && v < base + 0x5000000) { fprintf(f, "%llX ", (unsigned long long)(v - base)); m++; } else if (i < 0) fprintf(f, "ext ");
         }

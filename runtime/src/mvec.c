@@ -28,6 +28,7 @@ typedef struct {
     float A[9], b[3]; int hist;            /* mv_interp: this view -> the last frame's */
 } Frame;
 static Frame F[2]; static int cur, idle;
+static int light;                      /* only the places in view space (our in-between frames): no vectors are drawn, mv_draw has nothing */
 static ID3D11VertexShader *vs; static ID3D11PixelShader *ps, *ps_cut; static ID3D11InputLayout *il;
 static ID3D11Buffer *vb, *ib, *cb; static ID3D11SamplerState *smp;
 static ID3D11DepthStencilState *ds_on, *ds_off; static ID3D11RasterizerState *rs;
@@ -63,19 +64,20 @@ int mv_add(const MvDraw *d) {
     for (uint32_t i = 0; i < d->nv; i++) {
         const float *q = (const float *)((const char *)d->pos + (size_t)i * d->stride), *t = (const float *)((const char *)d->uv + (size_t)i * d->stride);
         float *h = f->h[f->nv + i], *o = f->q[f->nv + i], *u = f->uv[f->nv + i];
+        for (int k = 0; k < 3; k++) { o[k] = q[k]; m[k] += q[k]; }
+        if (i % step == 0) { uint32_t a, b; memcpy(&a, &t[0], 4); memcpy(&b, &t[1], 4); key = mix(mix(key, a), b); }
+        if (light) continue;
         h[0] = x0 * q[0] + x1 * q[1] + x2 * q[2] + x3;
         h[1] = y0 * q[0] + y1 * q[1] + y2 * q[2] + y3;
         h[2] = M[8] * q[0] + M[9] * q[1] + M[10] * q[2] + M[11];
         h[3] = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15];
-        for (int k = 0; k < 3; k++) { o[k] = q[k]; m[k] += q[k]; }
         u[0] = d->T[0] * t[0] + d->T[1] * t[1] + d->T[2] * t[2] + d->T[3] * t[3];
         u[1] = d->T[4] * t[0] + d->T[5] * t[1] + d->T[6] * t[2] + d->T[7] * t[3];
-        if (i % step == 0) { uint32_t a, b; memcpy(&a, &t[0], 4); memcpy(&b, &t[1], 4); key = mix(mix(key, a), b); }
     }
     for (int k = 0; k < 3; k++) r->mean[k] = m[k] / d->nv;
-    memcpy(f->idx + f->ni, d->idx, (size_t)d->ni * 4);
+    if (!light) memcpy(f->idx + f->ni, d->idx, (size_t)d->ni * 4);
     r->key = key; r->v0 = f->nv; r->nv = d->nv; r->i0 = f->ni; r->ni = d->ni; r->used = 0; r->zwrite = d->zwrite;
-    r->cut = d->cut;
+    r->cut = light ? NULL : d->cut;
     if (r->cut) ID3D11ShaderResourceView_AddRef(r->cut);
     uint32_t b = (uint32_t)(key & (HASH - 1));
     r->next = f->head[b]; f->head[b] = (int)f->n;
@@ -165,8 +167,8 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
     }
     f->hist = hist;
     if (hist) { memcpy(f->A, A, sizeof A); memcpy(f->b, b, sizeof b); }
-    D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
+    D3D11_MAPPED_SUBRESOURCE m = {0};
+    if (!light && FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
     Vtx *out = m.pData;
     const float *M = f->M;
     const float px[4] = { M[0] + f->ox * M[12], M[1] + f->ox * M[13], M[2] + f->ox * M[14], M[3] + f->ox * M[15] };
@@ -175,6 +177,7 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
      * middle of a step. The game draws in the same order every frame, so the strip after the last match is tried first. */
     uint32_t follow = 0; static int seq = -1;
     if (seq < 0) { const char *e = getenv("GT_MVSEQ"); seq = !(e && *e == '0'); }
+    static int chk = -1; if (chk < 0) chk = getenv("GT_MVCHK") != NULL;
     for (uint32_t i = 0; i < f->n; i++) {
         Rec *r = &f->r[i], *best = NULL;
         if (hist) {
@@ -189,7 +192,24 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
             #define MV_DIST(q) ({ const float *w0 = o->q[(q)->v0]; \
                 float dx = (q)->mean[0] - e[0], dy = (q)->mean[1] - e[1], dz = (q)->mean[2] - e[2], dm = dx * dx + dy * dy + dz * dz; \
                 float ax = w0[0] - e0[0], ay = w0[1] - e0[1], az = w0[2] - e0[2], d0 = ax * ax + ay * ay + az * az; dm > d0 ? dm : d0; })
-            for (int j = o->head[r->key & (HASH - 1)]; j >= 0; j = o->r[j].next) {
+            /* Most strips stand still in the world and come in the same order: the next one at its place needs no search
+             * (GT_MVCHK=1 searches too and counts where another strip was nearer by more than a hundredth of a unit). */
+            int quick = 0;
+            if (seq && follow && follow < o->n) {
+                Rec *q = &o->r[follow];
+                if (q->key == r->key && !q->used && q->nv == r->nv) { float d = MV_DIST(q); if (d < 1e-4f) { best = q; bd = d; quick = 1; } }
+            }
+            if (chk) {
+                static uint32_t nq, nd, nc; Rec *b2 = NULL; float d2 = 16;
+                for (int j = o->head[r->key & (HASH - 1)]; j >= 0; j = o->r[j].next) {
+                    Rec *q = &o->r[j];
+                    if (q->key != r->key || q->used || q->nv != r->nv) continue;
+                    float d = MV_DIST(q); if (d < d2) { d2 = d; b2 = q; }
+                }
+                if (quick) { nq++; if (b2 != best) { float w = 0; for (uint32_t k = 0; k < r->nv; k++) for (int c = 0; c < 3; c++) { float g = fabsf(o->q[best->v0 + k][c] - o->q[b2->v0 + k][c]); if (g > w) w = g; } nd++; if (w > 0.02f) nc++; } }
+                if (i == f->n - 1 && ++chk % 300 == 0) LOG("[mvchk] %u found at once, %u of them another strip than the search, %u with a vertex over 0.02 units away\n", nq, nd, nc);
+            }
+            if (!quick) for (int j = o->head[r->key & (HASH - 1)]; j >= 0; j = o->r[j].next) {
                 Rec *q = &o->r[j];
                 if (q->key != r->key || q->used || q->nv != r->nv) continue;
                 float d = MV_DIST(q);
@@ -221,6 +241,15 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
                 }
             }
         }
+        if (light) {   /* the places only */
+            if (best) for (uint32_t k = 0; k < r->nv; k++) { float *pq = f->pq[r->v0 + k]; memcpy(pq, o->q[best->v0 + k], 12); pq[3] = 1; }
+            else for (uint32_t k = r->v0; k < r->v0 + r->nv; k++) {
+                const float *q = f->q[k]; float *pq = f->pq[k];
+                pq[3] = hist ? 2 : 0;
+                if (hist) for (int c = 0; c < 3; c++) pq[c] = A[c * 3] * q[0] + A[c * 3 + 1] * q[1] + A[c * 3 + 2] * q[2] + b[c];
+            }
+            continue;
+        }
         for (uint32_t k = r->v0; k < r->v0 + r->nv; k++) {
             Vtx t;
             memcpy(t.h, f->h[k], 16); memcpy(t.uv, f->uv[k], 8);
@@ -239,6 +268,7 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
             out[k] = t;
         }
     }
+    if (light) { st->ok = 1; st->reset = !hist; st->draws = f->n; st->verts = f->nv; return 1; }
     ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vb, 0);
     /* groups: sky, solid, then each see-through draw on its own */
     if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)ib, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
@@ -262,7 +292,7 @@ int mv_draw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3D11
     const Frame *f = &F[cur];
     const float *M = f->M;
     const uint32_t *end = group_end;
-    if (!st->ok || failed) return 0;
+    if (!st->ok || failed || light) return 0;
     static struct { ID3D11Texture2D *t; ID3D11DepthStencilView *v; int w, h; } zs[2]; static int last;   /* two views at most */
     int k = zs[last].w == v->W && zs[last].h == v->H ? last : last ^ 1;
     last = k;
@@ -332,6 +362,11 @@ int mv_interp(float A[9], float b[3], const float (**pq)[4]) {
     memcpy(A, f->A, sizeof f->A); memcpy(b, f->b, sizeof f->b);
     *pq = (const float (*)[4])f->pq;
     return 1;
+}
+
+void mv_light(int on) {   /* between two frames */
+    if (on == light) return;
+    light = on; frame_clear(&F[0]); frame_clear(&F[1]);      /* what the other kind did not keep must not be read */
 }
 
 void mv_skip(void) {

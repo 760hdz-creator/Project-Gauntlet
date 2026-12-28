@@ -134,13 +134,24 @@
     },
     {
       "id": "fog", "label": "Fog and light beams", "group": "Graphics",
-      "help": "Mist on the floor, glowing air around torches, and beams of light.",
+      "help": "Mist on the floor, glowing air around torches, and beams of light. Living: thick mist that breathes and parts around whoever walks.",
       "choices": [
         { "label": "Off", "set": { "settings/GT_FOG": "0" } },
         { "label": "Light", "set": { "settings/GT_FOG": "1" } },
-        { "label": "Strong", "set": { "settings/GT_FOG": "2" } }
+        { "label": "Strong", "set": { "settings/GT_FOG": "2" } },
+        { "label": "Living", "set": { "settings/GT_FOG": "3" } }
       ],
       "defaults": { "settings/GT_FOG": "0" }
+    },
+    {
+      "id": "weather", "label": "Weather", "group": "Graphics",
+      "help": "Rain, storms, snow and dust in levels under the open sky. Halls and caves stay dry.",
+      "choices": [
+        { "label": "Off", "set": { "settings/GT_WEATHER": "0" } },
+        { "label": "Subtle", "set": { "settings/GT_WEATHER": "1" } },
+        { "label": "Strong", "set": { "settings/GT_WEATHER": "2" } }
+      ],
+      "defaults": { "settings/GT_WEATHER": "0" }
     },
     {
       "id": "blur", "label": "Motion blur", "group": "Graphics",

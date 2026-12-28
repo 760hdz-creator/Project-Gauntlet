@@ -10,6 +10,7 @@
 #endif
 #include "hdmovie.h"
 #include "rt.h"
+#include "rb.h"
 
 #define STATUS_SUCCESS 0x00000000u
 #define ST_NO_MORE_FILES 0x80000006u
@@ -31,6 +32,7 @@ typedef struct {
     int save;              /* a file under UDATA (saved games): its writes and close go to the log as [save] */
     uint64_t written;      /* bytes written through this handle */
     int write_errors;
+    uint32_t born;         /* rollback: rb_saves when it was opened */
 } FsFile;
 
 /* The hard disk folder. Netplay guests play on a copy of the host's (out\\nethdd, net.c), so their own saves stay
@@ -207,6 +209,7 @@ static void iosb(uint32_t p, uint32_t status, uint32_t info) {
 
 static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint32_t disposition, uint32_t options) {
     char gpath[MAX_PATH], host[MAX_PATH];
+    rb_need_confirmed();   /* a level load is not played twice, and nothing is created or emptied for a wrong guess */
     obj_attr_path(oa, gpath);
     if (!to_host(gpath, host)) {
         LOG("[fs] open %s: unmapped path\n", gpath);
@@ -246,6 +249,7 @@ static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint3
     f->h = h;
     f->is_dir = is_dir;
     f->find = INVALID_HANDLE_VALUE;
+    f->born = rb_saves;
     strcpy(f->guest_path, gpath);
     strcpy(f->host_path, host);
     f->save = !is_dir && is_save_path(host);
@@ -266,9 +270,32 @@ static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint3
     return STATUS_SUCCESS;
 }
 
+/* ---- rollback (rb.c): a state remembers how far each open file was read. A file closed since then is still open here (closed for good when
+ * no kept state can know it); one opened since then is closed. Writing cannot be taken back: saves wait for confirmed frames. */
+void rb_close_file(void *p) {
+    FsFile *f = p;
+    if (f->find != INVALID_HANDLE_VALUE) FindClose(f->find); CloseHandle(f->h); free(f); }
+void rb_files_save(RbBuf *b) {
+    for (uint32_t i = 1; i < 4096; i++) {
+        Handle *h = handle_get(i * 4); if (!h || h->kind != H_FILE || !h->host) continue;
+        LARGE_INTEGER z = {0}, pos = {0}; SetFilePointerEx(((FsFile *)h->host)->h, z, &pos, FILE_CURRENT);
+        rb_put(b, &h->host, sizeof h->host); rb_put(b, &pos, sizeof pos);
+    }
+    void *end = NULL; rb_put(b, &end, sizeof end);
+}
+void rb_files_load(RbBuf *b) {
+    for (;;) {
+        FsFile *f; LARGE_INTEGER pos; rb_get(b, &f, sizeof f); if (!f) return;
+        rb_get(b, &pos, sizeof pos); SetFilePointerEx(f->h, pos, NULL, FILE_BEGIN);
+    }
+}
+
 void fs_close(Handle *h) {
     FsFile *f = h->host;
     if (!f) return;
+    if (g_rb && !f->write_errors && !f->written && f->born == rb_saves) { rb_close_file(f); h->host = NULL; return; }   /* opened after the last state: none knows it (the save list opens a dozen files, many times a second) */
+    if (g_rb && !f->write_errors && !f->written) { rb_close_later(f); h->host = NULL; return; }   /* a saved state may still want it */
+    rb_need_confirmed();
     if (f->find != INVALID_HANDLE_VALUE) FindClose(f->find);
     if (f->save && (f->written || f->write_errors))
         LOG("[save] wrote %s: %llu bytes%s\n", f->host_path, (unsigned long long)f->written,
@@ -320,7 +347,7 @@ K(NtReadFile) {
         if (off.QuadPart >= 0) SetFilePointerEx(f->h, off, NULL, FILE_BEGIN);
     }
     DWORD got = 0;
-    ReadFile(f->h, g_mem + ARG(5), ARG(6), &got, NULL);
+    { RB_TIC; { gt_mark(ARG(5), ARG(6)); ReadFile(f->h, g_mem + ARG(5), ARG(6), &got, NULL); } RB_TOC(5); }
     uint32_t st = (got == 0 && ARG(6)) ? ST_END_OF_FILE : STATUS_SUCCESS;
     iosb(ARG(4), st, got);
     signal_event(ARG(1));
@@ -335,6 +362,7 @@ K(NtWriteFile) {
         if (off.QuadPart >= 0) SetFilePointerEx(f->h, off, NULL, FILE_BEGIN);
     }
     DWORD put = 0;
+    rb_need_confirmed();
     BOOL ok = WriteFile(f->h, g_mem + ARG(5), ARG(6), &put, NULL);
     f->written += put;
     if (!ok || put != ARG(6)) {
@@ -396,6 +424,7 @@ K(NtSetInformationFile) {
     FsFile *f = file_of(ARG(0));
     if (!f) return ST_INVALID_HANDLE;
     uint32_t in = ARG(2), cls = ARG(4);
+    if (cls != 14) rb_need_confirmed();
     switch (cls) {
     case 14: { /* FilePositionInformation */
         LARGE_INTEGER pos;
@@ -440,7 +469,7 @@ K(NtQueryVolumeInformationFile) {
         return 0;
     }
     if (cls == 1) { /* FileFsVolumeInformation */
-        memset(g_mem + out, 0, ARG(3));
+        { gt_mark(out, ARG(3)); memset(g_mem + out, 0, ARG(3)); }
         iosb(ARG(1), 0, 18);
         return 0;
     }
@@ -473,13 +502,13 @@ K(NtQueryDirectoryFile) {
     uint32_t out = ARG(5);
     uint32_t nlen = (uint32_t)strlen(fd.cFileName);
     uint64_t size = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-    memset(g_mem + out, 0, 64);
+    { gt_mark(out, 64); memset(g_mem + out, 0, 64); }
     WR64(out + 8, filetime(fd.ftCreationTime)); WR64(out + 16, filetime(fd.ftLastAccessTime));
     WR64(out + 24, filetime(fd.ftLastWriteTime)); WR64(out + 32, filetime(fd.ftLastWriteTime));
     WR64(out + 40, size); WR64(out + 48, (size + 0xFFF) & ~0xFFFull);
     WR32(out + 56, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 0x10 : 0x80);
     WR32(out + 60, nlen);
-    memcpy(g_mem + out + 64, fd.cFileName, nlen);
+    { gt_mark(out + 64, nlen); memcpy(g_mem + out + 64, fd.cFileName, nlen); }
     iosb(ARG(4), STATUS_SUCCESS, 64 + nlen);
     signal_event(ARG(1));
     return STATUS_SUCCESS;
@@ -511,7 +540,7 @@ K(NtQuerySymbolicLinkObject) {
     const char *t = links[h->obj & 0xFF].target;
     uint32_t s = ARG(1), n = (uint32_t)strlen(t);
     if (n > RD16(s + 2)) n = RD16(s + 2);
-    memcpy(g_mem + RD32(s + 4), t, n);
+    { gt_mark(RD32(s + 4), n); memcpy(g_mem + RD32(s + 4), t, n); }
     WR16(s, (uint16_t)n);
     if (ARG(2)) WR32(ARG(2), n);
     return STATUS_SUCCESS;
@@ -527,7 +556,7 @@ K(NtDeviceIoControlFile) {
         if (RD8(sp + 28) == 0x5A && RD8(sp + 30) == 0x3E && buf && len >= 0x1C) {
             /* MODE SENSE(10) page 0x3E (Xbox DVD security): 8-byte header, then page code, length,
              * partition (game area), authenticated, book type. XAPI checks [10], [11] == 1, [12]. */
-            memset(g_mem + buf, 0, len);
+            { gt_mark(buf, len); memset(g_mem + buf, 0, len); }
             WR8(buf + 1, 0x1A);
             WR8(buf + 8, 0x3E);
             WR8(buf + 9, 0x12);

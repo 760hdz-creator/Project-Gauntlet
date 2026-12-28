@@ -77,18 +77,39 @@ void hdm_part_begin(X86Context *c);
 void hdm_part_end(X86Context *c);
 
 /* ---- memory ---- */
+/* Rollback netplay (runtime rb.c): every write marks the 4 KB page it touches, so a state is saved without searching all of RAM.
+ * Host code that writes through g_mem directly calls gt_mark. */
+extern uint8_t g_page_w[(1u << 20) + 8];
+extern int g_rb_skip;   /* frames played again after a rollback are not drawn */
+#ifdef GT_NOMARK   /* test: what the marks cost */
+#define PMARK(a, n) ((void)0)
+#else
+/* this page and, for a write across its end, the next one: one 2-byte store is cheaper than two or a branch */
+#define PMARK(a, n) do { const uint16_t both_ = 0x0101; memcpy(&g_page_w[(uint32_t)(a) >> 12], &both_, 2); } while (0)
+#endif
+static inline void gt_mark(uint32_t a, size_t n) { if (n) for (uint32_t p = a >> 12, e = (uint32_t)(a + n - 1) >> 12; p <= e; p++) g_page_w[p] = 1; }
+static inline void GMOVE(uint32_t d, uint32_t s, size_t n) { gt_mark(d, n); memmove(g_mem + d, g_mem + s, n); }
+static inline void WR128(uint32_t a, const void *v) { PMARK(a, 16); memcpy(g_mem + a, v, 16); }
 static inline uint8_t RD8(uint32_t a) { return g_mem[a]; }
 static inline uint16_t RD16(uint32_t a) { uint16_t v; memcpy(&v, g_mem + a, 2); return v; }
 static inline uint32_t RD32(uint32_t a) { uint32_t v; memcpy(&v, g_mem + a, 4); return v; }
 static inline uint64_t RD64(uint32_t a) { uint64_t v; memcpy(&v, g_mem + a, 8); return v; }
 static inline float RDF32(uint32_t a) { float v; memcpy(&v, g_mem + a, 4); return v; }
 static inline double RDF64(uint32_t a) { double v; memcpy(&v, g_mem + a, 8); return v; }
-static inline void WR8(uint32_t a, uint8_t v) { g_mem[a] = v; }
-static inline void WR16(uint32_t a, uint16_t v) { memcpy(g_mem + a, &v, 2); }
-static inline void WR32(uint32_t a, uint32_t v) { memcpy(g_mem + a, &v, 4); }
-static inline void WR64(uint32_t a, uint64_t v) { memcpy(g_mem + a, &v, 8); }
-static inline void WRF32(uint32_t a, float v) { memcpy(g_mem + a, &v, 4); }
-static inline void WRF64(uint32_t a, double v) { memcpy(g_mem + a, &v, 8); }
+static inline void WR8(uint32_t a, uint8_t v) { PMARK(a, 1); g_mem[a] = v; }
+static inline void WR16(uint32_t a, uint16_t v) { PMARK(a, 2); memcpy(g_mem + a, &v, 2); }
+static inline void WR32(uint32_t a, uint32_t v) { PMARK(a, 4); memcpy(g_mem + a, &v, 4); }
+static inline void WR64(uint32_t a, uint64_t v) { PMARK(a, 8); memcpy(g_mem + a, &v, 8); }
+static inline void WRF32(uint32_t a, float v) { PMARK(a, 4); memcpy(g_mem + a, &v, 4); }
+static inline void WRF64(uint32_t a, double v) { PMARK(a, 8); memcpy(g_mem + a, &v, 8); }
+/* the same without a mark, for addresses made from esp (lift.py source_patch) */
+static inline void SWR8(uint32_t a, uint8_t v) { g_mem[a] = v; }
+static inline void SWR16(uint32_t a, uint16_t v) { memcpy(g_mem + a, &v, 2); }
+static inline void SWR32(uint32_t a, uint32_t v) { memcpy(g_mem + a, &v, 4); }
+static inline void SWR64(uint32_t a, uint64_t v) { memcpy(g_mem + a, &v, 8); }
+static inline void SWRF32(uint32_t a, float v) { memcpy(g_mem + a, &v, 4); }
+static inline void SWRF64(uint32_t a, double v) { memcpy(g_mem + a, &v, 8); }
+static inline void SWR128(uint32_t a, const void *v) { memcpy(g_mem + a, v, 16); }
 /* 30 Hz ticks crossed this frame (ClockOncePerFrame: [BEB238] = 60 Hz ticks this frame, [13439C] = tick count now):
  * 1 per frame at 30 fps, 0 or 1 at 60 fps. gt_dec30: a frame-counted timer decremented by that, never below 0. */
 static inline uint32_t gt_ticks30(void) { uint32_t now = RD32(0x13439Cu); return (now >> 1) - ((now - RD32(0xBEB238u)) >> 1); }
@@ -116,7 +137,7 @@ static inline double FPOP(X86Context *c) { double v = c->st[c->top]; c->top = (c
 /* Compare a with b and set C0/C2/C3 like fcom. */
 static inline void FCOM(X86Context *c, double a, double b) {
     uint16_t s = c->fsw & ~0x4500;
-    if (isnan(a) || isnan(b)) s |= 0x4500;
+    if (__builtin_isunordered(a, b)) s |= 0x4500;
     else if (a < b) s |= 0x0100;
     else if (a == b) s |= 0x4000;
     c->fsw = s;
@@ -124,7 +145,7 @@ static inline void FCOM(X86Context *c, double a, double b) {
 static inline uint16_t FSTSW(X86Context *c) { return (uint16_t)((c->fsw & ~0x3800) | ((c->top & 7) << 11)); }
 /* fcomi/fucomi: ZF PF CF */
 #define FCOMI(a, b) do { double _a = (a), _b = (b); \
-    if (isnan(_a) || isnan(_b)) { zf = pf = cf = 1; } \
+    if (__builtin_isunordered(_a, _b)) { zf = pf = cf = 1; } \
     else { zf = _a == _b; pf = 0; cf = _a < _b; } of = sf = 0; } while (0)
 
 /* Round per the x87 control word (RC bits 10-11). */

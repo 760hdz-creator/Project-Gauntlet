@@ -10,7 +10,10 @@
  */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
+#include "rb.h"
 #include <stddef.h>
+#include "fogsim.h"
+#include "weather.h"
 #include <windows.h>
 #include <d3d11_1.h>
 #ifdef _WIN32
@@ -50,7 +53,15 @@ static HWND g_hwnd;
 char g_gpu_names[4][96];   /* the PC's graphics cards in DXGI order (GT_GPU=1..4), "" = none; shown by RECOMP SETTINGS */
 void *gpu_window(void) { return (void *)g_hwnd; }   /* invui.c: the mouse in RECOMP SETTINGS */
 static ID3D11Device *dev;
-static ID3D11DeviceContext *ctx;
+/* The game sends about 10000 draws a frame, most of them a few triangles with the state of the one before. draw_impl holds such draws
+ * (batch: their indices follow each other in the index ring) and sends them as one. So everything else that touches the context has to
+ * send them first: "ctx" does that by itself, wherever it is used on the game's side. The pacer thread (pc_thread) uses ctx_raw: it only
+ * asks a query and copies finished pictures, and must never send the game's draws. GT_MERGE=0: every draw on its own. */
+static ID3D11DeviceContext *ctx_raw;
+static struct { UINT n, first; void *vmap, *imap; } batch;      /* n indices from first; vmap, imap: the rings are open for writing */
+static void batch_send(void);
+static inline ID3D11DeviceContext *ctx_now(void) { if (batch.n || batch.vmap) batch_send(); return ctx_raw; }
+#define ctx ctx_now()
 static IDXGISwapChain *swap;
 static ID3D11RenderTargetView *bb_rtv;
 static UINT bb_w, bb_h;
@@ -384,10 +395,11 @@ static void post_read(void) {
 static ID3D11VertexShader *vs, *blit_vs;
 static ID3D11PixelShader *blit_ps;
 static ID3D11InputLayout *layout;
-static ID3D11Buffer *vs_cb, *ps_cb, *vbuf;   /* vbuf: vertices and indices of the game's draws, one ring */
+static ID3D11Buffer *vs_cb, *ps_cb, *vbuf, *ibuf;   /* rings: the vertices and the indices of the game's draws */
 static ID3D11SamplerState *blit_sampler;
 #define VBUF_SIZE (20u << 20)
-static UINT vbuf_pos = VBUF_SIZE;
+#define IBUF_SIZE (4u << 20)
+static UINT vbuf_pos = VBUF_SIZE, ibuf_pos;
 
 typedef struct { float M[16]; float vp[4]; float zs[4]; float T[64]; float ten[4]; } VSConst;
 typedef struct { float C0[8][4]; float C1[8][4]; float fogc[4]; float at[4]; float tsz[4][4]; float rea[4]; float fog[4]; float mtl[4]; float mid[4]; } PSConst;
@@ -682,7 +694,7 @@ static const char *fx_ps_src =
     "float H(int2 p, int2 e) { return (t2.Load(int3(p, 0)).r + t2.Load(int3(min(p + int2(1, 0), e), 0)).r +\n"
     "  t2.Load(int3(min(p + int2(0, 1), e), 0)).r + t2.Load(int3(min(p + int2(1, 1), e), 0)).r) * 0.25; }\n"
     "Texture2D t8 : register(t8); Texture2D t9 : register(t9); Texture2D t10 : register(t10); Texture2D t11 : register(t11);\n"
-    "Texture2D t6 : register(t6); cbuffer G : register(b2) { float4 wx; float4 wy; float4 wz; float4 fd; float4 fs; float4 ft; float4 bu; float4 bv; };\n"
+    "Texture2D t6 : register(t6); cbuffer G : register(b2) { float4 wx; float4 wy; float4 wz; float4 fd; float4 fs; float4 ft; float4 bu; float4 bv; float4 fv; float4 fw; };\n"
     "float Hs(float3 p) { p = frac(p * 0.1031); p += dot(p, p.zyx + 31.32); return frac((p.x + p.y) * p.z); }\n"
     "float Ns(float3 x) { float3 i = floor(x), f = frac(x); f = f * f * (3 - 2 * f); float2 o = float2(0, 1);\n"
     "  return lerp(lerp(lerp(Hs(i), Hs(i + o.yxx), f.x), lerp(Hs(i + o.xyx), Hs(i + o.yyx), f.x), f.y),\n"
@@ -871,20 +883,33 @@ static const char *fx_ps_src =
     "  int2 p = int2(pos.xy * par.w); float3 c = P(p); float jit = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));\n"
     "  float far = min(length(c), ft.y), tr = 1; float3 rd = normalize(c), amb = t2.SampleLevel(sm, uv, 0).rgb, s = 0;\n"
     "  amb = lerp(dot(amb, float3(0.299, 0.587, 0.114)).xxx, amb, 0.75) * ft.w + float3(0.030, 0.034, 0.042) * ft.w;\n"   /* the air takes the colour of the place */
+    /* living fog: its mist has a pale, cool colour of its own (mc); in the colour of the floor nobody would see it move */
+    "  float al = dot(amb, float3(0.299, 0.587, 0.114)); float3 mc = lerp(amb, al * float3(0.88, 1.0, 1.14), 0.7) * 2.0 + float3(0.12, 0.138, 0.165); mc /= max(1, dot(mc, 0.3333) / 0.62);\n"
+    "  float thin = 1 - 0.5 * smoothstep(0.3, 0.65, al);\n"      /* on snow and ice, already bright, the same mist only takes the contrast away */
     "  [loop] for (int i = 0; i < 24; i++) {\n"                /* steps get shorter toward the surface, where the mist lies */
     "    float a0 = 1 - (float)i / 24, a1 = 1 - (float)(i + 1) / 24, am = 1 - (i + jit) / 24;\n"
     "    float dt = far * (a0 * a0 - a1 * a1); float3 q = rd * (far * (1 - am * am)), w = float3(dot(wx.xyz, q) + wx.w, dot(wy.xyz, q) + wy.w, dot(wz.xyz, q) + wz.w);\n"
-    "    float h = w.y - fd.z, d = fd.x, m = fd.y * exp(-max(h, 0) / fd.w - max(-h - 2, 0) / 4) * saturate((90 - length(q)) / 50);\n"
-    "    if (m > 0.0005) d += m * saturate(Ns(w * float3(0.11, 0.2, 0.11) + float3(ft.x, 0, ft.x * 0.6)) * 1.5 + Ns(w * float3(0.31, 0.4, 0.31) - float3(ft.x * 1.7, 0, 0)) * 0.7 - 0.55);\n"
-    "    float3 l = amb;\n"
+    /* living fog (fv.w > 0): t3 = the grid of fogsim.c (how far the air was carried, how much mist is left); up to about a
+     * hero's height. The mist swells and sinks, each place at its own time, and the haze drifts in patches. */
+    "    float3 wn = w; float rho = 1, br = 1, hz = 1;\n"
+    "    if (fv.w > 0) { float2 gu = (w.xz - fv.xy) * fv.z, ge = saturate(min(gu, 1 - gu) * 10); float4 fl = t3.SampleLevel(sm, gu, 0) * (ge.x * ge.y * saturate((11 - (w.y - fd.z)) / 7) * fv.w);\n"
+    "      wn.xz -= fl.xy * 16; rho = max(0, 1 + fl.z * 2.6); float ph = Ns(float3(w.xz * 0.028, 1.7)) * 12.6;\n"
+    "      br = 1 + fw.y * (0.6 * sin(fw.x * 0.55 + ph) + 0.4 * sin(fw.x * 0.31 + ph * 1.7));\n"
+    "      wn.xz = float2(wn.x * 0.83 - wn.z * 0.56, wn.x * 0.56 + wn.z * 0.83) + 9 * float2(Ns(float3(wn.xz * 0.07, 5.3)), Ns(float3(wn.zx * 0.07, 11.9)));\n"   /* turned and bent: the noise's square cells must not show */
+    "      hz = 0.25 + 1.5 * Ns(wn * float3(0.045, 0.09, 0.045) + float3(fw.x * 0.06, -fw.x * 0.02, fw.x * 0.035)); hz = lerp(hz, hz * rho, 0.7) * fw.z; }\n"
+    "    float h = w.y - fd.z, d = fd.x * hz, m = fd.y * exp(-max(h, 0) / (fd.w * br * fw.w) - max(-h - 2, 0) / 4) * saturate((90 - length(q)) / 50) * rho * br;\n"
+    "    if (m > 0.0005) { float mn = Ns(wn * float3(0.11, 0.2, 0.11) + float3(ft.x, 0, ft.x * 0.6)) * 1.5 + Ns(wn * float3(0.31, 0.4, 0.31) - float3(ft.x * 1.7, 0, 0)) * 0.7 - 0.55;\n"
+    "      if (fv.w > 0) { mn += 0.5 * Ns(wn * float3(0.85, 0.7, 0.85) + float3(ft.x * 2.3, -ft.x, ft.x)) - 0.25; mn = mn * 2.4 - 0.75; }\n"   /* living: torn into wisps */
+    "      d += m * saturate(mn); }\n"
+    "    float3 l = fv.w > 0 ? lerp(amb, mc, saturate((d - fd.x * hz) / max(d, 1e-5) + 0.35)) : amb;\n"
     "    [loop] for (int j = 0; j < min((int)ln.x, 12); j++) {\n"
     "      float3 e = lp[j].xyz - q; float g = saturate(1 - dot(e, e) / (lp[j].w * lp[j].w)); g *= g;\n"
     "      if (g > 0.02) l += lc[j].rgb * (g * g * ft.z * (j < 4 ? See(q, e, 0.9, jit) : 1)); }\n"
-    "    d *= saturate((ft.y - length(q)) / 60);\n"             /* painted skies keep their colours */
+    "    d *= thin * saturate((ft.y - length(q)) / 60);\n"             /* painted skies keep their colours */
     "    if (fs.w > 0) { float2 k = float2(dot(w, bu.xyz), dot(w, bv.xyz)); float b = smoothstep(0.58, 0.82, Ns(float3(k * float2(0.2, 0.3), 3.7)));\n"
     "      b *= saturate(h * 0.5 + 1) * saturate((ft.y - length(q)) / 60); if (b > 0) s += float3(1, 0.92, 0.78) * (tr * dt * b * fs.w * See(q, fs.xyz * 14, 1, jit)); }\n"
     "    float a = exp(-d * dt); s += l * (tr * (1 - a)); tr *= a; }\n"
-    "  float o = 1 - tr, o2 = 0.6 * (1 - exp(-o / 0.6)); return float4(s * (o > 1e-4 ? o2 / o : 1), 1 - o2);\n"     /* never more than about half covered: the fight must stay readable */
+    "  float o = 1 - tr, cv = fv.w > 0 ? 0.75 : 0.6, o2 = cv * (1 - exp(-o / cv)); return float4(s * (o > 1e-4 ? o2 / o : 1), 1 - o2);\n"     /* never more than about half covered: the fight must stay readable */
     "#else\n"                                            /* scene * occlusion * (1 + lights) + bloom */
     "  int2 p = int2(pos.xy); float3 c = tx.Load(int3(p, 0)).rgb;\n"
     "  uint2 oz; t11.GetDimensions(oz.x, oz.y); float2 uo = uv; if (oz.x) uo += t11.Load(int3(pos.xy / par.w, 0)).xy / float2(oz);\n"   /* pass 12; nothing bound = none */
@@ -920,7 +945,12 @@ static const char *fx_ps_src =
     "      float g = (l.x * l.y + 0.001) / (0.02 + abs(Wd(int2((t + 0.5) * dir.w)) - w0) / w0); fg += t6.Load(int3(t, 0)) * g; ws += g; }\n"
     "    fg /= ws; if (dir.z == -1) return float4(fg.rgb, 1); fg = lerp(fg, float4(0, 0, 0, 1), max(gw, sk)); }\n"
     "  float3 hs = h4.rgb * dir.x; float hm = max(hs.r, max(hs.g, hs.b)); if (hm > 1e-4) hs *= 0.7 * (1 - exp(-hm / 0.7)) / hm;\n"
-    "  return float4((bs + ad) * fg.a + fg.rgb + b * par.y + hs * (ao * fg.a), 1);\n"
+    /* Lights, fog, bloom and highlights together get one limit. Each had its own, but on white ice they added up: with lights and living
+     * fog 16% of the Tower's ice wing was pure white (2% in the game itself). ru = how much of the room up to 0.96 the added light
+     * takes, in the channel with the least room; the first half stays as it is, the rest bends and never gets past it. */
+    "  float3 b0 = bs * fg.a, a0 = ad * fg.a + fg.rgb + b * par.y + hs * (ao * fg.a), rm = a0 / max(0.96 - b0, 0.02); float ru = max(rm.r, max(rm.g, rm.b));\n"
+    "  if (ru > 0.5) a0 *= (1 - 0.5 * exp(1 - 2 * ru)) / ru;\n"
+    "  return float4(b0 + a0, 1);\n"
     "#endif\n"
     "}\n";
 
@@ -935,10 +965,11 @@ static struct {
     Surface *scene; ZSurface *zs;
     char order[160]; int order_n, last_kind, run;
     ID3D11PixelShader *ps[13];
-    int lit, fog;                      /* lit: GT_FX is on (occlusion, lights, bloom). fog: GT_FOG=1 light, 2 strong; works without lit too */
+    int lit, fog;                      /* lit: GT_FX is on (occlusion, lights, bloom). fog: GT_FOG=1 light, 2 strong, 3 living (fogsim.c); works without lit too */
     float haze, mist, beams, base, fog_t;  /* percent / 100 (GT_FOGHAZE, GT_FOGMIST, GT_FOGBEAMS); height of the players' floor; drift */
     int late_fog;                      /* this frame's fog is bound for the draws that follow */
     FxTex f0, f1, a0, a1; ID3D11Buffer *fcb; ID3D11ShaderResourceView *t6;
+    float live; ID3D11Texture2D *simt; ID3D11ShaderResourceView *sims;   /* living fog (GT_FOG=3, fogsim.c): how much things push it, GT_FOGLIVE percent (100) */
     ID3D11Buffer *cb, *lcb;
     float light, lmax;                 /* GT_FXLIGHT percent, GT_FXLMAX = biggest emitter in world units */
     struct { float p[3], e, c[3], ext; } lights[96], prev[32];   /* 64 emitters of this frame + 32 fading ones */
@@ -1022,7 +1053,7 @@ static int fx_init(void) {
     }
     g_fx.cb = make_buffer(128, D3D11_BIND_CONSTANT_BUFFER);      /* 80 bytes of the pass + gi_rp */
     g_fx.lcb = make_buffer(1040, D3D11_BIND_CONSTANT_BUFFER);
-    g_fx.fcb = make_buffer(128, D3D11_BIND_CONSTANT_BUFFER);
+    g_fx.fcb = make_buffer(160, D3D11_BIND_CONSTANT_BUFFER);
     D3D11_SAMPLER_DESC sd = {0};
     sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -1070,6 +1101,32 @@ static void fx_pass(int pass, FxTex *dst, ID3D11RenderTargetView *rtv, int w, in
  * away from its own (GT_SMOOTHANGLE degrees, default 62: a barrel gets round, a wall corner stays a corner), and draws
  * them again at the size of the light pass into sm.n: normal * 0.5 + 0.5, alpha 1. Only where the depth is the visible
  * surface's. The light pass (5) takes that normal where alpha is 1. GT_SMOOTHLOG=1 logs the counts. */
+/* A few helper threads for loops over vertices: fn(arg, part, parts) once for every part, on them and the caller, which returns when all
+ * are done. Only for the thread that holds gpu_lock; fn must not touch the device. GT_PAR=n helpers (default 3, fewer on a small
+ * processor; 0 = everything on the caller). */
+static struct { int init, n; HANDLE go, done; void (*fn)(void *, int, int); void *arg; int parts; volatile LONG next, left; } g_par;
+static void par_parts(void) {
+    for (;;) { int k = (int)InterlockedIncrement(&g_par.next) - 1; if (k >= g_par.parts) return; g_par.fn(g_par.arg, k, g_par.parts); }
+}
+static DWORD WINAPI par_thread(void *u) {
+    (void)u;
+    for (;;) { WaitForSingleObject(g_par.go, INFINITE); par_parts(); if (InterlockedDecrement(&g_par.left) == 0) SetEvent(g_par.done); }
+}
+static void par_run(void (*fn)(void *, int, int), void *arg, int parts) {
+    if (!g_par.init) {
+        g_par.init = 1;
+        const char *e = getenv("GT_PAR"); SYSTEM_INFO si; GetSystemInfo(&si);
+        int c = (int)si.dwNumberOfProcessors, n = e && *e ? atoi(e) : c >= 8 ? 3 : c >= 4 ? 1 : 0;
+        if (n > 15) n = 15;
+        if (n > 0) { g_par.go = CreateSemaphoreA(NULL, 0, 64, NULL); g_par.done = CreateEventW(NULL, FALSE, FALSE, NULL); }
+        for (int i = 0; i < n && g_par.go && g_par.done; i++) { HANDLE t = CreateThread(NULL, 0, par_thread, NULL, 0, NULL); if (!t) break; CloseHandle(t); g_par.n++; }
+        LOG("[gpu] %d helper threads\n", g_par.n);
+    }
+    g_par.fn = fn; g_par.arg = arg; g_par.parts = parts; g_par.next = 0;
+    if (g_par.n) { g_par.left = g_par.n; ReleaseSemaphore(g_par.go, g_par.n, NULL); }
+    par_parts();
+    if (g_par.n) WaitForSingleObject(g_par.done, INFINITE);      /* every helper has seen this job: none is late for the next */
+}
 extern const float (*g_hdm_vn)[3];   /* hdmesh.c: the normals of the HD model being drawn */
 static struct {
     int on, log, failed; float cosc, tri2;   /* tri2: (GT_SMOOTHTRI, longest edge of a character's triangle in world units) squared */
@@ -1148,28 +1205,13 @@ static int fx_sm_init(void) {
     return 1;
 }
 
-/* Returns the normals' view, or NULL (nothing to smooth). c: the constants of the effect passes. */
-static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
-    int nq = g_sm.nq, nt = g_sm.nt;
-    if (!g_sm.on || !nt || !g_fx.have_cam || !fx_sm_init()) return NULL;
-    if (nq > g_sm.capw) {
-        g_sm.capw = nq * 2;
-        g_sm.grp = realloc(g_sm.grp, (size_t)g_sm.capw * 4); g_sm.P = realloc(g_sm.P, (size_t)g_sm.capw * 12);
-        g_sm.start = realloc(g_sm.start, ((size_t)g_sm.capw + 1) * 4);
-        g_sm.ntab = 1; while (g_sm.ntab < g_sm.capw * 2) g_sm.ntab <<= 1;
-        g_sm.tab = realloc(g_sm.tab, (size_t)g_sm.ntab * 4);
-    }
-    if (nt > g_sm.capf) { g_sm.capf = nt * 2; g_sm.fn = realloc(g_sm.fn, (size_t)g_sm.capf * 16); g_sm.list = realloc(g_sm.list, (size_t)g_sm.capf * 12); }
-    /* view space as P() of the passes gives it, and the groups of vertices at one place */
-    const float *M = g_sm.M; float ox = g_fx.vpo[0] - g_fx.cam[2], oy = g_fx.vpo[1] - g_fx.cam[3];
+/* The parts of fx_smooth. All read and write g_sm's arrays; the caller has made them large enough. */
+typedef struct { int nq, nt, ng, nl; float ox, oy, D[9]; float *o; volatile LONG joined; } SmJob;
+static void sm_group(SmJob *j) {                     /* the groups of vertices at one place */
+    int nq = j->nq, ng = 0;
     memset(g_sm.tab, 0xFF, (size_t)g_sm.ntab * 4);
-    int ng = 0;
     for (int i = 0; i < nq; i++) {
         const float *q = g_sm.q[i];
-        float w = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15] * q[3];
-        g_sm.P[i][0] = (M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3] * q[3] + ox * w) / g_fx.cam[0];
-        g_sm.P[i][1] = (M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7] * q[3] + oy * w) / g_fx.cam[1];
-        g_sm.P[i][2] = w;
         if (g_sm.vn[i][0] < 1e9f) { g_sm.grp[i] = 0xFFFFFFFFu; continue; }
         uint32_t b[3]; memcpy(b, q, 12);
         uint32_t h = (b[0] * 0x9E3779B1u ^ b[1] * 0x85EBCA77u ^ b[2] * 0xC2B2AE3Du) & (uint32_t)(g_sm.ntab - 1);
@@ -1180,39 +1222,49 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
             h = (h + 1) & (uint32_t)(g_sm.ntab - 1);
         }
     }
-    /* triangle normals toward the camera, length = area; then the triangles of every group */
-    memset(g_sm.start, 0, ((size_t)ng + 1) * 4);
-    for (int t = 0; t < nt; t++) {
+    j->ng = ng;
+}
+static void sm_places(const SmJob *j, int i0, int i1) {   /* view space as P() of the passes gives it */
+    const float *M = g_sm.M; float ox = j->ox, oy = j->oy;
+    for (int i = i0; i < i1; i++) {
+        const float *q = g_sm.q[i];
+        float w = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15] * q[3];
+        g_sm.P[i][0] = (M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3] * q[3] + ox * w) / g_fx.cam[0];
+        g_sm.P[i][1] = (M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7] * q[3] + oy * w) / g_fx.cam[1];
+        g_sm.P[i][2] = w;
+    }
+}
+static void sm_faces(int t0, int t1) {               /* triangle normals toward the camera, length = area */
+    for (int t = t0; t < t1; t++) {
         const uint32_t *ti = &g_sm.tri[t * 3]; const float *a = g_sm.P[ti[0]], *b = g_sm.P[ti[1]], *d = g_sm.P[ti[2]];
         float u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e[3] = { d[0] - a[0], d[1] - a[1], d[2] - a[2] };
         float *n = g_sm.fn[t];
         n[0] = u[1] * e[2] - u[2] * e[1]; n[1] = u[2] * e[0] - u[0] * e[2]; n[2] = u[0] * e[1] - u[1] * e[0];
         if (n[0] * a[0] + n[1] * a[1] + n[2] * a[2] > 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
         n[3] = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);   /* its length, for every corner around it */
-        if (g_sm.grp[ti[0]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) g_sm.start[g_sm.grp[ti[k]] + 1]++;
     }
-    for (int g = 0; g < ng; g++) g_sm.start[g + 1] += g_sm.start[g];
-    int nl = (int)g_sm.start[ng];
-    for (int t = nt - 1; t >= 0; t--) if (g_sm.grp[g_sm.tri[t * 3]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) { uint32_t g = g_sm.grp[g_sm.tri[t * 3 + k]]; g_sm.list[g_sm.start[g + 1] - 1] = (uint32_t)t; g_sm.start[g + 1]--; }
-    /* start[g + 1] is now the first entry of g; the last group ends at nl */
-    float D[9];   /* a direction of the vertices' space to that of P */
-    for (int j = 0; j < 3; j++) { D[j] = (M[j] + ox * M[12 + j]) / g_fx.cam[0]; D[3 + j] = (M[4 + j] + oy * M[12 + j]) / g_fx.cam[1]; D[6 + j] = M[12 + j]; }
-    int need = nt * 3 * 32;
-    if (need > g_sm.vbcap) {
-        if (g_sm.vb) ID3D11Buffer_Release(g_sm.vb);
-        g_sm.vbcap = need * 2; g_sm.vb = make_buffer((UINT)g_sm.vbcap, D3D11_BIND_VERTEX_BUFFER);
-    }
-    D3D11_MAPPED_SUBRESOURCE m;
-    if (!g_sm.vb || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_sm.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return NULL;
-    float *o = (float *)m.pData; int joined = 0;
-    for (int t = 0; t < nt; t++) {
+}
+static void sm_corners(SmJob *j, int t0, int t1) {   /* the corners as they are drawn */
+    const float *D = j->D; int ng = j->ng, nl = j->nl, joined = 0;
+    float *o = j->o + (size_t)t0 * 24;
+    for (int t = t0; t < t1; t++) {
         const float *f0 = g_sm.fn[t]; float l0 = f0[3], cl0 = g_sm.cosc * l0;
         /* a big triangle is the level, whatever its vertex colours say: alpha 2/3 = not a character */
         const float *pa = g_sm.P[g_sm.tri[t * 3]], *pb = g_sm.P[g_sm.tri[t * 3 + 1]], *pc = g_sm.P[g_sm.tri[t * 3 + 2]];
         float el[3] = {0, 0, 0}, big;
         for (int k = 0; k < 3; k++) { float e0 = pa[k] - pb[k], e1 = pb[k] - pc[k], e2 = pc[k] - pa[k]; el[0] += e0 * e0; el[1] += e1 * e1; el[2] += e2 * e2; }
         big = el[0] > el[1] ? el[0] : el[1]; if (el[2] > big) big = el[2];
-        float fa = big < g_sm.tri2 ? 1.0f : 0.667f;
+        /* nor is a flat piece by itself: the shadow lying under a key, food or a potion, a shard of shine on the ice. They got the
+         * characters' edge light, a pale square on the floor around every item. A character's triangles meet others at an angle. */
+        int lone = big < g_sm.tri2 && g_sm.grp[g_sm.tri[t * 3]] != 0xFFFFFFFFu;
+        for (int k = 0; k < 3 && lone; k++) {
+            uint32_t g = g_sm.grp[g_sm.tri[t * 3 + k]], a = g_sm.start[g + 1], b = g + 1 < (uint32_t)ng ? g_sm.start[g + 2] : (uint32_t)nl;
+            for (uint32_t j = a; j < b && lone; j++) {
+                const float *f = g_sm.fn[g_sm.list[j]]; float c = f[0] * f0[0] + f[1] * f0[1] + f[2] * f0[2];
+                if (f[3] > 1e-12f && fabsf(c) < 0.995f * f[3] * l0) lone = 0;
+            }
+        }
+        float fa = big < g_sm.tri2 && !lone ? 1.0f : 0.667f;
         for (int k = 0; k < 3; k++, o += 8) {
             uint32_t vi = g_sm.tri[t * 3 + k], g = g_sm.grp[vi];
             if (g == 0xFFFFFFFFu) {
@@ -1230,6 +1282,61 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
                 if (l > 1e-12f && f[0] * f0[0] + f[1] * f0[1] + f[2] * f0[2] > cl0 * l) { n[0] += f[0]; n[1] += f[1]; n[2] += f[2]; joined++; }
             }
             memcpy(o, g_sm.q[vi], 16); o[4] = n[0]; o[5] = n[1]; o[6] = n[2]; o[7] = fa;
+        }
+    }
+    __atomic_add_fetch(&j->joined, joined, __ATOMIC_RELAXED);
+}
+#define SM_CUT(n, k, m) (int)((int64_t)(n) * (k) / (m))
+static void sm_part1(void *a, int k, int m) { SmJob *j = a; if (!k) sm_group(j); else sm_places(j, SM_CUT(j->nq, k - 1, m - 1), SM_CUT(j->nq, k, m - 1)); }
+static void sm_part2(void *a, int k, int m) { SmJob *j = a; sm_faces(SM_CUT(j->nt, k, m), SM_CUT(j->nt, k + 1, m)); }
+static void sm_part3(void *a, int k, int m) { SmJob *j = a; sm_corners(j, SM_CUT(j->nt, k, m), SM_CUT(j->nt, k + 1, m)); }
+
+/* Returns the normals' view, or NULL (nothing to smooth). c: the constants of the effect passes. */
+static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
+    int nq = g_sm.nq, nt = g_sm.nt;
+    if (!g_sm.on || !nt || !g_fx.have_cam || !fx_sm_init()) return NULL;
+    if (nq > g_sm.capw) {
+        g_sm.capw = nq * 2;
+        g_sm.grp = realloc(g_sm.grp, (size_t)g_sm.capw * 4); g_sm.P = realloc(g_sm.P, (size_t)g_sm.capw * 12);
+        g_sm.start = realloc(g_sm.start, ((size_t)g_sm.capw + 1) * 4);
+        g_sm.ntab = 1; while (g_sm.ntab < g_sm.capw * 2) g_sm.ntab <<= 1;
+        g_sm.tab = realloc(g_sm.tab, (size_t)g_sm.ntab * 4);
+    }
+    if (nt > g_sm.capf) { g_sm.capf = nt * 2; g_sm.fn = realloc(g_sm.fn, (size_t)g_sm.capf * 16); g_sm.list = realloc(g_sm.list, (size_t)g_sm.capf * 12); }
+    SmJob j = { nq, nt }; j.ox = g_fx.vpo[0] - g_fx.cam[2]; j.oy = g_fx.vpo[1] - g_fx.cam[3];
+    par_run(sm_part1, &j, 9);
+    par_run(sm_part2, &j, 8);
+    /* the triangles of every group */
+    int ng = j.ng;
+    memset(g_sm.start, 0, ((size_t)ng + 1) * 4);
+    for (int t = 0; t < nt; t++) { const uint32_t *ti = &g_sm.tri[t * 3]; if (g_sm.grp[ti[0]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) g_sm.start[g_sm.grp[ti[k]] + 1]++; }
+    for (int g = 0; g < ng; g++) g_sm.start[g + 1] += g_sm.start[g];
+    j.nl = (int)g_sm.start[ng];
+    for (int t = nt - 1; t >= 0; t--) if (g_sm.grp[g_sm.tri[t * 3]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) { uint32_t g = g_sm.grp[g_sm.tri[t * 3 + k]]; g_sm.list[g_sm.start[g + 1] - 1] = (uint32_t)t; g_sm.start[g + 1]--; }
+    /* start[g + 1] is now the first entry of g; the last group ends at j.nl */
+    const float *M = g_sm.M;     /* D: a direction of the vertices' space to that of P */
+    for (int k = 0; k < 3; k++) { j.D[k] = (M[k] + j.ox * M[12 + k]) / g_fx.cam[0]; j.D[3 + k] = (M[4 + k] + j.oy * M[12 + k]) / g_fx.cam[1]; j.D[6 + k] = M[12 + k]; }
+    int need = nt * 3 * 32;
+    if (need > g_sm.vbcap) {
+        if (g_sm.vb) ID3D11Buffer_Release(g_sm.vb);
+        g_sm.vbcap = need * 2; g_sm.vb = make_buffer((UINT)g_sm.vbcap, D3D11_BIND_VERTEX_BUFFER);
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (!g_sm.vb || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_sm.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return NULL;
+    j.o = (float *)m.pData;
+    par_run(sm_part3, &j, 12);
+    int joined = (int)j.joined;
+    {   /* GT_SMOOTHCHK=1 (debug): the same again on this thread alone, compared byte for byte */
+        static int chk = -1; static uint32_t nc, bad; if (chk < 0) chk = getenv("GT_SMOOTHCHK") != NULL;
+        if (chk) {
+            size_t sz = (size_t)nt * 96; float *a = malloc(sz), *b = malloc(sz);
+            if (a && b) {
+                j.o = a; par_run(sm_part3, &j, 12);
+                sm_places(&j, 0, nq); sm_faces(0, nt); j.o = b; sm_corners(&j, 0, nt);
+                nc++; bad += memcmp(a, b, sz) != 0;
+                if (nc % 300 == 0) LOG("[fx] smooth check: %u frames, %u differ\n", nc, bad);
+            }
+            free(a); free(b);
         }
     }
     ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_sm.vb, 0);
@@ -1280,6 +1387,12 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
  * GT_SPELLLIGHT = energy (default 70, 0 = none; a torch near by has 20 to 60). */
 static void fx_dir(const float d[3], float s[3]);
 static float stain_f32(uint32_t a);
+/* The camera the game draws the world with: rows right', up, forward (16 bytes apart), the eye at +0x30. In the levels it is a copy
+ * of render camera 0 (0xBEB5E4); in the boss arenas the game moves only this one, and camera 0 stays where the level began. */
+static uint32_t view_cam(void) {
+    float r = stain_f32(0xBA7F20u) * stain_f32(0xBA7F20u) + stain_f32(0xBA7F24u) * stain_f32(0xBA7F24u) + stain_f32(0xBA7F28u) * stain_f32(0xBA7F28u);
+    return r > 0.99f && r < 1.01f ? 0xBA7F20u : 0xBEB5E4u;
+}
 static struct { unsigned born; int live, nk; float at[3]; struct { char key[72]; uint32_t fr; int votes; float c[3]; } k[16]; } g_spl[32];
 static void fx_spell_frame(void) {
     extern int gt_spell_pos(int i, float p[3]); extern unsigned gt_spell_born(int i);
@@ -1290,7 +1403,7 @@ static void fx_spell_frame(void) {
         float w[3];
         if (gt_spell_born(i) != g_spl[i].born) { g_spl[i].born = gt_spell_born(i); g_spl[i].nk = 0; }
         if (!(g_spl[i].live = gt_spell_pos(i, w) == 1)) continue;
-        for (int k = 0; k < 3; k++) w[k] -= stain_f32(0xBEB614u + k * 4);
+        for (int k = 0; k < 3; k++) w[k] -= stain_f32(view_cam() + 0x30 + k * 4);
         fx_dir(w, g_spl[i].at);
     }
 }
@@ -1364,6 +1477,8 @@ static void fx_light_draw(const KVertex *v, uint32_t nv, const float *mean, cons
      * found to be a layer once stays one (*layer, in its cache entry). */
     static int flat_ok = -1; if (flat_ok < 0) flat_ok = getenv("GT_FXFLATLIGHT") != NULL;
     if (!flat_ok && layer && *layer) return;
+    /* the same shine in the Tower's ice wing: only 6 big shapes, too few for the count, and two lamps of 350 (its lanterns have 29) */
+    if (!flat_ok && additive && tkey && !strncmp(tkey, "df2c30b59c0d281c", 16)) { if (layer) *layer = 1; return; }
     if (!flat_ok && mean && additive) {
         static struct { const float *key; int now, prev; } lay[24]; static int nlay; static uint32_t lay_frame;
         if (lay_frame != frame_no) {
@@ -1453,7 +1568,7 @@ static void fx_dir(const float d[3], float s[3]) {
     static const float sg[3] = { 1, 1, -1 };
     float R[3], q[3];
     for (int i = 0; i < 3; i++) {
-        for (int k = 0; k < 3; k++) R[k] = sg[i] * stain_f32(0xBEB5E4u + i * 16 + k * 4);
+        for (int k = 0; k < 3; k++) R[k] = sg[i] * stain_f32(view_cam() + i * 16 + k * 4);
         q[i] = R[0] * d[0] + R[1] * d[1] + R[2] * d[2];
     }
     const float *M = g_fx.M;
@@ -1532,7 +1647,7 @@ static ID3D11ShaderResourceView *fx_gi_history(ZSurface *z, float *c) {
     if (!g_fx.gia[0].tex) { fx_tex(&g_fx.gia[0], g_fx.aw, g_fx.ah, DXGI_FORMAT_R16G16B16A16_FLOAT); fx_tex(&g_fx.gia[1], g_fx.aw, g_fx.ah, DXGI_FORMAT_R16G16B16A16_FLOAT); g_fx.gi_have = 0; }
     float T[3][3], eye[3], *rp = g_fx.gi_rp;
     int hist = g_fx.gi_have && g_fx.gi_acc < 1 && frame_no - g_fx.gi_frame <= 2;
-    for (int i = 0; i < 3; i++) { float e[3] = { i == 0, i == 1, i == 2 }; fx_dir(e, T[i]); eye[i] = stain_f32(0xBEB614u + i * 4); }
+    for (int i = 0; i < 3; i++) { float e[3] = { i == 0, i == 1, i == 2 }; fx_dir(e, T[i]); eye[i] = stain_f32(view_cam() + 0x30 + i * 4); }
     memset(rp, 0, 48);
     for (int i = 0; i < 3 && hist; i++) {
         float l2 = T[i][0] * T[i][0] + T[i][1] * T[i][1] + T[i][2] * T[i][2];
@@ -1641,6 +1756,30 @@ static void fx_lights_upload(ZSurface *z, const float *c20) {
     }
 }
 
+/* The grid of the living fog for this frame -> a texture; fv = its corner, 1 / size, strength; fw = seconds, breath, haze, height. */
+static void fx_fog_live(float fv[4], float fw[4], double now, float base, float breath) {
+    extern int g_level_epoch; FogSim fs; LARGE_INTEGER q0, q1, qf; static double ms; static int src, bur;
+    fw[0] = breath; fw[1] = 0.38f; fw[2] = 1.35f; fw[3] = 1.25f;
+    fv[2] = 1.0f / FS_N; fv[3] = 1e-4f;                  /* no level: it still breathes, nothing pushes it */
+    if (!g_fx.simt) {
+        D3D11_TEXTURE2D_DESC d = {0};
+        d.Width = d.Height = FS_N; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_R16G16B16A16_SNORM; d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_SHADER_RESOURCE; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_fx.simt))) { LOG("[fog] no grid texture: the fog stays still\n"); g_fx.live = 0; fv[3] = 0; return; }
+        ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)g_fx.simt, NULL, &g_fx.sims);
+    }
+    QueryPerformanceCounter(&q0);
+    int ok = fogsim_step(&fs, now, base, g_level_epoch);
+    QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
+    ms += (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart; src += fs.n_src; bur += fs.n_burst;
+    if (frame_no % 300 == 149) { if (g_fx.log) LOG("[fog] living: %.2f ms a frame, %.1f things a frame, %d bursts\n", ms / 300, src / 300.0, bur); ms = 0; src = bur = 0; }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (!ok || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.simt, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    for (int y = 0; y < FS_N; y++) memcpy((char *)m.pData + y * m.RowPitch, fs.px + y * FS_N * 4, FS_N * 8);
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_fx.simt, 0);
+    fv[0] = fs.x; fv[1] = fs.z; fv[3] = g_fx.live;
+}
+
 /* Fog (GT_FOG): the air lights up where torches, crystals and spells are, and lies as mist on the floor the players stand on.
  * Its colour is the scene's own, blurred very wide. Runs at half the size of the light pass. Result in g_fx.t6. */
 int hud_players_floor(float *y);
@@ -1661,7 +1800,7 @@ static void fx_fog(Surface *s, ZSurface *z, ID3D11ShaderResourceView *color, con
     c[16] = 0; c[17] = 1.0f / fh;
     fx_pass(3, &g_fx.f0, NULL, fw, fh, g_fx.f1.srv, NULL, NULL, NULL, c);
 
-    struct { float wx[4], wy[4], wz[4], fd[4], fs[4], ft[4], bu[4], bv[4]; } G;
+    struct { float wx[4], wy[4], wz[4], fd[4], fs[4], ft[4], bu[4], bv[4], fv[4], fw[4]; } G;
     memset(&G, 0, sizeof G);
     float *row[3] = { G.wx, G.wy, G.wz };
     for (int i = 0; i < 3; i++) {
@@ -1669,14 +1808,19 @@ static void fx_fog(Surface *s, ZSurface *z, ID3D11ShaderResourceView *color, con
         fx_dir(e, T[i]);
         float l2 = T[i][0] * T[i][0] + T[i][1] * T[i][1] + T[i][2] * T[i][2];
         for (int k = 0; k < 3; k++) row[i][k] = l2 > 1e-9f ? T[i][k] / l2 : 0;
-        row[i][3] = stain_f32(0xBEB614u + i * 4);
+        row[i][3] = stain_f32(view_cam() + 0x30 + i * 4);
         if (g_fx.log && frame_no % 300 == 149) LOG("[fog] axis %d view %.3f %.3f %.3f length %.3f eye %.1f\n", i, T[i][0], T[i][1], T[i][2], sqrtf(l2), row[i][3]);
     }
     int floor = hud_players_floor(&y);
     if (floor) g_fx.base = fabsf(y - g_fx.base) > 25 ? y : g_fx.base + (y - g_fx.base) * 0.03f;     /* stairs: the mist follows slowly */
     if (g_fx.log && frame_no % 300 == 149) LOG("[fog] floor %d at %.2f, mist from %.2f\n", floor, y, g_fx.base);
-    float k = g_fx.fog == 2 ? 1.6f : 0.9f;
-    g_fx.fog_t += 0.0022f;
+    float k = g_fx.fog >= 2 ? 1.6f : 0.9f;
+    static double was; static float breath;
+    double now = sched_now_100ns() / 1e7; float dt = now > was && now - was < 0.1 ? (float)(now - was) : 0.0167f;
+    was = now;
+    if (g_fx.live > 0) { g_fx.fog_t += dt * 0.132f; breath += dt; if (breath > 4000) breath = 0; } else g_fx.fog_t += 0.0022f;
+    G.fw[3] = 1;
+    if (g_fx.live > 0) { fx_fog_live(G.fv, G.fw, now, g_fx.base, breath); G.fd[1] *= 3.2f; }
     G.fd[0] = 0.0022f * k * g_fx.haze; G.fd[1] = floor ? 0.095f * k * g_fx.mist : 0; G.fd[2] = g_fx.base; G.fd[3] = 1.8f + 0.5f * k;
     float sun[4];
     fx_sun(sun);
@@ -1696,7 +1840,7 @@ static void fx_fog(Surface *s, ZSurface *z, ID3D11ShaderResourceView *color, con
     }
     memcpy(c, c20, sizeof c);
     c[15] = (float)s->hw / w;
-    fx_pass(7, &g_fx.a0, NULL, w, h, NULL, z->srv, g_fx.f0.srv, NULL, c);
+    fx_pass(7, &g_fx.a0, NULL, w, h, NULL, z->srv, g_fx.f0.srv, g_fx.live > 0 ? g_fx.sims : NULL, c);
     fx_pass(1, &g_fx.a1, NULL, w, h, g_fx.a0.srv, z->srv, NULL, NULL, c);
     g_fx.t6 = g_fx.a1.srv;
 }
@@ -1891,7 +2035,7 @@ static void fx_water_surface(ZSurface *z, const float *c20) {
             fx_dir(e, T);
             float l2 = T[0] * T[0] + T[1] * T[1] + T[2] * T[2];
             for (int k = 0; k < 3; k++) row[i][k] = l2 > 1e-9f ? T[k] / l2 : 0;
-            row[i][3] = stain_f32(0xBEB614u + i * 4);
+            row[i][3] = stain_f32(view_cam() + 0x30 + i * 4);
         }
         if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.fcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, &G, sizeof G); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_fx.fcb, 0); }
     }
@@ -2094,7 +2238,7 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
  * A mark is not flat: the level's own triangles under it are taken once from the frame's draws (gore_cap_draw), cut to the
  * mark's square and kept (gore_fit), so it follows slopes and runs down steps. Drops land on the same triangles. */
 #define STAIN_MAX 128
-static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, float gain, UINT *first, INT *base);
+static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, float gain, UINT *first, INT *at);
 static float stain_f32(uint32_t a) { uint32_t w = RD32(a); float f; memcpy(&f, &w, 4); return f; }
 #define DROP_MAX 160
 #define SPOT_MAX 224
@@ -2164,7 +2308,7 @@ static void gore_cap_begin(void) {
 /* render camera 0: the world -> the view space of the game's vertices (gore_draw_stains) */
 static void gore_camera(float R[12], float T[3]) {
     static const float sg[3] = { 1, 1, -1 };
-    for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) R[i * 4 + k] = sg[i] * stain_f32(0xBEB5E4u + i * 16 + k * 4); T[i] = stain_f32(0xBEB614u + i * 4); }
+    for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) R[i * 4 + k] = sg[i] * stain_f32(view_cam() + i * 16 + k * 4); T[i] = stain_f32(view_cam() + 0x30 + i * 4); }
 }
 /* Every solid draw of such a frame: keep the level's triangles near a box. Heroes, monsters and corpses come in small pieces
  * (one draw a body part, under 3 units) with grey vertex light; the level has coloured (baked) light or big pieces. */
@@ -2217,6 +2361,39 @@ static void gore_cap_draw(int topo, const KVertex *v, uint32_t nv, const uint32_
             t[k * 3 + r] = R[r] * a[k]->a[0][0] + R[4 + r] * a[k]->a[0][1] + R[8 + r] * a[k]->a[0][2] + T[r];
     }
 }
+/* The same for the weather's roofs (weather.c): the level's triangles, an eighth of the draws each frame. */
+static void wx_cap_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
+    static uint32_t scan = ~0u, at = ~0u, nd; static double ms, worst; static int tris;
+    if (!weather_kind() || g_hdm_vn || topo != KTOPO_TRIS || !idx) return;
+    if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || !cur_zs) return;
+    if (!(KREG(K_DEPTH_TEST_EN) & 1) || !(KREG(K_DEPTH_MASK) & 1) || !(KREG(K_COLOR_MASK) & 0x010101)) return;
+    if ((KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1) return;
+    if (g_comp[12] * g_comp[12] + g_comp[13] * g_comp[13] + g_comp[14] * g_comp[14] < 1e-12f) return;
+    if (at != frame_no) { at = frame_no; nd = 0; if (ms > worst) worst = ms; ms = 0; }
+    if ((nd++ & 7) != (frame_no & 7)) return;
+    LARGE_INTEGER a, b, fq; QueryPerformanceCounter(&a);
+    if (scan != frame_no >> 3) {
+        static int lg = -1; static uint32_t said; if (lg < 0) lg = getenv("GT_WEATHERLOG") != NULL;
+        if (lg && frame_no - said >= 300) { said = frame_no; LOG("[weather] roofs: %d triangles in 8 frames, longest frame %.2f ms\n", tris, worst); worst = 0; }
+        float f[3]; for (int k = 0; k < 3; k++) f[k] = stain_f32(0xBB4F60u + 0x44 + 4 * k);
+        scan = frame_no >> 3; tris = 0; weather_roof_begin(f);
+    }
+    float R[12], T[3], lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    for (uint32_t i = 0; i < nv; i++) for (int k = 0; k < 3; k++) { float x = v[i].a[0][k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
+    int big = hi[0] - lo[0] >= 3 || hi[1] - lo[1] >= 3 || hi[2] - lo[2] >= 3;
+    gore_camera(R, T);
+    for (uint32_t i = 0; i + 2 < ni; i += 3) {
+        if (idx[i] >= nv || idx[i + 1] >= nv || idx[i + 2] >= nv) continue;
+        float t[9]; int level = big;
+        for (int k = 0; k < 3; k++) {
+            const float *p = v[idx[i + k]].a[0], *d = v[idx[i + k]].a[3];
+            if (fmaxf(fabsf(d[0] - d[1]), fabsf(d[1] - d[2])) >= 0.02f) level = 1;
+            for (int r = 0; r < 3; r++) t[k * 3 + r] = R[r] * p[0] + R[4 + r] * p[1] + R[8 + r] * p[2] + T[r];
+        }
+        if (level) { weather_roof_tri(t); tris++; }
+    }
+    QueryPerformanceCounter(&b); QueryPerformanceFrequency(&fq); ms += (double)(b.QuadPart - a.QuadPart) * 1000 / fq.QuadPart;
+}
 /* how far from the enemy's floor a surface may be and still get its blood: down a 45 degree slope or a step, up only a
  * gentle slope (blood does not climb onto a ledge or the next step) */
 static int gore_reach(float dy, float dist) { return dy <= 0.3f + dist * 0.6f && -dy <= 1.0f + dist * 1.1f; }
@@ -2224,7 +2401,8 @@ static int gore_reach(float dy, float dist) { return dy <= 0.3f + dist * 0.6f &&
  * triangles x triangles was 160 ms a frame after a long fight, once a second. */
 #define CELL_N 64
 static struct { float x0, z0, w; int from[CELL_N * CELL_N + 1], *ids, cap, ok; float (*box)[4]; } g_cell;   /* box: least x, z, most x, z (a little wider) */
-static int cell_at(float d) { return d <= 0 ? 0 : d >= CELL_N * g_cell.w ? CELL_N - 1 : (int)(d / g_cell.w); }
+static int cell_at(float d) { return !(d > 0) ? 0 :    /* a drop without a place (NaN) too: it read 8 GB before the table and crashed */
+    d >= CELL_N * g_cell.w ? CELL_N - 1 : (int)(d / g_cell.w); }
 static void gore_cells(void) {
     g_cell.ok = 0;
     if (!g_cap.nt || (!g_cell.box && !(g_cell.box = malloc(CAP_TRI * sizeof *g_cell.box)))) return;
@@ -2428,6 +2606,7 @@ static void gore_tick(void) {
     }
 }
 void gpu_gore_stain(float x, float y, float z, float size, int fluid) {
+    if (g_rb_fast) return;   /* rollback: this frame was already shown */
     stain_epoch_check();
     int i = g_stain_n < STAIN_MAX ? g_stain_n++ : (g_stain_next++ % STAIN_MAX);
     GoreMark *m = &g_stain[i];
@@ -2438,6 +2617,7 @@ void gpu_gore_stain(float x, float y, float z, float size, int fluid) {
 }
 /* n drops out of a wound at p (floor: the height they land on), mostly along dir (x, z, unit length or 0); s = the enemy's size */
 void gpu_gore_drops(const float p[3], float floor_y, const float dir[2], float s, int n, int fluid) {
+    if (g_rb_fast) return;
     stain_epoch_check();
     for (int i = 0; i < n; i++) {
         int k = g_drop_next++ % DROP_MAX;
@@ -2467,6 +2647,12 @@ static const char *stain_ps_src =
     "float thick(float2 u, float sd) { return smoothstep(1, 0.72, puddle(u, sd, 1)) + 0.10 * vn(u * 5 + sd); }\n"
     "float4 main(VO i) : SV_Target {\n"
     "  float2 u = i.t0.xy * 2 - 1; float sd = i.t0.z, wet = i.s.a;\n"
+    /* weather (weather.c): 3 a streak, bright at its lower end, 4 a flake, 5 sheet lightning over the whole picture, 6 a cloud of smoke */
+    "  if (i.t0.w > 5.5) { float2 q = u * 1.6 + sd; float n = vn(q) * 0.6 + vn(q * 2.3 + 9.1) * 0.4;\n"
+    "    return float4(i.d.rgb * (0.8 + 0.4 * n), i.d.a * smoothstep(1, 0.1, length(u) + (n - 0.5) * 0.7) * smoothstep(1, 0.75, length(u))); }\n"
+    "  if (i.t0.w > 4.5) return i.d;\n"
+    "  if (i.t0.w > 3.5) return float4(i.d.rgb, i.d.a * smoothstep(1, 0.15, length(u)));\n"
+    "  if (i.t0.w > 2.5) return float4(i.d.rgb, i.d.a * smoothstep(1, 0.2, abs(u.y)) * smoothstep(-1, 0.6, u.x) * smoothstep(1, 0.8, u.x));\n"
     "  if (i.t0.w > 1.5) {\n"                                               /* in the air: round in front, thin behind */
     "    float w = u.x > 0.35 ? sqrt(saturate(1 - pow((u.x - 0.35) / 0.65, 2))) : smoothstep(-1, 0.35, u.x);\n"
     "    float m = smoothstep(w, w * 0.55, abs(u.y)) * step(0.02, w);\n"
@@ -2549,10 +2735,61 @@ static void gore_mark(GoreBatch *b, const GoreMark *m, const float (*fit)[10], f
     gore_quad(b, m->fluid, fade, wet, m->seed, kind, c, NULL, m->dx, m->dz);
 }
 
+/* rain, snow, dust and lightning (weather.c), after the blood in the same draw */
+static void wx_quad(GoreBatch *b, const float q[4][3], const float c[3], float a, float seed, float kind) {
+    static const float cu[4] = {0, 1, 1, 0}, cv[4] = {0, 0, 1, 1};
+    for (int k = 0; k < 4; k++) {
+        KVertex *v = &b->v[b->nv + k];
+        memset(v, 0, sizeof *v);
+        for (int j = 0; j < 3; j++) { v->a[0][j] = q[k][j]; v->a[3][j] = c[j]; }
+        v->a[0][3] = 1; v->a[3][3] = a; v->a[9][0] = cu[k]; v->a[9][1] = cv[k]; v->a[9][2] = seed; v->a[9][3] = kind;
+    }
+    uint32_t n = b->nv, *x = b->idx + b->ni;
+    x[0] = n; x[1] = n + 1; x[2] = n + 2; x[3] = n; x[4] = n + 2; x[5] = n + 3;
+    b->nv += 4; b->ni += 6;
+}
+static void wx_draw(GoreBatch *b) {
+    static WxP w[WX_MAX]; float hero[4][3], f[3] = {0, 0, 0}, q[4][3]; int nh = 0;
+    if (!weather_kind()) return;
+    for (int i = 0; i < 4; i++) {
+        uint32_t pl = 0xBB4F60u + (uint32_t)i * 0x6140u;
+        if (!RD32(pl + 0xE8)) continue;
+        for (int k = 0; k < 3; k++) { hero[nh][k] = stain_f32(pl + 0x44 + 4 * k); f[k] += hero[nh][k]; }
+        nh++;
+    }
+    if (!nh) return;
+    for (int k = 0; k < 3; k++) { f[k] /= nh; if (!(fabsf(f[k]) < 1e5f)) return; }
+    int n = weather_make(w, g_gore_t, f, b->T, (const float (*)[3])hero, nh);
+    for (int i = 0; i < n; i++) {
+        float c[3], d[3], e[3];
+        for (int k = 0; k < 3; k++) e[k] = w[i].p[k] - b->T[k];
+        for (int r = 0; r < 3; r++) {
+            c[r] = b->R[r * 4] * e[0] + b->R[r * 4 + 1] * e[1] + b->R[r * 4 + 2] * e[2];
+            d[r] = b->R[r * 4] * w[i].ax[0] + b->R[r * 4 + 1] * w[i].ax[1] + b->R[r * 4 + 2] * w[i].ax[2];
+        }
+        if (c[2] > -2) continue;                            /* it looks along -z */
+        float sp = sqrtf(d[0] * d[0] + d[1] * d[1]), rd = w[i].r, nx = sp > 1e-4f ? -d[1] / sp : 0, ny = sp > 1e-4f ? d[0] / sp : 1;
+        if (w[i].kind != 3) { d[0] = rd; d[1] = d[2] = 0; nx = 0; ny = 1; }
+        for (int k = 0; k < 4; k++) {
+            float lu = k == 1 || k == 2 ? 1.0f : -1.0f, lv = k >= 2 ? rd : -rd;
+            q[k][0] = c[0] + d[0] * lu + nx * lv; q[k][1] = c[1] + d[1] * lu + ny * lv; q[k][2] = c[2] + d[2] * lu;
+        }
+        wx_quad(b, (const float (*)[3])q, w[i].c, w[i].a, w[i].seed, (float)w[i].kind);
+    }
+    float fl = weather_flash(g_gore_t);
+    if (fl > 0.01f) {
+        static const float lc[3] = { 0.72f, 0.80f, 1.0f };
+        for (int k = 0; k < 4; k++) { q[k][0] = k == 1 || k == 2 ? 30.0f : -30.0f; q[k][1] = k >= 2 ? 30.0f : -30.0f; q[k][2] = -3; }
+        wx_quad(b, (const float (*)[3])q, lc, fl * 0.16f, 0, 5);
+    }
+    static int lg = -1; if (lg < 0) lg = getenv("GT_WEATHERLOG") != NULL;
+    if (lg && frame_no % 300 == 11) LOG("[weather] f%u: %d drawn of kind %d, flash %.2f\n", frame_no, n, weather_kind(), fl);
+}
+
 static void gore_draw_stains(void) {
     stain_epoch_check();
     gore_cap_end();
-    if (!gore_any() || !g_st.rt || !g_st.zs_s || stain_failed) return;
+    if ((!gore_any() && !weather_kind()) || !g_st.rt || !g_st.zs_s || stain_failed) return;
     if (!stain_ps) {
         ID3DBlob *b = compile(stain_ps_src, "ps_5_0");
         if (!b || FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &stain_ps))) {
@@ -2582,7 +2819,7 @@ static void gore_draw_stains(void) {
      * (0xBED020.. is another camera with a far eye: wrong depth.) */
     float R[12], T[3];
     gore_camera(R, T);
-    static KVertex v[GORE_MAXV + DROP_MAX * 4]; static uint32_t idx[(GORE_MAXV + DROP_MAX * 4) * 3 / 2];
+    static KVertex v[GORE_MAXV + (DROP_MAX + WX_MAX + 1) * 4]; static uint32_t idx[(GORE_MAXV + (DROP_MAX + WX_MAX + 1) * 4) * 3 / 2];
     GoreBatch gb = { v, idx, 0, 0, R, T };
     for (int i = 0; i < g_stain_n; i++) {   /* a pool: there at once, then it spreads slowly */
         float age = (float)(g_gore_t - g_stain[i].t0), k = age < 0.25f ? age / 0.25f : 1, g = age < 4 ? 1 - age / 4 : 0;
@@ -2606,6 +2843,7 @@ static void gore_draw_stains(void) {
         }
         gore_quad(&gb, g_drop[i].fluid, 1, 1, g_drop[i].seed, 2, NULL, q, 1, 0);
     }
+    wx_draw(&gb);
     uint32_t nv = gb.nv, ni = gb.ni;
     if (!ni) return;
     VSConst vc; memset(&vc, 0, sizeof vc);
@@ -2624,12 +2862,12 @@ static void gore_draw_stains(void) {
     UINT stride = sizeof(KVertex), voff = 0;
     ID3D11DeviceContext_IASetInputLayout(ctx, layout);
     ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 1, &vbuf, &stride, &voff);
-    ID3D11DeviceContext_IASetIndexBuffer(ctx, vbuf, DXGI_FORMAT_R32_UINT, 0);
+    ID3D11DeviceContext_IASetIndexBuffer(ctx, ibuf, DXGI_FORMAT_R32_UINT, 0);
     ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_VSSetShader(ctx, vs, NULL, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
     ID3D11DeviceContext_PSSetShader(ctx, stain_ps, NULL, 0);
-    ID3D11DeviceContext_DrawIndexed(ctx, ni, first, base);
+    ID3D11DeviceContext_DrawIndexed(ctx, ni, first, 0);
     ip_rec_stain(g_st.rt, v, nv, ni, first, base, &vc, stain_ps, stain_bs, stain_ds, stain_rs);
     g_st.rt->dirty = 1;
     static int logged;
@@ -2651,7 +2889,7 @@ static void stain_test(void) {
 /* per draw (before the effects pass hook): keep the projection of the frame's biggest depth-writing 3D draw; at the first 2D draw after the 3D
  * scene, draw the stains. Returns 1 when the render targets were changed (the caller binds its own again). */
 static int gore_on_draw(uint32_t nv) {
-    if (!gore_any()) return 0;
+    if (!gore_any() && !weather_kind()) return 0;
     if (g_st.frame != frame_no) { g_st.frame = frame_no; g_st.persp = 0; g_st.done = 0; g_st.best_nv = 0; }
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return 0;
     float M[16];
@@ -2714,7 +2952,8 @@ static void fx_mode(void) {
     const char *e = getenv("GT_FX");
     g_fx.lit = e && (*e == '1' || *e == '2' || *e == '3');
     const char *f = getenv("GT_FOG");
-    g_fx.fog = f && (*f == '1' || *f == '2') ? *f - '0' : 0;
+    g_fx.fog = f && *f >= '1' && *f <= '3' ? *f - '0' : 0;
+    { const char *lv = getenv("GT_FOGLIVE"); g_fx.live = g_fx.fog == 3 ? lv ? (float)atof(lv) / 100 : 1.0f : 0; if (!(g_fx.live >= 0)) g_fx.live = 0; if (g_fx.live > 1.5f) g_fx.live = 1.5f; }
     g_fx.on = g_fx.lit || g_fx.fog;
     g_fx.rt = e && (*e == '2' || *e == '3');
     const char *gi = getenv("GT_RTGI");     /* bounced light: percent, below 0 = in the right half of the picture only */
@@ -2733,6 +2972,7 @@ static void fx_mode(void) {
     const char *sm = getenv("GT_SMOOTH");   /* smooth shading: 1 on (the same) */
     g_fx.smooth = g_sm.on = sm && *sm == '1'; g_sm.log = getenv("GT_SMOOTHLOG") != NULL;
     float ang = getenv("GT_SMOOTHANGLE") ? (float)atof(getenv("GT_SMOOTHANGLE")) : 62.0f;
+    g_fx.view = getenv("GT_FXVIEW") ? atoi(getenv("GT_FXVIEW")) : 0;   /* here too: GT_CYCLE can change it */
     g_fx.form = getenv("GT_SMOOTHFORM") ? (float)atof(getenv("GT_SMOOTHFORM")) / 100 : 1.0f;
     { float t = getenv("GT_SMOOTHTRI") ? (float)atof(getenv("GT_SMOOTHTRI")) : 6.0f; g_sm.tri2 = t * t; }
     g_sm.cosc = cosf((ang < 1 ? 1 : ang > 179 ? 179 : ang) * 0.0174532925f);
@@ -2906,7 +3146,7 @@ static void pc_clear_queue(void) {   /* under the lock */
  * textures; a slot is shown only when the game's device has finished drawing it (an event query). GT_PC2=0: the old
  * way, on the game's swap chain. */
 static struct {
-    int ok; ID3D11Device *dev; ID3D11DeviceContext *ctx; IDXGISwapChain *swap; HWND wnd;
+    int ok; ID3D11Device *dev; ID3D11DeviceContext *dctx; IDXGISwapChain *swap; HWND wnd;
     ID3D11Texture2D *tex[PC_SLOTS]; HANDLE from[PC_SLOTS]; UINT w, h, cw, ch; DXGI_FORMAT fmt;
 } g_p2;
 static void pc_slot_free(int i) {
@@ -2924,21 +3164,21 @@ static void p2_open(void) {   /* on the game's thread (pc_start) */
     HRESULT hr = IDXGIDevice_GetAdapter(xd, &ad);
     IDXGIDevice_Release(xd);
     if (FAILED(hr)) return;
-    hr = D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION, &g_p2.dev, NULL, &g_p2.ctx);
+    hr = D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION, &g_p2.dev, NULL, &g_p2.dctx);
     IDXGIAdapter_Release(ad);
     if (FAILED(hr)) { LOG("[ip] second device failed %08lX, one device\n", hr); return; }
     RECT r; GetClientRect(g_hwnd, &r);
     g_p2.cw = (UINT)r.right; g_p2.ch = (UINT)r.bottom;
     DWORD_PTR res = 0;   /* the window lives on another thread: it makes the child (wndproc), half a second at most */
     if (SendMessageTimeoutW(g_hwnd, WM_APP + 77, 0, 0, SMTO_ABORTIFHUNG, 500, &res)) g_p2.wnd = (HWND)res;
-    if (!g_p2.wnd) { ID3D11DeviceContext_Release(g_p2.ctx); ID3D11Device_Release(g_p2.dev); memset(&g_p2, 0, sizeof g_p2); LOG("[ip] second device: no window, one device\n"); return; }
+    if (!g_p2.wnd) { ID3D11DeviceContext_Release(g_p2.dctx); ID3D11Device_Release(g_p2.dev); memset(&g_p2, 0, sizeof g_p2); LOG("[ip] second device: no window, one device\n"); return; }
     g_p2.ok = 1;
     LOG("[ip] pictures shown by a second device (own queue)\n");
 }
 static void p2_close(void) {   /* on the game's thread, the pacer thread has ended */
     for (int i = 0; i < PC_SLOTS; i++) if (g_p2.tex[i]) ID3D11Texture2D_Release(g_p2.tex[i]);
     if (g_p2.swap) IDXGISwapChain_Release(g_p2.swap);
-    if (g_p2.ctx) { ID3D11DeviceContext_ClearState(g_p2.ctx); ID3D11DeviceContext_Release(g_p2.ctx); }
+    if (g_p2.dctx) { ID3D11DeviceContext_ClearState(g_p2.dctx); ID3D11DeviceContext_Release(g_p2.dctx); }
     if (g_p2.dev) ID3D11Device_Release(g_p2.dev);
     if (g_p2.wnd) PostMessageW(g_hwnd, WM_APP + 78, (WPARAM)g_p2.wnd, 0);
     memset(&g_p2, 0, sizeof g_p2);
@@ -2990,7 +3230,7 @@ static int p2_show(int k) {
     }
     ID3D11Texture2D *bb = NULL;
     if (FAILED(IDXGISwapChain_GetBuffer(g_p2.swap, 0, &IID_ID3D11Texture2D, (void **)&bb))) return 0;
-    ID3D11DeviceContext_CopyResource(g_p2.ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_p2.tex[k]);
+    ID3D11DeviceContext_CopyResource(g_p2.dctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_p2.tex[k]);
     ID3D11Texture2D_Release(bb);
     IDXGISwapChain_Present(g_p2.swap, 0, 0);
     return 1;
@@ -3044,7 +3284,7 @@ static DWORD WINAPI pc_thread(void *arg) {
         if (swap && g_pc.qn && g_p2.ok) {
             int k = g_pc.q[g_pc.qh];
             /* drawn yet? (the game's device; asking does not flush) Not: the picture on the screen stays one more refresh */
-            if (g_pc.slot[k].q && ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)g_pc.slot[k].q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) g_pc.notready++;
+            if (g_pc.slot[k].q && ID3D11DeviceContext_GetData(ctx_raw, (ID3D11Asynchronous *)g_pc.slot[k].q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) g_pc.notready++;
             else {
                 g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--;
                 LARGE_INTEGER c1, c2; QueryPerformanceCounter(&c1);
@@ -3061,7 +3301,7 @@ static DWORD WINAPI pc_thread(void *arg) {
                 D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(bb, &d);
                 if (d.Width == g_pc.slot[k].w && d.Height == g_pc.slot[k].h && d.Format == g_pc.slot[k].fmt) {
                     LARGE_INTEGER c0, c1, c2; QueryPerformanceCounter(&c0);
-                    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_pc.slot[k].tex);
+                    ID3D11DeviceContext_CopyResource(ctx_raw, (ID3D11Resource *)bb, (ID3D11Resource *)g_pc.slot[k].tex);
                     ID3D11Texture2D_Release(bb);
                     QueryPerformanceCounter(&c1);
                     SWAP_PRESENT(swap);
@@ -3769,6 +4009,13 @@ void gpu_init(void) {
                 }
                 IDXGIAdapter1_Release(a1);
             }
+            /* Auto: ask for the fast card. A laptop has two, and Windows may hand out the slow one, not the same in every run (an
+             * RTX 4070 laptop: 57 fps in one, 34 in the next). */
+            IDXGIFactory6 *f6 = NULL;
+            if (!want && k > 1 && SUCCEEDED(IDXGIFactory1_QueryInterface(f1, &IID_IDXGIFactory6, (void **)&f6))) {
+                if (FAILED(IDXGIFactory6_EnumAdapterByGpuPreference(f6, 0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, &IID_IDXGIAdapter, (void **)&card))) card = NULL;
+                IDXGIFactory6_Release(f6);
+            }
             IDXGIFactory1_Release(f1);
         }
         if (want > 0 && !card) LOG("[gpu] GT_GPU=%d: no such graphics card, Windows picks\n", want);
@@ -3785,15 +4032,26 @@ void gpu_init(void) {
     }
 #endif
     HRESULT hr = D3D11CreateDeviceAndSwapChain(card, card ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, NULL, flags, NULL, 0,
-                                               D3D11_SDK_VERSION, &sd, &swap, &dev, NULL, &ctx);
+                                               D3D11_SDK_VERSION, &sd, &swap, &dev, NULL, &ctx_raw);
     if (FAILED(hr) && card) {
         LOG("[gpu] the chosen graphics card failed (%08lX), Windows picks\n", hr);
         hr = D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, NULL, 0, D3D11_SDK_VERSION,
-                                           &sd, &swap, &dev, NULL, &ctx);
+                                           &sd, &swap, &dev, NULL, &ctx_raw);
     }
     if (card) IDXGIAdapter_Release(card);
     if (FAILED(hr)) { LOG("[gpu] D3D11CreateDeviceAndSwapChain failed %08lX\n", hr); return; }
 #ifdef _WIN32
+    {
+        IDXGIDevice *xd = NULL; IDXGIAdapter *xa = NULL; DXGI_ADAPTER_DESC ad; char nm[96] = "?";
+        if (SUCCEEDED(ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice, (void **)&xd))) {
+            if (SUCCEEDED(IDXGIDevice_GetAdapter(xd, &xa))) {
+                if (SUCCEEDED(IDXGIAdapter_GetDesc(xa, &ad))) { WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, nm, sizeof nm, NULL, NULL); nm[sizeof nm - 1] = 0; }
+                IDXGIAdapter_Release(xa);
+            }
+            IDXGIDevice_Release(xd);
+        }
+        LOG("[gpu] running on %s\n", nm);
+    }
     if (g_sl && !up_sl_start(dev, ctx)) g_up.dlss = 0;
     g_sl = g_up.dlss || up_sl_reflex() || g_slvk;
     if (g_up.ratio > 0) {     /* FSR 3: the scene has its own smaller surface, everything else the monitor's size */
@@ -3878,7 +4136,7 @@ void gpu_init(void) {
     ID3D11Device_CreateBuffer(dev, &cd, NULL, &vs_cb);
     cd.ByteWidth = (sizeof(PSConst) + 15) & ~15u;
     ID3D11Device_CreateBuffer(dev, &cd, NULL, &ps_cb);
-    vbuf = make_buffer(VBUF_SIZE, D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER);
+    vbuf = make_buffer(VBUF_SIZE, D3D11_BIND_VERTEX_BUFFER); ibuf = make_buffer(IBUF_SIZE, D3D11_BIND_INDEX_BUFFER);
 
     D3D11_SAMPLER_DESC smp = {0};
     smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -4631,7 +4889,9 @@ static char *gen_ps(const PsKey *k) {
            "  if (fgz.z > 0) { float2 q = i.pos.xy * fgz.xy - 0.5, f = frac(q); int3 b = int3(int2(floor(q)), 0);\n"      /* drawn after the fog pass */
            "    float4 fg = lerp(lerp(fgt.Load(b), fgt.Load(b + int3(1, 0, 0)), f.x), lerp(fgt.Load(b + int3(0, 1, 0)), fgt.Load(b + int3(1, 1, 0)), f.x), f.y);\n"
            "    o.rgb = o.rgb * fg.a + (fgz.z > 1 ? 0 : fg.rgb); }\n"
-           "  PO po; po.c = o; po.m = float4(dot(t0.rgb, float3(0.299, 0.587, 0.114)), 1, 0, o.a);\n");
+           "  PO po; po.c = o; po.m = float4(dot(t0.rgb, float3(0.299, 0.587, 0.114)), 1, 0, o.a);\n"
+           /* a shadow is no smoke: on snow the last effects pass cannot tell by the brightness and took fog and shade away from it */
+           "  if (rea.z > 0 && rea.x == 1) po.m.a *= smoothstep(0.04, 0.2, max(o.r, max(o.g, o.b)));\n");
     /* materials: smoothness from the texture (bright blue-white = ice is smooth; flat areas, close to the texture's mean
      * three mips up, a little smoother than busy ones; the rest is rough stone, wood and cloth), metal 0. Colour alone
      * cannot tell metal: gold trims here are grey textures tinted by the vertex colour, as torch-lit stone is, and wood
@@ -4726,7 +4986,9 @@ static StateEntry blend_states[256], depth_states[256], rast_states[64];
 static int n_blend, n_depth, n_rast;
 
 static void *find_state(StateEntry *t, int n, const uint32_t *key) {
-    for (int i = 0; i < n; i++) if (!memcmp(t[i].key, key, 32)) return t[i].obj;
+    static int last[3]; int *l = &last[t == blend_states ? 0 : t == depth_states ? 1 : 2];   /* mostly the one of the draw before */
+    if (*l < n && !memcmp(t[*l].key, key, 32)) return t[*l].obj;
+    for (int i = 0; i < n; i++) if (!memcmp(t[i].key, key, 32)) { *l = i; return t[i].obj; }
     return NULL;
 }
 static void add_state(StateEntry *t, int *n, int cap, const uint32_t *key, void *obj) {
@@ -4821,31 +5083,50 @@ static void argb_to_f4(uint32_t c, float *o) {
 
 /* ---------------- draw ---------------- */
 
-/* Vertices and indices into the ring: first index and base vertex for DrawIndexed (both buffers bound at offset 0). */
-static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, float gain, UINT *first, INT *base) {
-    UINT vbytes = nv * sizeof(KVertex), need = vbytes + ((ni * 4 + (UINT)sizeof(KVertex) - 1) & ~((UINT)sizeof(KVertex) - 1));
-    D3D11_MAPPED_SUBRESOURCE m;
+/* Vertices and indices into the rings: first index for DrawIndexed (base vertex 0: the indices count from the start of the ring), and at, the
+ * first vertex. The rings stay open until the held draws are sent (batch_send). */
+static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, float gain, UINT *first, INT *at) {
+    UINT vbytes = nv * sizeof(KVertex);
     D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
-    if (vbuf_pos + need > VBUF_SIZE) { ip_wrap(); vbuf_pos = 0; mode = D3D11_MAP_WRITE_DISCARD; }
-    if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vbuf, 0, mode, 0, &m))) return 0;
-    KVertex *o = (KVertex *)((uint8_t *)m.pData + vbuf_pos);
+    if (vbuf_pos + vbytes > VBUF_SIZE || ibuf_pos + ni * 4 > IBUF_SIZE) { (void)ctx; ip_wrap(); vbuf_pos = ibuf_pos = 0; mode = D3D11_MAP_WRITE_DISCARD; }
+    if (!batch.vmap) {
+        D3D11_MAPPED_SUBRESOURCE m, i;
+        if (FAILED(ID3D11DeviceContext_Map(ctx_raw, (ID3D11Resource *)vbuf, 0, mode, 0, &m))) return 0;
+        if (FAILED(ID3D11DeviceContext_Map(ctx_raw, (ID3D11Resource *)ibuf, 0, mode, 0, &i))) { ID3D11DeviceContext_Unmap(ctx_raw, (ID3D11Resource *)vbuf, 0); return 0; }
+        batch.vmap = m.pData; batch.imap = i.pData;
+    }
+    KVertex *o = (KVertex *)((uint8_t *)batch.vmap + vbuf_pos);
     if (gain == 1.0f) memcpy(o, v, vbytes);
     else for (uint32_t i = 0; i < nv; i++) {
         KVertex t = v[i];
         for (int k = 0; k < 3; k++) t.a[3][k] *= gain;
         o[i] = t;
     }
-    memcpy(o + nv, idx, ni * 4);
-    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vbuf, 0);
-    *base = (INT)(vbuf_pos / sizeof(KVertex)); *first = (vbuf_pos + vbytes) / 4;
-    vbuf_pos += need;
+    uint32_t v0 = vbuf_pos / (UINT)sizeof(KVertex), *x = (uint32_t *)((uint8_t *)batch.imap + ibuf_pos);
+    for (uint32_t i = 0; i < ni; i++) x[i] = idx[i] + v0;
+    *at = (INT)v0; *first = ibuf_pos / 4;
+    vbuf_pos += vbytes; ibuf_pos += ni * 4;
     return 1;
+}
+static uint32_t st_sent;         /* draws that went to the card, per stats period */
+static void batch_send(void) {
+    if (batch.vmap) { ID3D11DeviceContext_Unmap(ctx_raw, (ID3D11Resource *)vbuf, 0); ID3D11DeviceContext_Unmap(ctx_raw, (ID3D11Resource *)ibuf, 0); batch.vmap = batch.imap = NULL; }
+    if (batch.n) { st_sent++; ID3D11DeviceContext_DrawIndexed(ctx_raw, batch.n, batch.first, 0); batch.n = 0; }
+}
+/* A draw whose state is set and whose geometry is pushed: with the held ones when nothing was sent since (a change of state sends them). */
+static void batch_add(UINT first, UINT ni) {
+    static int on = -1; if (on < 0) { const char *e = getenv("GT_MERGE"); on = !(e && *e == '0'); }
+    if (batch.n && batch.first + batch.n != first) (void)ctx;
+    if (!batch.n) batch.first = first;
+    batch.n += ni;
+    if (!on) (void)ctx;
 }
 
 /* Camera zoom out (GT_ZOOM = percent, 100..150): in a level, the perspective draws of the main 640x480 target get a
  * shorter focal length around the projection centre, like a wider field of view. comp_load() makes the matrix of each
  * draw once (g_comp); every reader of the composite matrix uses it, so lights, fog, ray tracing, motion vectors and
  * stains see the same camera. The game's culling is widened to match (g_cull_zoom, lift.py patch on 94A80). */
+static float g_view_zoom = 1.0f;   /* zoom and picture shift the culling must cover */
 extern int gpu_scene_draws, g_rs_gen;
 static void zoom_frame(void) {
     static int pct = -1, gen;
@@ -4861,7 +5142,18 @@ static void zoom_frame(void) {
     g_zoom = z;
     z *= 1 + (fabsf(g_pan[0]) > fabsf(g_pan[1]) ? fabsf(g_pan[0]) : fabsf(g_pan[1])); if (z < 1.0f) z = 1.0f;   /* what the culling must cover */
     static int cull = -1; if (cull < 0) { const char *e = getenv("GT_ZOOMCULL"); cull = !(e && *e == '0'); }   /* GT_ZOOMCULL=0: debug, culling not widened */
-    extern float g_cull_zoom; if (!g_det) g_cull_zoom = cull ? 1.0f / z : 1.0f;   /* det.c: fixed in netplay */
+    extern float g_cull_zoom; if (!g_det) g_cull_zoom = cull ? 1.0f / z : 1.0f;   /* netplay: net.c view_apply */
+    g_view_zoom = cull ? z : 1.0f;
+}
+/* Netplay: the view this PC's picture needs, sent with the pad. High four bits: width, low four: zoom, each the first step of its table
+ * that is wide enough. The usual screen shapes and zoom settings have a step of their own: every bit too much costs draws on all PCs. */
+const float g_view_wide[16] = { 1.0f, 1.0667f, 1.125f, 1.2f, 1.25f, 1.3334f, 1.42f, 1.5f, 1.6f, 1.7778f, 1.7917f, 1.8f, 2.0f, 2.3f, 2.6667f, 3.15f };
+const float g_view_zooms[16] = { 1.0f, 1.05f, 1.1f, 1.15f, 1.2f, 1.25f, 1.3f, 1.35f, 1.4f, 1.5f, 1.6f, 1.7f, 1.85f, 2.0f, 2.5f, 3.15f };
+uint8_t gpu_view_need(void) {
+    int w = 0, z = 0;
+    while (w < 15 && g_view_wide[w] < g_wide - 0.0005f) w++;
+    while (z < 15 && g_view_zooms[z] < g_view_zoom - 0.0005f) z++;
+    return (uint8_t)(w << 4 | z);
 }
 static void comp_load(void) {
     float *M = g_comp;
@@ -4894,8 +5186,52 @@ static int one_tile(int t, const KVertex *v, uint32_t nv) {
     return 1;
 }
 
+/* The world comes in thousands of strips of 3 to 6 corners, most of them with the state of the strip before (registers the same, nothing else drawn
+ * or cleared in between). What draw_impl works out from the state is kept here and used again; what looks at the vertices runs for each strip.
+ * dc_gen moves with everything else that changes the state. GT_AGAIN=0: off (to compare). */
+extern uint32_t g_kreg_gen;
+static struct { int ok; uint32_t gen, frame, dgen; int rs; TexEntry *t; ID3D11ShaderResourceView *srv; int rw, rh, wat; float rf, fire; } again;
+static uint32_t st_again;
+static void draw_state(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, int hooks);
+static int again_on(void) {   /* the test settings that look at single draws need the long way */
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("GT_AGAIN"); on = !(e && *e == '0');
+        static const char *const k[] = { "GT_DRAWLOG", "GT_DRAWSTACK", "GT_TEXCOUNT", "GT_SKIPTEX", "GT_FIRELOG", "GT_FLASHLOG", "GT_WHITEPROBE", "GT_SKIPPAL", "GT_PBRPICK", "GT_TEXCHK" };
+        for (int i = 0; i < (int)(sizeof k / sizeof *k); i++) if (getenv(k[i])) on = 0;
+    }
+    return on;
+}
+
 static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
     st_draws++; st_verts += nv;
+    if (again.ok && again.gen == g_kreg_gen && again.frame == frame_no && again.dgen == dc_gen && dc.gen == dc_gen && again.rs == g_rs_gen && topo == KTOPO_TRIS && ni && !bug_rec) {
+        ip_mv0 = -1;
+        scene_cnt++;
+        int ch = up_before(0) | gore_on_draw(nv) | fx_on_draw(v, nv) | up_before(1) | mv_on_draw();
+        if (!ch && again.dgen == dc_gen) {
+            TexEntry *t = again.t; UINT first; INT base;
+            st_again++;
+            fx_sm_draw(topo, v, nv, idx, ni, &dc.vc);
+            if (again.wat) fx_wat_draw(topo, v, nv, idx, ni, &dc.vc, again.rf, t->anim >= 3, t, t->key, !t->steady && t->loop);
+            gore_cap_draw(topo, v, nv, idx, ni);
+            wx_cap_draw(topo, v, nv, idx, ni);
+            fx_rt_draw(topo, v, nv, idx, ni, t && t->cut ? t->mask : NULL, again.rw, again.rh, t ? t->base : again.srv ? 0 : 0xFFFFFF, t && t->anim >= 3);
+            mv_rec_draw(topo, v, nv, idx, ni, t, again.srv, again.rw, again.rh);
+            fx_light_draw(v, nv, t && t->has_mean ? t->mean : NULL, t ? t->key : "-", t ? &t->add_layer : NULL);
+            if (!geom_push(v, nv, idx, ni, again.fire, &first, &base)) return;
+            batch_add(first, ni);
+            ip_rec_draw(topo, v, nv, ni, first, base, ip_mv0);
+            mv_draw_again(ni, first, 0);
+            return;
+        }
+        again.ok = 0; draw_state(topo, v, nv, idx, ni, 1 + ch);
+        return;
+    }
+    again.ok = 0; draw_state(topo, v, nv, idx, ni, 0);
+}
+/* hooks: 0 = not run for this draw yet, 1 = run, 2 = run and they changed the state */
+static void draw_state(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, int hooks) {
     static int nodraw = -1;
     if (nodraw < 0) { const char *e = getenv("GT_NODRAW"); nodraw = e && *e && *e != '0'; }
     if (nodraw || !ready() || !ni) return;
@@ -4945,7 +5281,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         if (!warned++) LOG("[gpu] fog not implemented (mode %X gen %X color %08X)\n", KREG(K_FOG_MODE),
                            KREG(K_FOG_GEN_MODE), KREG(K_FOG_COLOR));
     }
-    if ((size_t)nv * sizeof(KVertex) + (size_t)ni * 4 + sizeof(KVertex) > VBUF_SIZE) return;
+    if ((size_t)nv * sizeof(KVertex) > VBUF_SIZE || (size_t)ni * 4 > IBUF_SIZE) return;
     bind_targets();
     comp_load();
     {   /* Wide picture: a blended 2D picture that covers the whole 4:3 screen over a 3D scene (the weapon splash that fades in
@@ -4987,13 +5323,16 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     }
     {   /* perspective draws of this frame (the w row of the composite matrix is not constant) */
         float a = kf(K_COMPOSITE + 48), b = kf(K_COMPOSITE + 52), c = kf(K_COMPOSITE + 56);
-        if (a * a + b * b + c * c > 1e-12f) scene_cnt++;
+        if (a * a + b * b + c * c > 1e-12f && !hooks) scene_cnt++;
     }
-    if (up_before(0)) { dc_gen++; bind_targets(); }
-    if (gore_on_draw(nv)) { dc_gen++; bind_targets(); }
-    if (fx_on_draw(v, nv)) { dc_gen++; bind_targets(); }
-    if (up_before(1)) { dc_gen++; bind_targets(); }
-    if (mv_on_draw()) { dc_gen++; bind_targets(); }
+    if (hooks > 1) { dc_gen++; bind_targets(); }
+    if (!hooks) {
+        if (up_before(0)) { dc_gen++; bind_targets(); }
+        if (gore_on_draw(nv)) { dc_gen++; bind_targets(); }
+        if (fx_on_draw(v, nv)) { dc_gen++; bind_targets(); }
+        if (up_before(1)) { dc_gen++; bind_targets(); }
+        if (mv_on_draw()) { dc_gen++; bind_targets(); }
+    }
     {   /* GT_DRAWSTACK=texaddr: for draws with that stage-0 texture, log (every 2 s) the guest stack's likely return
          * addresses (.text values from the current guest thread's esp upward; X86Context is GThread's first member) */
         static uint32_t ds = 1;
@@ -5088,6 +5427,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     key.fcw0 = KREG(K_COMB_SPECFOG_CW0); key.fcw1 = KREG(K_COMB_SPECFOG_CW1);
     PSConst pc;
     memset(&pc, 0, sizeof pc);
+    again.wat = 0;
     ID3D11ShaderResourceView *srvs[4] = {0};
     ID3D11SamplerState *smps[4] = {0};
     uint32_t prog = KREG(K_SHADER_STAGE_PROG);
@@ -5121,6 +5461,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
             uint32_t b = tex_last[0]->base; float cr = (float)(b >> 16 & 255), cg = (float)(b >> 8 & 255), cb = (float)(b & 255);
             if (cr > cb * 1.4f + 8 && cr > cg * 1.1f) rf = -lava;
         }
+        if (rf != 0) { again.wat = 1; again.rf = rf; }
         if (rf != 0) fx_wat_draw(topo, v, nv, idx, ni, &vc, rf, tex_last[0]->anim >= 3, tex_last[0], tex_last[0]->key,
                                !tex_last[0]->steady && tex_last[0]->loop);
     }
@@ -5140,6 +5481,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         }
     }
     gore_cap_draw(topo, v, nv, idx, ni);
+    wx_cap_draw(topo, v, nv, idx, ni);
     fx_rt_draw(topo, v, nv, idx, ni, srvs[0] && tex_last[0] && tex_last[0]->cut ? tex_last[0]->mask : NULL,
                key.stage[0] == 2 ? (int)(1 / pc.tsz[0][0] + 0.5f) : 1, key.stage[0] == 2 ? (int)(1 / pc.tsz[0][1] + 0.5f) : 1,
                srvs[0] && tex_last[0] ? tex_last[0]->base : srvs[0] ? 0 : 0xFFFFFF, srvs[0] && tex_last[0] && tex_last[0]->anim >= 3);
@@ -5270,7 +5612,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
         UINT stride = sizeof(KVertex), zero = 0;
         DC_RAW(IASetInputLayout, layout);
         DC_RAW(IASetVertexBuffers, 0, 1, &vbuf, &stride, &zero);
-        DC_RAW(IASetIndexBuffer, vbuf, DXGI_FORMAT_R32_UINT, 0);
+        DC_RAW(IASetIndexBuffer, ibuf, DXGI_FORMAT_R32_UINT, 0);
         DC_RAW(VSSetShader, vs, NULL, 0);
         DC_RAW(VSSetConstantBuffers, 0, 1, &vs_cb);
         DC_RAW(PSSetConstantBuffers, 0, 1, &ps_cb);
@@ -5288,9 +5630,16 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     if (memcmp(dc.srv, srvs, sizeof srvs)) { DC_RAW(PSSetShaderResources, 0, 4, srvs); memcpy(dc.srv, srvs, sizeof srvs); }
     if (memcmp(dc.smp, smps, sizeof smps)) { DC_RAW(PSSetSamplers, 0, 4, smps); memcpy(dc.smp, smps, sizeof smps); }
     if (key.hdm) { ID3D11ShaderResourceView *x[2] = {hdm_nrm->srv, hdm_orm ? hdm_orm->srv : NULL}; DC_RAW(PSSetShaderResources, 11, 2, x); }
-    ID3D11DeviceContext_DrawIndexed(ctx, ni, first, base);
+    batch_add(first, ni);
     ip_rec_draw(topo, v, nv, ni, first, base, ip_mv0);
-    mv_draw_again(ni, first, base);
+    mv_draw_again(ni, first, 0);
+    /* 3D into the game's picture, no hero model; not the overlay of a hit (it looks at the vertices) */
+    if (topo == KTOPO_TRIS && !hdm_tex && cur_rt->w == 640 && cur_rt->h == 480 && !((key.ctl & 0xFF) >= 2 && KREG(K_COMB_COLOR_ICW + 4) == 0x09040000 && KREG(K_COMB_ALPHA_ICW + 4) == 0x191C0000) && again_on() &&
+        kf(K_COMPOSITE + 48) * kf(K_COMPOSITE + 48) + kf(K_COMPOSITE + 52) * kf(K_COMPOSITE + 52) + kf(K_COMPOSITE + 56) * kf(K_COMPOSITE + 56) > 1e-12f) {
+        again.ok = 1; again.gen = g_kreg_gen; again.frame = frame_no; again.dgen = dc_gen; again.rs = g_rs_gen; again.fire = fire_k;
+        again.srv = srvs[0]; again.t = srvs[0] ? tex_last[0] : NULL;
+        again.rw = key.stage[0] == 2 ? (int)(1 / pc.tsz[0][0] + 0.5f) : 1; again.rh = key.stage[0] == 2 ? (int)(1 / pc.tsz[0][1] + 0.5f) : 1;
+    }
     {   /* GT_FLASHLOG=1 (debug): per frame, the stage-0 textures drawn with the hit-flash setup (stage 1 = t1 * v0) */
         static int fl = -1; static uint32_t fl_frame, fl_tex[64]; static int fl_n;
         if (fl < 0) fl = getenv("GT_FLASHLOG") != NULL;
@@ -5684,7 +6033,7 @@ static void mv_camera(void) {
     MvView *v = &g_mv.v;
     v->zs = 1.0f / (((KREG(K_SURF_FORMAT) >> 4) & 0xF) == 1 ? 65535.0f : 16777215.0f);
     static const float sg[3] = { 1, 1, -1 };              /* camera 0: see gore_draw_stains */
-    for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) v->R[i * 3 + k] = sg[i] * stain_f32(0xBEB5E4u + i * 16 + k * 4); v->eye[i] = stain_f32(0xBEB614u + i * 4); }
+    for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) v->R[i * 3 + k] = sg[i] * stain_f32(view_cam() + i * 16 + k * 4); v->eye[i] = stain_f32(view_cam() + 0x30 + i * 4); }
 }
 
 /* The HUD starts: keep the picture without it. */
@@ -5938,6 +6287,7 @@ static void mv_after_flip(void) {
     g_mv.win = win; g_mv.found = 0;
     if (!g_mv.want) { g_mv.want = want; return; }
     g_mv.want = want;
+    if (!vkp_fg_mid()) mv_light(!win && !g_up.want && !blur_on());   /* GT_FG=3 alone: nobody draws the vectors */
     if (vkp_fg_mid()) { mv_skip(); g_mv.st.ok = 0; g_mv.hud_on = g_mv.persp = 0; g_mv.scene = NULL; return; }
     if (g_mv.st.ok) {
         if (g_mv.view && g_mv.ps_view && g_mv.have_prev && bb_rtv) mv_pass(g_mv.ps_view, bb_rtv, bb_w, bb_h);
@@ -5957,51 +6307,59 @@ static void mv_after_flip(void) {
  * the real one (ip_rec_fx). Not yet with motion blur or FSR 3 upscaling: those frames go to AMD's own. */
 #define IP_BYTES (96u << 20)
 #define IP_MAX_V (IP_BYTES / sizeof(KVertex))
+#define IP_IBYTES (16u << 20)
 #define IP_MAX_OP 32768
 typedef struct {
-    Surface *rt; int clear, has_z, has_mat, persp, topo, mv0;   /* clear: 1 a clear, 2 the scene effects (fx_apply) */
+    Surface *rt; int clear, has_z, has_mat, topo;   /* clear: 1 a clear, 2 the scene effects (fx_apply) */
     UINT first; INT base; uint32_t ni, nv;
     ID3D11PixelShader *ps; ID3D11ShaderResourceView *srv[4]; ID3D11SamplerState *smp[4];
     void *bs, *ds, *rs; uint32_t blend_color; UINT sref; int vc, pc;
+    uint32_t own;                                              /* srv[k] this draw holds a reference of (bits) */
     uint32_t flags, ccol, ch, cv, cz, zfmt;                    /* a clear: the registers it read */
-} IpOp;
+} IpOp;                                                        /* draws of one state in a row are one */
+typedef struct { Surface *rt; int persp, mv0; INT base; uint32_t nv; } IpStrip;   /* the vertices of each of the game's draws, for ip_prev */
 static struct {
     int rec, over, failed, frames, made, skipped, cuts, multi, same, shown;
-    ID3D11Buffer *vb, *pb; ID3D11VertexShader *vs; ID3D11InputLayout *il;
-    UINT src0, dst0, end;                                     /* the ring from src0 to vbuf_pos goes to dst0; end: bytes used */
+    ID3D11Buffer *vb, *ib, *pb; IpStrip *st; uint32_t nst; ID3D11VertexShader *vs; ID3D11InputLayout *il;
+    UINT src0, dst0, isrc0, idst0;                             /* the ring from src0 to vbuf_pos goes to dst0; the same for the indices */
     IpOp *op; uint32_t n; VSConst *vc; PSConst *pc; uint32_t nvc, npc;
-    float (*pos)[4], (*mid)[4];
+    float (*pos)[4]; ID3D11Buffer *tb; int ready, nref; uint32_t top;   /* ready: pb holds this frame's old places (ip_prev); tb: the time t */
     Surface s; ZSurface z; FxTex out; ID3D11Texture2D *shared;
     uint64_t moved, still;
     __typeof__(g_fx) fx, keep;                                /* the effects' state as the real frame ran them; ours meanwhile */
 } g_ip;
 
-static void ip_flush(void) {   /* the ring's bytes since src0 into ip_buf, before the ring starts again */
-    if (!g_ip.rec || g_ip.over || vbuf_pos <= g_ip.src0) { g_ip.src0 = vbuf_pos; return; }
-    UINT len = vbuf_pos - g_ip.src0;
-    if (g_ip.dst0 + len > IP_BYTES) { g_ip.over = 1; return; }
-    D3D11_BOX b = {g_ip.src0, 0, 0, vbuf_pos, 1, 1};
-    ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)g_ip.vb, 0, g_ip.dst0, 0, 0, (ID3D11Resource *)vbuf, 0, &b);
-    g_ip.dst0 += len; g_ip.src0 = vbuf_pos; g_ip.end = g_ip.dst0;
+static void ip_flush(void) {   /* the rings' bytes since src0 into ours, before the rings start again */
+    if (!g_ip.rec || g_ip.over) { g_ip.src0 = vbuf_pos; g_ip.isrc0 = ibuf_pos; return; }
+    UINT len = vbuf_pos > g_ip.src0 ? vbuf_pos - g_ip.src0 : 0, il = ibuf_pos > g_ip.isrc0 ? ibuf_pos - g_ip.isrc0 : 0;
+    if (g_ip.dst0 + len > IP_BYTES || g_ip.idst0 + il > IP_IBYTES) { g_ip.over = 1; return; }
+    D3D11_BOX b = {g_ip.src0, 0, 0, g_ip.src0 + len, 1, 1}, ib = {g_ip.isrc0, 0, 0, g_ip.isrc0 + il, 1, 1};
+    if (len) ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)g_ip.vb, 0, g_ip.dst0, 0, 0, (ID3D11Resource *)vbuf, 0, &b);
+    if (il) ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)g_ip.ib, 0, g_ip.idst0, 0, 0, (ID3D11Resource *)ibuf, 0, &ib);
+    g_ip.dst0 += len; g_ip.src0 = vbuf_pos; g_ip.idst0 += il; g_ip.isrc0 = ibuf_pos;
 }
-static void ip_wrap(void) { ip_flush(); g_ip.src0 = 0; }
+static void ip_wrap(void) { ip_flush(); g_ip.src0 = g_ip.isrc0 = 0; }
 
 static int ip_init(void) {
     if (g_ip.vb) return 1;
     if (g_ip.failed) return 0;
     g_ip.failed = 1;
-    g_ip.op = malloc(IP_MAX_OP * sizeof *g_ip.op); g_ip.vc = malloc(IP_MAX_OP * sizeof *g_ip.vc); g_ip.pc = malloc(IP_MAX_OP * sizeof *g_ip.pc);
-    g_ip.pos = malloc(IP_MAX_V * sizeof *g_ip.pos); g_ip.mid = malloc(IP_MAX_V * sizeof *g_ip.mid);
-    if (!g_ip.op || !g_ip.vc || !g_ip.pc || !g_ip.pos || !g_ip.mid) return 0;
-    D3D11_BUFFER_DESC bd = {IP_BYTES, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER, 0, 0, 0};
+    g_ip.op = malloc(IP_MAX_OP * sizeof *g_ip.op); g_ip.st = malloc(IP_MAX_OP * sizeof *g_ip.st); g_ip.vc = malloc(IP_MAX_OP * sizeof *g_ip.vc); g_ip.pc = malloc(IP_MAX_OP * sizeof *g_ip.pc);
+    g_ip.pos = malloc(IP_MAX_V * sizeof *g_ip.pos);
+    if (!g_ip.op || !g_ip.st || !g_ip.vc || !g_ip.pc || !g_ip.pos) return 0;
+    D3D11_BUFFER_DESC bd = {IP_BYTES, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
     if (FAILED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_ip.vb))) return 0;
-    bd.ByteWidth = (UINT)(IP_MAX_V * 16); bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    bd.ByteWidth = IP_IBYTES; bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    if (FAILED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_ip.ib))) return 0;
+    bd.ByteWidth = (UINT)(IP_MAX_V * 16); bd.BindFlags = D3D11_BIND_VERTEX_BUFFER; bd.Usage = D3D11_USAGE_DYNAMIC; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_ip.pb))) return 0;
-    /* the game's vertex shader with the position from a second stream */
+    bd.ByteWidth = 16; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.Usage = D3D11_USAGE_DEFAULT; bd.CPUAccessFlags = 0;
+    if (FAILED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_ip.tb))) return 0;
+    /* the game's vertex shader with the position between the last frame's (a second stream) and this one's */
     char src[4096];
     const char *a = strstr(vs_src, "float4 a0:A0;"), *p = strstr(vs_src, "float4 p = i.a0;");
     if (!a || !p) return 0;
-    snprintf(src, sizeof src, "%.*sfloat4 mp:P; %.*sfloat4 p = i.mp;%s", (int)(a - vs_src), vs_src, (int)(p - a), a,
+    snprintf(src, sizeof src, "cbuffer IpT : register(b1) { float4 ipt; };\n%.*sfloat4 mp:P; %.*sfloat4 p = float4(i.mp.xyz + ipt.x * (i.a0.xyz - i.mp.xyz), i.a0.w);%s", (int)(a - vs_src), vs_src, (int)(p - a), a,
              p + strlen("float4 p = i.a0;"));
     ID3DBlob *b = compile(src, "vs_5_0");
     if (!b) return 0;
@@ -6046,20 +6404,32 @@ static void ip_rec_core(Surface *rt, int topo, const KVertex *v, uint32_t nv, ui
                         ID3D11PixelShader *ps, ID3D11ShaderResourceView *const srv[4], ID3D11SamplerState *const smp[4], void *bs, uint32_t blend_color,
                         void *ds, UINT sref, void *rs, const VSConst *vc, const PSConst *pc) {
     if (!g_ip.rec || g_ip.over || !rt || rt->w != 640 || rt->h != 480) return;
-    if (g_ip.n == IP_MAX_OP) { g_ip.over = 1; return; }
-    INT delta = (INT)g_ip.dst0 - (INT)g_ip.src0;              /* both are whole vertices */
-    INT b = base + delta / (INT)sizeof(KVertex);
-    if (b < 0 || (UINT)b + nv > IP_MAX_V || (INT)vbuf_pos + delta > (INT)IP_BYTES) { g_ip.over = 1; return; }
-    IpOp *o = &g_ip.op[g_ip.n++];
-    o->rt = rt; o->clear = 0; o->has_z = has_z; o->has_mat = has_mat; o->topo = topo; o->mv0 = mv0;
-    o->persp = vc->M[12] * vc->M[12] + vc->M[13] * vc->M[13] + vc->M[14] * vc->M[14] > 1e-12f;
-    o->first = first + delta / 4; o->base = b; o->ni = ni; o->nv = nv;
-    o->ps = ps; o->bs = bs; o->ds = ds; o->rs = rs; o->blend_color = blend_color; o->sref = sref;
-    for (int i = 0; i < 4; i++) { o->srv[i] = srv[i]; o->smp[i] = smp[i]; if (o->srv[i]) ID3D11ShaderResourceView_AddRef(o->srv[i]); }
+    if (g_ip.n == IP_MAX_OP || g_ip.nst == IP_MAX_OP) { g_ip.over = 1; return; }
+    INT delta = ((INT)g_ip.dst0 - (INT)g_ip.src0) / (INT)sizeof(KVertex), id = ((INT)g_ip.idst0 - (INT)g_ip.isrc0) / 4;   /* from the rings to ours */
+    INT b = base + delta;
+    if (b < 0 || (UINT)b + nv > IP_MAX_V || (INT)ibuf_pos / 4 + id > (INT)(IP_IBYTES / 4)) { g_ip.over = 1; return; }
+    IpStrip *q = &g_ip.st[g_ip.nst++];
+    q->rt = rt; q->mv0 = mv0; q->base = b; q->nv = nv;
+    q->persp = vc->M[12] * vc->M[12] + vc->M[13] * vc->M[13] + vc->M[14] * vc->M[14] > 1e-12f;
+    for (uint32_t i = 0; i < nv; i++) memcpy(g_ip.pos[b + i], v[i].a[0], 16);
     if (!g_ip.nvc || memcmp(&g_ip.vc[g_ip.nvc - 1], vc, sizeof *vc)) g_ip.vc[g_ip.nvc++] = *vc;
     if (!g_ip.npc || memcmp(&g_ip.pc[g_ip.npc - 1], pc, sizeof *pc)) g_ip.pc[g_ip.npc++] = *pc;
+    IpOp *o = g_ip.n ? &g_ip.op[g_ip.n - 1] : NULL;
+    if (o && !o->clear && o->rt == rt && o->has_z == has_z && o->has_mat == has_mat && o->topo == topo && o->ps == ps && o->bs == bs && o->ds == ds && o->rs == rs &&
+        o->blend_color == blend_color && o->sref == sref && o->vc == (int)g_ip.nvc - 1 && o->pc == (int)g_ip.npc - 1 && o->base == delta && o->first + o->ni == first + (UINT)id &&
+        !memcmp(o->srv, srv, sizeof o->srv) && !memcmp(o->smp, smp, sizeof o->smp)) { o->ni += ni; o->nv += nv; return; }
+    o = &g_ip.op[g_ip.n++];
+    o->rt = rt; o->clear = 0; o->has_z = has_z; o->has_mat = has_mat; o->topo = topo;
+    o->first = first + (UINT)id; o->base = delta; o->ni = ni; o->nv = nv;
+    o->ps = ps; o->bs = bs; o->ds = ds; o->rs = rs; o->blend_color = blend_color; o->sref = sref;
+    static ID3D11ShaderResourceView *held[4];                 /* a reference for each run of draws with the same texture, not for each draw */
+    if (g_ip.n == 1 || !g_ip.nref) { memset(held, 0, sizeof held); g_ip.nref = 1; }
+    o->own = 0;
+    for (int i = 0; i < 4; i++) {
+        o->srv[i] = srv[i]; o->smp[i] = smp[i];
+        if (srv[i] && srv[i] != held[i]) { ID3D11ShaderResourceView_AddRef(srv[i]); held[i] = srv[i]; o->own |= 1u << i; }
+    }
     o->vc = (int)g_ip.nvc - 1; o->pc = (int)g_ip.npc - 1;
-    for (uint32_t i = 0; i < nv; i++) memcpy(g_ip.pos[b + i], v[i].a[0], 16);
 }
 static void ip_rec_draw(int topo, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, int mv0) {
     if (!g_ip.rec) return;
@@ -6117,23 +6487,25 @@ static void ip_targets(const Surface *src) {   /* a surface and a depth like the
     zs_make(&g_ip.z, src->hw, src->hh);
 }
 
-/* Our frame at time t (0 the last frame, 1 this one) into out, or into vk_present.c's picture when out is NULL. 0: not made;
- * g_ip.same: a cut, the real frame was drawn. */
-static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
-    float A[9], b[3]; const float (*pq)[4] = NULL;
-    int hist = mv_interp(A, b, &pq);
+/* Once a frame, for all pictures made from it: where every vertex was in the last frame, into g_ip.pb. The shader puts it between there and
+ * here. A cut (no last frame, or a camera that jumped so that hardly a strip found its partner): its own place, g_ip.same. */
+static void ip_prev_part(void *arg, int part, int parts);
+typedef struct { Surface *s; float A[9], b[3]; const float (*pq)[4]; float (*out)[4]; int same; volatile LONG moved, still; } IpPrev;
+static int ip_prev(Surface *s) {
+    IpPrev j = { s };
+    int hist = mv_interp(j.A, j.b, &j.pq); const float (*pq)[4] = j.pq;
     static int same_env = -1;
     if (same_env < 0) { const char *e = getenv("GT_IPSAME"); same_env = e && *e == '1'; }   /* debug: nothing moves, ours must equal the real frame */
-    /* A cut (no last frame, or a camera that jumped so that hardly a strip found its partner): the real frame twice */
-    uint32_t nm = 0, nv = 0;
-    if (hist)
-        for (uint32_t i = 0; i < g_ip.n; i++) {
-            const IpOp *o = &g_ip.op[i];
-            if (o->clear || o->rt != s || !o->persp || o->mv0 < 0) continue;
-            for (uint32_t k = 0; k < o->nv; k++) { nv++; nm += pq[o->mv0 + k][3] == 1; }
-        }
+    uint32_t nm = 0, nv = 0, top = 0;
+    for (uint32_t i = 0; i < g_ip.nst; i++) {
+        const IpStrip *o = &g_ip.st[i];
+        if (o->rt != s) continue;
+        if ((uint32_t)o->base + o->nv > top) top = (uint32_t)o->base + o->nv;
+        if (!hist || !o->persp || o->mv0 < 0) continue;
+        nv += o->nv; if (pq[o->mv0][3] == 1) nm += o->nv;      /* a strip has its partner as a whole */
+    }
     int same = same_env || !hist || nm * 4 < nv;
-    g_ip.same = same;
+    g_ip.same = same; g_ip.top = top;
     if (same) g_ip.cuts++;
     {
         static int lg = -1;
@@ -6141,40 +6513,22 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
         if (lg && same) LOG("[ip] f%u: the real frame again (last frame %d, %u of %u vertices matched, camera move %.2f turn %.2f)\n", frame_no, hist, nm, nv,
                             g_mv.st.cam_move, g_mv.st.cam_turn);
     }
-    ip_targets(s);
-    if (!g_ip.s.rtv || !g_ip.z.dsv) return 0;
-    g_ip.s.w = s->w; g_ip.s.h = s->h; g_ip.s.k = s->k; g_ip.s.hw = s->hw; g_ip.s.hh = s->hh;
-    /* the vertices at time t: from where they were in the last frame toward here */
-    uint32_t top = 0;
-    for (uint32_t i = 0; i < g_ip.n; i++) {
-        const IpOp *o = &g_ip.op[i];
-        if (o->clear || o->rt != s) continue;
-        for (uint32_t k = 0; k < o->nv; k++) {
-            const float *p = g_ip.pos[o->base + k]; float *m = g_ip.mid[o->base + k];
-            if (!o->persp || same) { memcpy(m, p, 16); continue; }
-            m[3] = p[3];
-            if (o->mv0 >= 0 && pq[o->mv0 + k][3] > 0) {   /* between its two places in view space */
-                const float *e = pq[o->mv0 + k];
-                for (int c = 0; c < 3; c++) m[c] = e[c] + t * (p[c] - e[c]);
-                if (e[3] == 1) g_ip.moved++; else g_ip.still++;
-                continue;
-            }
-            g_ip.still++;   /* not in mvec.c (glows, smoke, late particles): the camera only */
-            float e[3];
-            for (int c = 0; c < 3; c++) e[c] = A[c * 3] * p[0] + A[c * 3 + 1] * p[1] + A[c * 3 + 2] * p[2] + b[c];
-            for (int c = 0; c < 3; c++) m[c] = e[c] + t * (p[c] - e[c]);
-        }
-        if ((uint32_t)o->base + o->nv > top) top = (uint32_t)o->base + o->nv;
-    }
     if (!top) return 0;
+    if (same && g_ip.multi && !same_env) return 1;             /* ip_on_flip shows the real frame itself */
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_ip.pb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
+    j.out = m.pData; j.same = same;
+    par_run(ip_prev_part, &j, 8);
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_ip.pb, 0);
+    g_ip.moved += j.moved; g_ip.still += j.still;
     {   /* GT_IPLOG=3: large meshes (HD models): how each found its place in the last frame (debug) */
         static int lg3 = -1; static uint32_t c3[4]; static uint32_t last3;
         if (lg3 < 0) { const char *e = getenv("GT_IPLOG"); lg3 = e && atoi(e) == 3; }
         if (lg3 && hist && !same && last3 != frame_no) {
             last3 = frame_no;
-            for (uint32_t i = 0; i < g_ip.n; i++) {
-                const IpOp *o = &g_ip.op[i];
-                if (o->clear || o->rt != s || o->nv < 8000) continue;
+            for (uint32_t i = 0; i < g_ip.nst; i++) {
+                const IpStrip *o = &g_ip.st[i];
+                if (o->rt != s || o->nv < 8000) continue;
                 int how = o->mv0 < 0 ? 0 : (int)pq[o->mv0][3];
                 c3[how & 3]++;
                 if (how != 1) LOG("[ip3] f%u op %u nv %u: %s, persp %d\n", frame_no, i, o->nv, how == 0 ? "not in mvec" : "no partner, camera only", o->persp);
@@ -6187,9 +6541,9 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
         if (lg2 < 0) { const char *e = getenv("GT_IPLOG"); lg2 = e && atoi(e) == 2; }
         if (lg2 && hist && !same && frame_no % 30 == 0) {
             int shown = 0;
-            for (uint32_t i = 0; i < g_ip.n && shown < 40; i++) {
-                const IpOp *o = &g_ip.op[i];
-                if (o->clear || o->rt != s || !o->persp || o->mv0 < 0) continue;
+            for (uint32_t i = 0; i < g_ip.nst && shown < 40; i++) {
+                const IpStrip *o = &g_ip.st[i];
+                if (o->rt != s || !o->persp || o->mv0 < 0) continue;
                 float big = 0; int n1 = 0, n2 = 0;
                 for (uint32_t k = 0; k < o->nv; k++) {
                     const float *p = g_ip.pos[o->base + k], *e = pq[o->mv0 + k];
@@ -6197,7 +6551,7 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
                     float d = sqrtf((p[0] - e[0]) * (p[0] - e[0]) + (p[1] - e[1]) * (p[1] - e[1]) + (p[2] - e[2]) * (p[2] - e[2]));
                     if (d > big) big = d;
                 }
-                if (big > 1.5f) { shown++; LOG("[ip2] f%u op %u nv %u ni %u matched %d camera %d: biggest move %.2f, srv %p, view %.1f %.1f %.1f\n", frame_no, i, o->nv, o->ni, n1, n2, big, (void *)o->srv[0],
+                if (big > 1.5f) { shown++; LOG("[ip2] f%u op %u nv %u matched %d camera %d: biggest move %.2f, view %.1f %.1f %.1f\n", frame_no, i, o->nv, n1, n2, big,
                                              g_ip.pos[o->base][0], g_ip.pos[o->base][1], g_ip.pos[o->base][2]); }
             }
         }
@@ -6207,9 +6561,9 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
         if (lg < 0) lg = getenv("GT_IPLOG") != NULL;
         if (lg && hist && !same) {
             double dm = 0; uint32_t nm = 0, nmax = 0; float big = 0;
-            for (uint32_t i = 0; i < g_ip.n; i++) {
-                const IpOp *o = &g_ip.op[i];
-                if (o->clear || o->rt != s || !o->persp || o->mv0 < 0) continue;
+            for (uint32_t i = 0; i < g_ip.nst; i++) {
+                const IpStrip *o = &g_ip.st[i];
+                if (o->rt != s || !o->persp || o->mv0 < 0) continue;
                 for (uint32_t k = 0; k < o->nv; k++) {
                     const float *p = g_ip.pos[o->base + k], *e = pq[o->mv0 + k];
                     if (e[3] != 1) continue;
@@ -6218,11 +6572,44 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
                 }
             }
             LOG("[ip] f%u vkp %u: %u ops, %u matched vertices, mean move %.3f, biggest %.2f, %u over 8; camera move %.2f turn %.2f\n", frame_no,
-                g_ip.frames, g_ip.n, nm, nm ? dm / nm : 0.0, big, nmax, g_mv.st.cam_move, g_mv.st.cam_turn);
+                g_ip.frames, g_ip.nst, nm, nm ? dm / nm : 0.0, big, nmax, g_mv.st.cam_move, g_mv.st.cam_turn);
         }
     }
-    D3D11_BOX box = {0, 0, 0, top * 16, 1, 1};
-    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ip.pb, 0, &box, g_ip.mid, 0, 0);
+    return 1;
+}
+static void ip_prev_part(void *arg, int part, int parts) {
+    IpPrev *j = arg; LONG moved = 0, still = 0; const float *A = j->A, *b = j->b;
+    uint32_t i0 = (uint32_t)((uint64_t)g_ip.nst * part / parts), i1 = (uint32_t)((uint64_t)g_ip.nst * (part + 1) / parts);
+    for (uint32_t i = i0; i < i1; i++) {
+        const IpStrip *o = &g_ip.st[i];
+        if (o->rt != j->s) continue;
+        const float (*p)[4] = (const float (*)[4])&g_ip.pos[o->base]; float (*m)[4] = &j->out[o->base];
+        if (!o->persp || j->same) { memcpy(m, p, (size_t)o->nv * 16); continue; }
+        if (o->mv0 >= 0 && j->pq[o->mv0][3] > 0) {            /* its place in the last frame's view space */
+            memcpy(m, &j->pq[o->mv0], (size_t)o->nv * 16);
+            if (j->pq[o->mv0][3] == 1) moved += (LONG)o->nv; else still += (LONG)o->nv;
+            continue;
+        }
+        still += (LONG)o->nv;                                 /* not in mvec.c (glows, smoke, late particles): the camera only */
+        for (uint32_t k = 0; k < o->nv; k++) {
+            float e[4];
+            for (int c = 0; c < 3; c++) e[c] = A[c * 3] * p[k][0] + A[c * 3 + 1] * p[k][1] + A[c * 3 + 2] * p[k][2] + b[c];
+            e[3] = 2; memcpy(m[k], e, 16);
+        }
+    }
+    __atomic_add_fetch(&j->moved, moved, __ATOMIC_RELAXED); __atomic_add_fetch(&j->still, still, __ATOMIC_RELAXED);
+}
+
+/* Our frame at time t (0 the last frame, 1 this one) into out, or into vk_present.c's picture when out is NULL. 0: not made;
+ * g_ip.same: a cut, the real frame was drawn (GT_FG=3: not drawn, the caller shows the real one). */
+static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
+    if (!g_ip.ready) { g_ip.ready = 1; g_ip.top = 0; if (!ip_prev(s)) g_ip.top = 0; }
+    if (!g_ip.top || (g_ip.same && g_ip.multi && !getenv("GT_IPSAME"))) return 0;
+    ip_targets(s);
+    if (!g_ip.s.rtv || !g_ip.z.dsv) return 0;
+    g_ip.s.w = s->w; g_ip.s.h = s->h; g_ip.s.k = s->k; g_ip.s.hw = s->hw; g_ip.s.hh = s->hh;
+    const float tc[4] = { t, 0, 0, 0 };
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ip.tb, 0, NULL, tc, 0, 0);
 
     dc_gen++;
     int has_z = -1, has_mat = -1, vc = -1, pc = -1, topo = -1, bound = 0;
@@ -6247,9 +6634,10 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
             ID3D11Buffer *vbs[2] = {g_ip.vb, g_ip.pb};
             ID3D11DeviceContext_IASetInputLayout(ctx, g_ip.il);
             ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 2, vbs, strides, offs);
-            ID3D11DeviceContext_IASetIndexBuffer(ctx, g_ip.vb, DXGI_FORMAT_R32_UINT, 0);
+            ID3D11DeviceContext_IASetIndexBuffer(ctx, g_ip.ib, DXGI_FORMAT_R32_UINT, 0);
             ID3D11DeviceContext_VSSetShader(ctx, g_ip.vs, NULL, 0);
             ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
+            ID3D11DeviceContext_VSSetConstantBuffers(ctx, 1, 1, &g_ip.tb);
             ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &ps_cb);
             D3D11_VIEWPORT vp = {0, 0, (float)s->hw, (float)s->hh, 0, 1};
             ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
@@ -6347,10 +6735,10 @@ static void ip_on_flip(Surface *s) {
             int ok = s && !g_ip.over && !vkp_fg_mid() && ip_draw_frame(s, 0.5f, NULL);
             if (ok) { vkp_ip_ready(); g_ip.made++; } else g_ip.skipped++;
         }
-        for (uint32_t i = 0; i < g_ip.n; i++) for (int k = 0; k < 4; k++) if (g_ip.op[i].srv[k]) ID3D11ShaderResourceView_Release(g_ip.op[i].srv[k]);
+        for (uint32_t i = 0; i < g_ip.n; i++) for (int k = 0; k < 4; k++) if (g_ip.op[i].own >> k & 1) ID3D11ShaderResourceView_Release(g_ip.op[i].srv[k]);
         if (++g_ip.frames % 300 == 0) {
-            LOG("[ip] of the last 300 frames %d made (%d after a cut: the real one again), %d not; %u draws, vertices moved with their strip %.0f%%%s\n",
-                g_ip.made, g_ip.cuts, g_ip.skipped, g_ip.n, g_ip.moved + g_ip.still ? 100.0 * g_ip.moved / (double)(g_ip.moved + g_ip.still) : 0.0,
+            LOG("[ip] of the last 300 frames %d made (%d after a cut: the real one again), %d not; %u draws of %u, vertices moved with their strip %.0f%%%s\n",
+                g_ip.made, g_ip.cuts, g_ip.skipped, g_ip.n, g_ip.nst, g_ip.moved + g_ip.still ? 100.0 * g_ip.moved / (double)(g_ip.moved + g_ip.still) : 0.0,
                 g_ip.multi ? "; screen rate" : "");
 #ifdef _WIN32
             if (g_ip.multi) {
@@ -6370,7 +6758,7 @@ static void ip_on_flip(Surface *s) {
         }
     }
     /* the next frame */
-    g_ip.n = g_ip.nvc = g_ip.npc = 0; g_ip.over = 0; g_ip.dst0 = g_ip.end = 0; g_ip.src0 = vbuf_pos;
+    g_ip.n = g_ip.nvc = g_ip.npc = 0; g_ip.over = 0; g_ip.ready = g_ip.nref = 0; g_ip.nst = 0; g_ip.dst0 = g_ip.idst0 = 0; g_ip.src0 = vbuf_pos; g_ip.isrc0 = ibuf_pos;
     {   /* GT_FG=3 needs a screen faster than 72 Hz: at 60 every picture would be ours, a frame late */
         static int hz, tick;
         if (tick++ % 120 == 0) hz = display_hz();
@@ -6658,6 +7046,7 @@ static void cycle_tick(void) {
 }
 
 static void flip_impl(uint32_t addr) {
+    (void)ctx;                                                 /* the held draws */
     if (!ready()) return;
     frame_no++;
     cycle_tick();
@@ -6710,7 +7099,7 @@ static void flip_impl(uint32_t addr) {
     { static int lg3 = -1; if (lg3 < 0) lg3 = getenv("GT_GORELOG") != NULL;
       if (lg3 && frame_no % 10 == 0 && gore_any()) LOG("[gore] f%u: %d stains, %d spots, %d drops, done %d after %d of %d 3D draws (2D draw of %u vertices), biggest %d, same target %d, eye %.1f %.1f %.1f\n", frame_no, g_stain_n, g_spot_n, g_drop_live,
           g_st.done, g_st.at, g_st.persp, g_st.nv2d, g_st.best_nv, scene == g_st.rt, stain_f32(0xBEB614u), stain_f32(0xBEB618u), stain_f32(0xBEB61Cu)); }
-    if (gore_any() && !g_st.done && g_st.frame + 1 == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
+    if ((gore_any() || weather_kind()) && !g_st.done && g_st.frame + 1 == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
     fx_on_flip(scene);
     up_on_flip();
     mv_on_flip(s);
@@ -6800,9 +7189,9 @@ static void flip_impl(uint32_t addr) {
         DWORD t = GetTickCount();
         int ne = 0;   /* live enemy slots (0xBD4D80, stride 0x394) */
         for (int k = 0; k < 64; k++) ne += RD32(0xBD4D80u + k * 0x394u) != 0;
-        LOG("[gpu] per frame: draws %u verts %u, tex memo %u hashed %u (%u KB) new %u, enemies %d\n", st_draws / 300,
+        LOG("[gpu] per frame: draws %u in %u again %u verts %u, tex memo %u hashed %u (%u KB) new %u, enemies %d\n", st_draws / 300, st_sent / 300, st_again / 300,
             st_verts / 300, st_memo / 300, st_hash / 300, st_hashkb / 300, st_miss / 300, ne);
-        st_memo = st_hash = st_hashkb = st_miss = st_draws = st_verts = 0;
+        st_memo = st_hash = st_hashkb = st_miss = st_again = st_sent = st_draws = st_verts = 0;
         LOG("[gpu] frame %u: %.1f fps (%d pixel shaders, %d render targets)\n", frame_no,
             t0 ? 300000.0 / (double)(t - t0) : 0.0, n_ps, n_rts);
         t0 = t;
@@ -6818,6 +7207,7 @@ static uint32_t ov_w, ov_h, ov_last_frames;
 static uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
 static void vblank_impl(void) {
+    (void)ctx;
     NvOverlay o;
     if (!nv2a_overlay(&o)) return;
     if (GetTickCount() - last_flip_tick < 250) {             /* 3D frames own the screen */
@@ -6936,7 +7326,7 @@ void gpu_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint
     FT_LOCKED(1, draw_impl(topo, v, nv, idx, ni));
 }
 void gpu_clear(uint32_t flags) {
-    FT_LOCKED(1, clear_impl(flags));
+    FT_LOCKED(1, (again.ok = 0, clear_impl(flags)));
 }
 
 /* ---- HD player models (hdmesh.c) ---- */
@@ -6960,13 +7350,13 @@ void *gpu_hdm_texture(const char *png, const char *key) {
 static void hdm_draw_impl(const uint32_t *kreg, void *tex, void *nrm, void *orm, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
     static uint32_t save[0x800];
     memcpy(save, g_kreg, sizeof save);
-    memcpy(g_kreg, kreg, sizeof save);
+    memcpy(g_kreg, kreg, sizeof save); g_kreg_gen++;
     KREG(K_CULL_EN) = 0;                 /* the mesh is closed; the winding of the mirrored export is not the game's */
     KREG(K_TEXMAT_EN) = 0;               /* its UVs are final */
     hdm_tex = tex; hdm_nrm = nrm; hdm_orm = orm;
     draw_impl(KTOPO_TRIS, v, nv, idx, ni);
     hdm_tex = hdm_nrm = hdm_orm = NULL;
-    memcpy(g_kreg, save, sizeof save);
+    memcpy(g_kreg, save, sizeof save); g_kreg_gen++;
 }
 void gpu_hdm_draw(const uint32_t *kreg, void *tex, void *nrm, void *orm, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
     FT_LOCKED(1, hdm_draw_impl(kreg, tex, nrm, orm, v, nv, idx, ni));

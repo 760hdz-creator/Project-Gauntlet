@@ -5430,3 +5430,203 @@ Builds: `out/gauntlet_hd.exe` (= `out/gauntlet.exe`) and `out/launcher_new.exe` 
 - The disc image is no longer in the repo root: `game/` is the only extracted copy here. Never delete it.
 - CLEANUP 12-26 (user said yes): 411 GB of `out/` deleted: all `shots_*`, `share_1221`, `share_1224`, the old textures zip in `share_new`, `bk_game_1226*`, `bk_models_1226*`, `inst_test`, `launch_chr`, old test exes. List: `out/cleanup_1226.txt`.
   Older entries still name them. Model backup that is left: `out/models_pre`. Test runs write up to 2 GB of pictures each: delete `out/shots_*` after looking at them.
+
+## 2026-12-27: TRAILER for v0.2.22
+
+Made from the user's clips and song: `Videos/Project Gauntlet/Project_Gauntlet_Trailer_v0.2.22.mp4` (1080p60, 71.6 s). Not uploaded anywhere. Hero pictures: `out/input_face.txt` with GT_SCALE=4 (GT_SCALE=1 renders at 480 lines and looks blocky) and GT_HUDSHOW=0. The README has the trailer at the top (pushed): GitLab project upload (1080p60, 49 MB) for GitLab and the forge, GitHub user attachment (1080p30, under the free plan's 10 MB) for GitHub. HDR recordings of the game: the file says full range but holds limited range (black = 64), so use setparams=range=tv first, or it looks washed out. Then undo the game's HDR step exactly: paper white 320 nits, 2.2 curve, highlights to 400 with knee 0.55 (numbers are in the [hdr] log line).
+
+## 2026-12-27 (later): README trailer, YouTube, Reddit, art folders. RESUME HERE
+- README trailer is live on GitLab, forge and GitHub (commit d1e78e6), checked playing on all three. GitHub only plays a bare user-attachments link alone on its line; a <video> tag there fails. GitLab shows that link as text under its player (no way found to hide it).
+- YouTube (8Gram Labs channel): the user PUBLISHED the full-quality trailer on 2026-12-27: https://youtu.be/1hJdTl9Dubc (Public, 3 views when checked). The small draft is gone from the list. Not checked: how the AI use question was answered, and whether the one-time verification that makes links clickable was done.
+  - Text and thumbnail: %USERPROFILE%\Videos\Project Gauntlet (YouTube_text.txt, Trailer_thumbnail.jpg, the trailer).
+- Reddit: post text was given in chat; the user posts it. Not known if posted. Idea offered: a vertical YouTube Short from the old-vs-new heroes.
+- Concept art of our HD characters (44 sheets + poster): %USERPROFILE%\Pictures\Project Gauntlet\HD character concept art. Only one sheet each for Minotaur (blue), Jackal (blue), Tigress (red), Medusa.
+- Comparison pictures: %USERPROFILE%\Pictures\Project Gauntlet\Comparisons. The user remembered a "size comparison" picture; two candidates sent, not confirmed. A height line-up does not exist; offered to make one.
+- Trailer scripts, segments and web copies: out/trailer (were in the temp folder; paths inside the scripts follow their own folder where they use __file__, check cut.py / join.py before a rerun).
+- Open, no action asked: secret character level sync, blood puddle flicker, short online de-syncs, full gt_hdget.py --textures test once Drive's limit is over.
+
+## 2026-12-27 (afternoon): LIVING FOG + WEATHER. NOT committed, NOT installed. Test exe `out/gauntlet_fog.exe`
+- GT_FOG=3 "Living" (Light and Strong are as before): `runtime/src/fogsim.c`, a 128 x 128 grid of one unit around the players (wind, how far the air was carried, how much mist). Heroes, monsters, bosses, shots,
+  hits and deaths push it; paths close in a few seconds. fx_fog_live uploads it (t3 of pass 7). The mist has its own pale colour: in the colour of the floor it could not be seen however thick it was.
+  GT_FOGLIVE percent = how much things push. Cost 0.1 to 0.25 ms CPU. Only reads game memory.
+- GT_WEATHER=1 subtle, 2 strong: `runtime/src/weather.c`, level table (rain, storm with sheet lightning, snow, blizzard, dust); no weather in halls, caves, the Tower. Drawn with the blood drops (wx_draw), so it is
+  depth-tested, stands still in pause, works without lighting. GT_WEATHERKIND=1..5 forces a kind, GT_WEATHERLOG=1.
+- Rows: Recomp Settings > Effects, launcher Effects page (setup.cpp), recomplauncher.json.
+- Seen in game: A1 B1 C1 C2 D1 D4 G1 G2 G3 H1 I1 I2 I3 I4 K2 K3 K4. Set but not seen: K1. C4 is a closed temple: dry. The black smudge on the K2 boat is its own funnel smoke (old build too). User settings (GT_FX=3 GT_FG=3 GT_FSR=9 zoom 130): 60 fps, 0 FATAL. GT_FOG=2 old against new: within noise in the Tower (levels: by reading the code only).
+- A5 (Chimera) is seen from far away: its rain is twice as big (S in weather_make). A2 seen dry.
+- A5 also seen with living fog; the white glare there is the arena's own lightning (same in the old build).
+- wxrun.sh takes the level letter from the tag: a tag must start with it, or the walk never starts.
+- Menu path tested: in-game rows and launcher combos both write GT_FOG / GT_WEATHER to settings.ini and the game follows at once.
+- Shelter: see the next section (roofs).
+- NOT tested: generated frames looked at (GT_FG=3 ran, pictures are of real frames), several players, netplay, HDR screen, Android / Linux game run. Lightning (G1) and weather with GT_FX=0 were seen in pictures.
+- Test route: `out/input_s20.txt` (level after about 50 s; hold B skips the movies), later pads need GT_UNLOCK=<pad>. Scripts `out/fogrun.sh`, `out/wxrun.sh`.
+- For a release: README rows for both, new pictures, `git add` fogsim.c/h and weather.c/h BEFORE packaging (package.py takes tracked files only), or the player's build fails.
+
+## 2026-12-27 (later): ROOFS, ASH AND SMOKE, ARENA CAMERA. NOT committed. INSTALLED 12-27 in the user's game (gauntlet.exe from `out/gauntlet_fog.exe`, launcher.exe = `out/launcher_new.exe`, tools/gt_hdget.py; old ones: `*.bak-2026-12-27`)
+- ROOFS: wx_cap_draw (gpu_d3d11.c) hands an eighth of each frame's level draws to weather_roof_tri (weather.c): the highest level surface over each half unit of ground, valid after two equal scans (a boss that
+  walks leaves no dry trail). Drops below it, or behind it on the way they came, are left out. Under 1 ms a frame, usually 0.3. GT_WEATHERROOF=0 off, 2 = kept-off drops in magenta. Only what the game has drawn is
+  known: a roof never on the screen keeps nothing off. Not for ash, dust, and the cavern I5.
+- ASH (kind 6): B4 B5 B6 F1 F2: grey flakes, embers that rise, clouds of smoke (stain shader kind 6). Snow added in I5. B1 is a green valley: rain stays. B2 and B3 start in mossy caves without lava: no weather (only the starts were seen).
+- ARENA CAMERA (older bug, also for blood, fog, ray tracing): boss arenas do not use render camera 0 (it stays where the level began). The camera really drawn with is 0xBA7F20 (rows; eye 0xBA7F50, written by 94850).
+  view_cam() is used everywhere in gpu_d3d11.c now. Checked: same bits as camera 0 in A1 after the opening flight. invui.c (radar) still reads camera 0.
+- Seen: A1 A5 B4 B5 B6 D4 F1 G2 I1 I2 I3 I4 I5 K3. F1 needs GT_RUNES=FFFF GT_SHARDS=7FE and no GT_UNLOCK. F2 not seen (pad 601 does not open that way). User settings in A5: 60 fps, 0 FATAL.
+
+## ROLLBACK NETPLAY: research and plan (2026-12-27), nothing built
+- sabishii-bit/Gauntlet-Dark-Legacy-PC-Port (GPL-3: ideas only, no code) has real rollback. It is an engine rewrite, so it copies its scene objects. Every peer simulates everything; packets carry inputs only.
+  16 kept states; at most 8 predicted ticks, then it waits; a missing pad = the last held buttons, never a repeated press; local delay 0 to 4 ticks by ping (20 / 40 / 70 / 105 ms); inputs resent until acknowledged;
+  sticks rounded so that predictions come true; sounds go through a ledger, so a replay does not play them twice; saves and level changes only on confirmed ticks; state hash every 30 ticks; a peer that is lost or late
+  reloads the stage and replays the recorded inputs; relay + code for the connection.
+- meathax/gauntletdarkleg: lockstep with input delay (as ours), no rollback.
+- OURS, measured in A1 (GT_DET=1): 1.1 to 1.2 MB of the 64 MB RAM change a frame (about 290 pages), 3.3 MB over 8 frames. Little data; the cost of saving is not known yet.
+  To save besides RAM: the used part of the guest threads' host stacks (fibers: registers and locals live there), and the runtime's own state (sched, kernel objects, files, dsound, item wheel).
+- One tick without drawing or sound: 4 to 4.9 ms CPU in A1, one player (upper limit: waits may be in it). The frame's own tick and the drawing need their share of 16.7 ms too, so expect about 2 replayed ticks a frame,
+  fewer with four players or heavy graphics. 8 would take 32 to 39 ms. Choose the input delay so that replays stay short, or make the tick cheaper.
+- NOT measured: how to find the changed pages. The RAM is a section mapped twice; Windows write-watch probably works only on VirtualAlloc memory (check). Else: page faults on write, or comparing 64 MB a tick.
+- STEP 1 IS GO / NO-GO: measure the save (with finding the changed pages), the restore, and the replay per tick.
+- STEPS: 1) save + load + replay 8 frames in one process, hashes equal to a run without (GT_DETHASH). 2) replay without drawing and sound. 3) prediction and correction in net.c, sound ledger. 4) loss / lag tests
+  (GT_NETLAG, GT_NETLOSS), then two networks. Level loads and movies stay lockstep. Lockstep stays as the fallback.
+
+## 2026-12-27 (evening): ROLLBACK STEP 1 DONE: GO. NOT committed, NOT installed (`out/gauntlet_rb.exe`)
+- Works: `runtime/src/rb.c` (+ rb.h, rb_a.c, rb_z.c) keeps 16 past frames and goes back to any of them. GT_RB=1 with GT_DET=1; without GT_RB nothing changes. State = RAM + kernel area + NV2A register pages, the fibers
+  (used stack + CONTEXT in the Windows fiber object), and ALL static variables of kernel, sched, memory, nv2a, dsound, hle, fs: tools/build.py renames their .data / .bss so the linker puts them between two marks.
+  States are taken between scheduler rounds after gt_frame_end, which gives up its slice in this mode.
+- Tests (8 frames back each time): same input again: all of RAM equal in menus, Tower load, A1, A5, I5, H1. Wrong buttons first, then the right ones: A1 208 of 208 and H1 408 of 408 frames had really differed, and afterwards
+  the hashes equal those of a run that never went back. Tools: `out/rbbuild.sh`, `out/rbrun.sh`, `out/rbcmp.py`, `out/rbcmp2.py`, `out/rbprof.py`; GT_RBTEST, GT_RBSKIP, GT_RBVERIFY, GT_RBTHREADS, GT_RBPROF, GT_NOPACE.
+- Cost: save 3 ms (2.8 of it looks for changed pages by comparing 64 MB; copying is 0.15 to 0.3, host state 0.12), going back 3.8 to 4.7 ms (nearly all the same search), tick 4.8 ms. More threads do not help (8: 2.9 ms, 1: 4.3 ms).
+- A tick is mostly drawing: with sDrawGeom (A5F30) left out while playing again it is 1.8 ms (A1), 2.1 ms (H1), and the players' data stays equal (81 of 81, 52 of 52 checks). What differs in RAM then: push buffer, vertex buffers, D3D time stamps
+  (8 bytes of the game's own data: 159580, 159618). The desync hash must leave those out. Only players were compared by hash in that mode, not monsters. The patch is a test copy of f_004.o (`out/rb_step1`), not in lift.py yet.
+- 8 frames back now: 4 + 8 x (1.8 + 3) = about 42 ms, too much. NEXT (step 2): mark changed pages when the guest writes (WR32 and friends, the string moves, host writes such as ReadFile and mem_alloc) in place of the search; check the
+  marks against the search. Then about 0.3 ms a save: 8 frames about 17 ms, 4 frames about 9 ms (calculated, not measured).
+- NOT saved yet: invui.c (item wheel, shop), familiar.c, hdmesh, gpu_d3d11 (their variables point at D3D objects), sound output ring. NOT tested: several players, two PCs, writes to files while going back, Linux / Android (stubs).
+  The player's build (tools/gt_build.py) does not group the variables yet: rb_init says so and stays off.
+
+## ROLLBACK STEPS 2 AND 3 DONE, STEP 4 HALF (2026-12-27), uncommitted, not in the installed game. tools/gt_build.py (player's build) has it.
+
+CORRECTION to step 1: the "H1" runs there never left the Tower (exit 108 does not exist; numbers are hex, <world><level-1>: 100 A1, 104 A4,
+202 B3, 700 G1, 904 I5). Always check `levels\\level..\\worlds` in the log. H levels are untested (800 did not load one either).
+
+- Pages: every guest write marks its page (x86rt.h PMARK, host code gt_mark). Writes through esp carry no mark (lift.py, SWR32); the thread
+  stacks are always compared (rb_stack). Cost, player's build with and without
+  marks (-DGT_NOMARK), A/B four times: flat out with drawing 1.1 ms a frame (10.28 against 10.95 s per 600 frames); normal play, processor time of the
+  whole game: no clear difference (median 9.8 ms per 1/60 s both, runs vary by 1 ms). It is paid WITHOUT NETPLAY too.
+- RB_KEEP (rb.h): a variable of a grouped module that belongs to the PC, not to the state (sound ring, pacing, pad edges). rb_var: a variable of
+  another module that does belong to it (invui.c, familiar.c).
+- Frames played again: no picture, no sound output, no rumble (hle_rumble_sync after it), no gore, no HD model hooks. Blood of a wrong guess stays.
+- net.c "rollback": HELLO carries the ability, START / RTICK the host's decision; one player without it = lockstep for all (GT_NETROLLBACK=0 too).
+  Per player final inputs, held pad guessed, at most GT_NETPRED (12) unconfirmed frames, delay 1..4 by ping, sticks in 16 steps, time sync
+  (the PC ahead slows down). Version id is now /net3. rb.c net_part runs after each frame; rb_need_confirmed (fs.c, kernel.c) waits before any
+  file is opened or written, so a level load is never played twice.
+- Hash: det_game_hash leaves out the drawing's own variables (list found with GT_RBFIND=1 GT_RBSKIP=1); compared for confirmed frames only.
+- Favourites of the item wheel last for the session only in rollback. An achievement could come from a wrong guess (not guarded).
+
+TESTED, all on ONE PC, copies talking over loopback with GT_NETLAG / GT_NETLOSS: solo mark check 0 misses in Tower, A1, A4, G1, B3, I5;
+sessions with 0 differing hashes: G1 100 ms + 3 % (131), Tower 160 ms + 5 % (126), I5 boss 100 ms + 3 % (126), Tower - A1 - Tower 140 ms + 4 % (189),
+A1 with picture and mixer 100 ms + 3 % (90, 60 fps), A3 240 ms + 3 % (144, waits often, 10.2 s per 600 frames), a manual save in the Tower 140 ms + 4 %
+(92; written once per PC, same bytes), a guest silent for 9 s in A1 (102). Player's build with itself 100 ms + 3 % (64); with a build that has no
+rollback: lockstep (46). 4 players 60 ms + 2 % (219, Tower, older hash). Host or guest quitting, lockstep: fine (Tower). Usual correction 1 to 4 frames, 2 to 10 ms.
+Three players at 240 ms + 3 % in A3: 11.6 s per 600 frames (slow; three copies on one PC) and 4 differing hashes, all taken to be the Direct3D variables
+at 13198C..1319B0 (seen as the only new block in the two-player rerun, now left out). Repeated with the player's build, 3 players, 120 ms + 3 %, A3: 125 x 2, 0 differ, 10.4 s per 600 frames.
+Fixed on the way: a guest silent for more than about 4 s got inputs that were no longer kept (rb_host_fill now stops, rb_send checks fin_is).
+NOT TESTED: two networks or two real PCs, sound by ear, a real controller, H levels, Linux / Android (compile check only; they play lockstep),
+another Windows version (the fiber layout is read directly, rt_fatal if it looks wrong).
+
+NEXT: two PCs / two networks with the user (test exe of the player's build: out/gauntlet_gtb.exe), then launcher switch, install, release on the user's word.
+Tools: python -I out/rbbuild.py [lift], out/rbnet.py <tag> <secs> <players> [KEY=VAL | n:KEY=VAL], out/rbblk.py, out/rbt.sh, out/pace.py. GT_NETEXIT=<s>:<exit>[,<s>:<exit>].
+
+## ICE TOO BRIGHT, SQUARE UNDER ITEMS, A CRASH (2026-12-27 5:35 PM), uncommitted, installed in C:\Games\Project Gauntlet (0.2.22rb2, backup gauntlet.exe.bak-2026-12-27c)
+
+From three F12 reports (Tower ice wing, I1 Docks; GT_FX=1, GT_FOG=3). All in gpu_d3d11.c.
+- White ice: lights, living fog, bloom and highlights each had a limit but added up. The last pass gives them one limit (0.96 per channel, bends from
+  half the room on). The ice shine texture df2c30b59c0d281c counted as two lamps of energy 350: never a lamp now. Living mist is up to half as thick over
+  bright ground. Ice wing: pure white 15.6 % -> 0.0 %, clipped 35.9 % -> 0.1 % (game without effects: 1.9 % / 11 %). A1 unchanged (mean 89.0 / 88.7).
+- Pale square around keys, food, potions, pale shards on the ice: any small triangle with grey vertex colours was lit as a character (edge light),
+  the flat shadow under an item too. A flat piece that meets nothing at an angle is no character now (fx_smooth, `lone`). Dark shadows no longer count as smoke.
+  Checked in the light layer (GT_FXVIEW=4) at a key in I1 and on the shards; the square itself was not seen again side by side.
+- Crash: gore_floor with a NaN place read 8 GB before its table (cell_at). Seen once in a test run in I1; NaN -> cell 0. Where the NaN comes from: not known.
+- GT_FXVIEW can now change in GT_CYCLE. out/bug3.py <tag> <exe> <T|I|K> goes to the three reported places. HDR output was not looked at.
+- Performance, measured before this (not started): Tower 45 fps at the user's settings, game thread is the limit; GT_FG=3 costs about 8 ms a frame there,
+  effects 4 ms (fx_apply alone 2), 10000 draws a frame.
+
+## TOWER SPEED, STEPS 1 AND 2 (2026-12-27 6:15 PM), uncommitted, installed in C:\Games\Project Gauntlet (0.2.22rb3, backup gauntlet.exe.bak-2026-12-27d)
+
+Tower with GT_FG=3 and the user's other settings, walking, 3440x1440 at 144 Hz: 48-50 fps before, 60 now (720 of 720 frames in 10-19 ms).
+Time per frame of the game thread, standing: fx_smooth 2.1 -> 0.75 ms, mv_match 1.2 -> 0.1, mv_add 0.43 -> 0.25, ip_draw_frame 0.65 -> 0.14.
+- gpu_d3d11.c par_run: helper threads (GT_PAR=n, default 3; 1 below 8 logical processors, 0 below 4) for loops over vertices. fx_smooth runs in three
+  such steps, the grouping of vertices beside the first. GT_SMOOTHCHK=1 compares with one thread alone: 0 of 2700 frames differ (A1), 0 of 900 (Tower).
+- In-between frames: the last frame's places go to the graphics card once per real frame (ip_prev, dynamic buffer g_ip.pb); the vertex shader puts each
+  vertex between them for time t (cbuffer b1). Before: all vertices worked out and uploaded again for each of the 2 to 3 pictures. On a cut GT_FG=3 draws nothing.
+- mvec.c mv_light: with GT_FG=3 alone nobody draws motion vectors, so their vertex and index buffers are not filled. mv_match tries the strip after the
+  last match first and searches only when that one is not at its place. GT_MVCHK=1 searches too: 0 of 92.6 million (Tower) and 12.8 million (A1) had a
+  vertex over 0.02 units away.
+- x86rt.h FCOM: __builtin_isunordered instead of two isnan calls (same result). find_state: last one first. One texture reference per run of draws.
+- Pictures while walking (out/ipshot.py: Tower, A1 with knights), old against new: no more flicker than before. NOT visited: the A6 gate and
+  A3 (exits 103 and 106 do not open from the hub in the script; out/input_a6.txt goes there through A1). AMD's frame generation was not run.
+- perf.py: KEY= takes a setting away; GT_FRAMELOG itself costs 0.5 ms a frame in the Tower. Idle left while walking: about 0.5 ms. Next if needed:
+  merge draws (10000 a frame), PGO of the translated code, rollback marks only in netplay (about 1.1 ms measured flat out).
+
+## DRAWS MERGED, WEATHER PER LEVEL (2026-12-27 6:35 PM), uncommitted, installed in C:\Games\Project Gauntlet (0.2.22rb4, backup gauntlet.exe.bak-2026-12-27e)
+
+MERGING (gpu_d3d11.c): draw_impl holds a draw when nothing changed since the one before (batch_add) and sends the run as one (batch_send). Indices have a
+ring of their own (ibuf, 4 MB, counted from the start of the vertex ring), so the ones of a run follow each other. The rings stay mapped until the run is sent.
+- RULE: "ctx" in that file is a macro that sends the held draws first, so order cannot break. The pacer thread must use ctx_raw. Code in other files that keeps
+  the context itself is only called after a use of ctx (flip_impl and vblank_impl begin with one).
+- In-between frames: IpOp = a run of draws, IpStrip = the vertices of each game draw (ip_prev needs those one by one).
+- Tower walking 10625 draws -> 2890, A1 4225 -> 1723 (log line "per frame: draws N in M"). Spare time of the game thread in the Tower, walking, GT_FG=3: 0.1 -> 0.8 ms
+  (same day, same script, reverse order; the machine was slower than in the runs before, compare only pairs). GT_MERGE=0: off, for comparison (the real frames only).
+- Same picture: GT_DET=1, GT_MERGE=0 twice and 1 once: 30 of 30 frames 0 pixels different (Tower, A1); with GT_FX=2 GT_BLUR=2 (Tower, D1) 13 of 14, the 14th also differs
+  between the two unmerged runs. AMD frame generation with FSR 3 (GT_FG=1 GT_FSR=5) ran in A1 without errors. In-between pictures looked at in A1 only.
+WEATHER (weather.c kLevels; the user: no rain in the castle, not everywhere): rain D1 swamp; storm G3 cemetery, K4 airship; ash B4 B5 B6 F1 F2 and now H1 (smoke
+over the trenches, was a storm); dust C1 C2; snow I1 I3 I4 I5, blizzard I2. Dry now: A1 A5 B1 D4 G1 G2 K1 K2 K3. Seen: A1 and G1 dry, D1 rain. H1 ash NOT seen (pad 800 did
+not open in three tries).
+
+## NETPLAY ON TWO REAL PCs (2026-12-27, evening), uncommitted, build 0.2.22rb10 = out/gauntlet_gtb.exe, installed in C:\Games\Project Gauntlet (backups: rb4 gauntlet.exe.bak-2026-12-27f, rb9 ...27g)
+
+Desktop (host) and a laptop on Wi-Fi (guest, same network), both playing by script: Tower, then A1.
+- The sync check cried wolf: det_game_hash also compared things that only the drawing uses and that differ when one PC has the HD HUD art or other
+  textures. Left out now (list in det.c): the list of texts to draw, count of 2D pieces, textures in video memory, the C library's open files.
+  det_state_hash (lockstep) uses the same list.
+- Netplay was slow in the Tower (23 to 40 fps on both PCs): everybody culled for width factor 3 and zoom 2. Now each player's needed view travels with the pad
+  (PAD_BYTES 21, byte 20 = gpu_view_need) and net.c view_apply culls for the widest one, per frame, so replayed frames cull alike.
+  Tower 24100 -> 9700 draws. A player who zooms out makes all PCs draw more. Version id /net4: older builds are refused.
+- GT_NETEXIT is a session setting now (it was set on the host only in round 1: a real desync, made by the test).
+- Rounds: r2 (no added delay) players 160 of 160 equal, laptop 56 to 60 fps in the Tower; r3b (40 ms each way, 3 % loss, 106 ms round trip) players 187 of 187.
+  Build rb8 with itself on one PC, a check every 5 frames: 1650, 0 differ (HUD, picture shape, delay differ).
+- r4 (every 5th frame compared) 1541 of 1541, r5 79, r6 95, r7 116: 0 differ, all with 40 ms each way and 3 % loss.
+- Laptop with two graphics cards: with GT_GPU not set Windows sometimes ran the game on the Intel chip (r4, r5: 31 to 46 fps). Auto now asks DXGI for the
+  high performance card (gpu_d3d11.c), the log says "[gpu] running on". r7 with it: RTX 4070, 53 to 57 fps in the Tower, 60 in A1. One round only.
+- First session by hand (rb9): both PCs stopped on the load game screen, "rollback: too many files closed at once". The save list opens about a dozen files over and
+  over; closed files were kept for 32 frames, 256 at most. rb10: a file opened after the last kept state is closed at once (FsFile.born, rb_saves), the list
+  grows. Same input, two saves: rb9 stops after 267 opens, rb10 4845 opens, both players loaded a save, 67 of 67 equal (40 ms, 3 % loss). With 100 ms round trip
+  that screen runs slower (every open waits for confirmation: 14.8 s per 600 frames).
+  Menu route: start, then New / Load (down, a), wait about 25 s, a = list, a = load (out/input_ls_h.txt, input_ls_g.txt; HD=<hdd folder> for lansim.py).
+- Known: a new, empty hard disk folder makes the game reboot once (exit code 0); only the launcher starts it again.
+- NOT TESTED: two different networks, join codes, a real controller, sound by ear, more than one level change, 3 or 4 real PCs.
+Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 (guest), out/lansim.py (both on this PC, guest from out/laptop_pkg), out/dumpdiff.py.
+
+### Sound in netplay (0.2.22rb11, 2026-12-27)
+- First session by hand on two PCs: sound very choppy on the laptop. Cause: a correction went back past DirectSoundCreate (between frames 2 and 3), the game came there again and started a second output thread; each of the two took half of the sound. Fixed: `playing` in `dsound_init` is RB_KEEP.
+- Also fixed: at 57 to 59 fps the 40 ms reserve ran dry every few seconds. `runtime/src/stretch.h` repeats or leaves out 10 to 30 ms where the waves fit best, with a crossfade. Test on its own: `out/stretchtest.c` + `out/stretchsong.py` (58.5 fps: 294 gaps before, 1 now, which is the start; no clicks).
+- Test for the double start: `python -I out/sndtwice.py <old dir> <new dir>` (GT_RBTEST forces the way back): old 2 outputs, new 1, 0 bad frames. Two players on one PC: 70 of 70 checks equal.
+- Not heard by anyone yet in a real session. Open: the laptop fell from 60 to 48 fps late in the session with the same number of draws (about 8,400); no load sample from then.
+
+### Slow in netplay with many draws (0.2.22rb12, 2026-12-27, installed on both PCs' folders; backup on the desktop gauntlet.exe.bak-2026-12-27i = rb11)
+- The user: 35 to 42 fps in G1 with the players together at (16.65, 0, -17.86) and in the Tower. Not the players or the enemies: the camera then looks at scenery the game sends as about 14,000 strips of 3 to 6 corners. Game thread at 99 % of a core on both PCs; the laptop (about 90 C) falls further, and netplay runs at the slower PC's speed.
+- Profile (Tower, 19 ms a frame): about half under f_000A5F30 (the game's strip drawing). Rollback adds next to nothing.
+- Fixed: the view byte was rounded up in sevenths (zoom 130 % as 143 %, 16:9 as 143 % of 4:3). Now tables with the usual shapes and zooms (g_view_wide, g_view_zooms); version id /net5.
+- Profile-guided build: tools/gauntlet.profdata (1.5 MB, recorded with out/pgo.py in the Tower), used by tools/gt_build.py when the file is there. 53.2 -> 57.8 fps, 125 hashes equal, 19 of 19 pictures identical. The file must go into the repo and the build kit for a release; NOT checked yet in the installer. Record again after big changes of the translated code.
+- Two players on one PC (out/lansim.py v11/v12), Tower: 16,400 -> 13,500 draws, 35 -> 43 fps. 0 differences, also with 40 ms lag and 3 % loss into A1.
+- By hand on two PCs with rb12 (21:04): "running smoother", sound good, in sync. 60 fps up to about 8,800 draws, 43 to 52 above 11,700 (most: 13,658). On the laptop the gain per draw is only 0 to 6 % (rough, other scenes), not the 8 % of the desktop.
+- Heat is NOT shown to be the cause of the laptop's fall from 42 to 35 fps: 97 C with a steady clock and 60 fps in the later session, and its "performance limit" is always 94. Cause open, did not come back.
+- NOT reproduced: the G1 spot itself (exit 700 did not open in the scripts). Next, if still slow: f_000A5F30 as native code.
+
+### Strip drawing as native code (0.2.22rb13, 2026-12-27, installed on the desktop; backup gauntlet.exe.bak-2026-12-27j = rb12)
+- Tower, heavy view (15,000 strips), one player, no frame limit: rb12 57 fps, rb13 98 fps. Three parts, each with an off switch and all in runtime/src:
+  1. gpu_d3d11.c draw_impl / draw_state: a strip with the state of the strip before uses what was worked out for it (`again`; g_kreg_gen in nv2a.c counts register changes). GT_AGAIN=0 off.
+  2. nv2a.c gt_strip (called at the start of A5D40): after an object's first strip the others skip the game's Direct3D driver and our push buffer. GT_STRIPS=0 off, 2 = compare each strip with the original.
+  3. strips.c gt_verts (called at A658E in A5F30): the vertex loop in C. GT_VERTS=0 off, 2 = compare each record. Packets with texture coordinates made from the normal ([150921], about 10 %) still take the original.
+- Checked: 160 million vertices and 28 million strips compared, 0 different. State: 271 of 271 equal in A1, 102 of 102 with forced rollback, two players with 40 ms lag and 3 % loss into A1 71 of 71. Pictures in the Tower the same; in A1 a few differ by a few hundred pixels, and old against old does so too.
+- The hashes "all", "data" and "heap" DO differ from older builds: Direct3D's fence numbers, push buffer, vertex buffer and thread stacks (looked at word by word in two dumps). Compare "players" and the new "game" field.
+- tools/gauntlet.profdata recorded again (Tower, seconds 35 to 60 of out/pgo.py gen); the rb12 one is out/pgo/gauntlet_rb12.profdata.
+- Tool: out/pixcmp.py <secs> <exe A> <exe B> [A:KEY=VAL ..] (env T = tag, ROUTE = input file; out/input_a1q.txt fights in A1).
+- By hand on two PCs with rb13 (Tower and G1): "smooth, no slow downs, sound is good". Desktop log: 60 fps with 11,700 to 12,740 draws (rb12: 43 to 52), 1 sample of 52 below 59 (39.5 fps, 7,916 draws), no corrections in the last minute.
+- Both PCs have rb13 (the laptop: backup gauntlet.exe.bak-rb12); rb12 and rb13 refuse to play together. Open: speed of rb13 on the laptop not measured.

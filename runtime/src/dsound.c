@@ -14,6 +14,7 @@
  * GT_NOAUDIO=1) the mixer still runs, paced by Sleep, and discards its output. GT_WAVDUMP=<file>
  * writes the mixed output as raw s16 stereo 48 kHz. GT_DSLOG=1 traces IDirectSoundBuffer calls.
  */
+#include "rb.h"
 #include <windows.h>
 #include <mmsystem.h>
 #include <math.h>
@@ -53,7 +54,7 @@ typedef struct {
     int16_t adpcm[2 * 65];
 } Voice;
 
-static CRITICAL_SECTION g_lock;
+static RB_KEEP CRITICAL_SECTION g_lock;
 static Voice g_voices[MAX_BUFFERS];
 static int g_nvoices;
 static HdVoice g_hd[MAX_BUFFERS];   /* HD audio (hdaudio.c), beside g_voices */
@@ -344,7 +345,7 @@ static void mix_hd(float *acc, int n) {
         hda_voice(&g_hd[i], own, n, g_mem + v->data, adpcm ? v->bytes : 0, pos, step, v->looping,
                   db_gain(v->volume + v->bin_vol[0]) * gm, db_gain(v->volume + v->bin_vol[1]) * gm, music);
     }
-    hda_end(acc, n, g_vol_gain[1]);
+    if (!g_rb_fast) hda_end(acc, n, g_vol_gain[1]);   /* rollback: frames played again only move the voices on */
 }
 
 static void mix(int16_t *dst, int n) {
@@ -365,6 +366,7 @@ static void mix(int16_t *dst, int n) {
         mix_stream(acc, n);
     }
     LeaveCriticalSection(&g_lock);
+    if (g_rb_fast) return;
     { void achv_mix(float *out, int n, float gain); achv_mix(acc, n, g_vol_gain[1] * level); }   /* achievement chime (achv.c) */
     if (hd) hda_limit(acc, n);
     for (int i = 0; i < 2 * n; i++) {
@@ -372,28 +374,16 @@ static void mix(int16_t *dst, int n) {
         dst[i] = (int16_t)(x > 32767.0f ? 32767 : x < -32768.0f ? -32768 : x);
     }
     /* GT_WAVDUMP=<file>: raw s16 stereo 48 kHz copy of the mixer output, for checking audio offline */
-    static FILE *dump;
-    static int dump_init;
+    static RB_KEEP FILE *dump;
+    static RB_KEEP int dump_init;
     if (!dump_init++) { const char *p = getenv("GT_WAVDUMP"); if (p && *p) dump = fopen(p, "wb"); }
     if (dump) fwrite(dst, 4, (size_t)n, dump);
 }
 
 /* Deterministic mode (netplay): voices and the stream advance with guest time, on the scheduler thread (dsound_det_pump,
  * once per round), so GetStatus / GetCurrentPosition / stream packets answer the same on every machine. The mixed
- * audio goes through this ring to the output thread, which only copies it (silence when the ring runs dry). */
-#define RING_FRAMES 16384u   /* 340 ms */
-static int16_t g_ring[RING_FRAMES * 2];
-static volatile uint32_t g_ring_wr, g_ring_rd;   /* frames, wrap with uint32 */
-static void ring_get(int16_t *dst, int n) {
-    uint32_t rd = g_ring_rd, have = g_ring_wr - rd;
-    if (have > RING_FRAMES) { rd = g_ring_wr - RING_FRAMES; have = RING_FRAMES; }   /* overrun: drop the oldest */
-    static int primed;   /* start (and restart after running dry) with 40 ms queued, so guest-time jitter is not heard */
-    if (!primed && have < 1920) have = 0; else primed = have > 0;
-    int k = (int)(have < (uint32_t)n ? have : (uint32_t)n);
-    for (int i = 0; i < k; i++) { uint32_t j = (rd + i) % RING_FRAMES; dst[2 * i] = g_ring[2 * j]; dst[2 * i + 1] = g_ring[2 * j + 1]; }
-    memset(dst + 2 * k, 0, sizeof(int16_t) * 2 * (n - k));
-    g_ring_rd = rd + k;
-}
+ * audio goes through a ring to the output thread, which stretches it a little when the game is slower than the speakers (stretch.h). */
+#include "stretch.h"
 static void out_fill(int16_t *dst, int n) { if (g_det) ring_get(dst, n); else mix(dst, n); }
 void dsound_det_pump(void) {
     static uint64_t mixed;   /* output frames mixed so far */
@@ -404,6 +394,7 @@ void dsound_det_pump(void) {
     while (mixed < due) {
         int n = due - mixed > OUT_FRAMES ? OUT_FRAMES : (int)(due - mixed);
         mix(pcm, n);
+        if (g_rb_fast) { mixed += n; continue; }   /* this time was already heard */
         uint32_t wr = g_ring_wr;
         for (int i = 0; i < n; i++) { uint32_t j = (wr + i) % RING_FRAMES; g_ring[2 * j] = pcm[2 * i]; g_ring[2 * j + 1] = pcm[2 * i + 1]; }
         g_ring_wr = wr + n;
@@ -439,7 +430,7 @@ static DWORD WINAPI mixer_thread(void *arg) {
 #else
 static DWORD WINAPI mixer_thread(void *arg) {
     (void)arg;
-    static int16_t pcm[OUT_BUFS][2 * OUT_FRAMES];
+    static RB_KEEP int16_t pcm[OUT_BUFS][2 * OUT_FRAMES];
     HWAVEOUT wo = NULL;
     HANDLE ev = CreateEventA(NULL, FALSE, FALSE, NULL);
     const char *no = getenv("GT_NOAUDIO");
@@ -479,7 +470,8 @@ static void dsound_init(void) {
     /* stream vtable: one sentinel per slot */
     g_stream_vtbl = karea_alloc(4 * STREAM_SLOTS);
     for (int i = 0; i < STREAM_SLOTS; i++) WR32(g_stream_vtbl + 4 * i, HSENTINEL_BASE + 4 * i);
-    CreateThread(NULL, 0, mixer_thread, NULL, 0, NULL);
+    static RB_KEEP int playing;   /* rollback can go back past this start and come here again: a second output would take half of the sound */
+    if (!playing++) CreateThread(NULL, 0, mixer_thread, NULL, 0, NULL);
 }
 
 /* ------------------------------------------------------------------ stream vtable */

@@ -59,6 +59,7 @@ def main():
         flags = [f for f in gt_build.CFLAGS if f != "-w"] + ["-Wall", "-Wno-unused-function", "-Wno-missing-braces"]
         gt_build.compile_all(a.jobs, cc, [(f, o, flags + [INC, "-I" + SRC] + (gt_build.CXXFLAGS if f.endswith(".cpp") else []))
                                           for f, o in zip(srcs, rt_objs)])
+        gt_build.group_rollback(rt)
         exe = os.path.join(OUT, "gauntlet.exe")
         icon = gt_build.icon_res(bin_dir, os.path.join(ROOT, "installer", "res", "app.ico"), rt)
         link(cc, ["-static", "-g", "-o", exe] + rt_objs + objs("lifted") + icon + gt_build.LIBS)

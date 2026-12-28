@@ -546,7 +546,7 @@ class Emitter:
         if m in ("movaps", "movups", "movntps"):
             if ops[0].type == X.X86_OP_MEM:
                 kind, s = self.vreg(ins, ops[1])
-                e(f"memcpy(g_mem + {self.addr(ins, ops[0])}, &c->xmm[{s}], 16);")
+                e(f"WR128({self.addr(ins, ops[0])}, &c->xmm[{s}]);")
             else:
                 kind, d = self.vreg(ins, ops[0])
                 e(f"c->xmm[{d}] = {self.src128(ins, ops[1])};")
@@ -1048,7 +1048,7 @@ class Emitter:
             stop = "!zf" if prefix in ("repe", "rep") else "zf"
             self.emit(f"while (ecx) {{ {body} ecx--; if ({stop}) break; }}")
         elif kind == "movs" and size == 4:
-            self.emit("if (!c->df && ecx && (edi <= esi || edi >= esi + ecx * 4)) { memmove(g_mem + edi, g_mem + esi, (size_t)ecx * 4); esi += ecx * 4; edi += ecx * 4; ecx = 0; }")
+            self.emit("if (!c->df && ecx && (edi <= esi || edi >= esi + ecx * 4)) { GMOVE(edi, esi, (size_t)ecx * 4); esi += ecx * 4; edi += ecx * 4; ecx = 0; }")
             self.emit(f"while (ecx) {{ {body} ecx--; }}")
         else:
             self.emit(f"while (ecx) {{ {body} ecx--; }}")
@@ -1211,6 +1211,13 @@ class Emitter:
 # enemy replays its death until it is removed. Use the 30 Hz ticks crossed this frame instead (from the frame's vsync
 # count [13439C]): identical at 30 fps, alternating 0/1 at 60 fps. The value is pre-doubled for the following shr.
 SOURCE_PATCHES = [
+    # sDrawGeom (A5F30): frames that rollback netplay plays again (runtime rb.c) are not drawn
+    (0xA5F30, "L_000A5F30:;\n", "L_000A5F30:;\n    if (g_rb_skip) { c->esp = esp + 4; return; }\n    { extern void gt_strip_begin(void); gt_strip_begin(); }\n", 1),
+    # its vertex loop (A6590..A6BE0) in C: runtime strips.c
+    (0xA5F30, "L_000A658E:;\n", "L_000A658E:;\n    { extern int gt_verts(uint32_t, uint32_t); if (gt_verts(esp, edi)) goto L_000A6BE6; }\n", 1),
+    (0xA5F30, "L_000A6BE6:;\n", "L_000A6BE6:;\n    { extern void gt_verts_done(void); gt_verts_done(); }\n", 1),
+    # sFlushSubVertBuffer (A5D40; eax = vertex records, ecx = count): strips after an object's first skip the game's driver (runtime nv2a.c gt_strip)
+    (0xA5D40, "L_000A5D40:;\n", "L_000A5D40:;\n    { extern int gt_strip(uint32_t, uint32_t); if (gt_strip(eax, ecx)) { c->esp = esp + 4; return; } }\n", 1),
     (0x95FB0, "b = (uint32_t)0x22u", "b = gt_frame_need()", 2),
     # 95FB0 stores the frame's time in [148218] once per frame, after the wait: gt_frame_end (runtime det.c) is the
     # frame boundary of deterministic mode and netplay (state hashes, input exchange).
@@ -1578,7 +1585,9 @@ def source_patch(va, code):
             if code.count(old) != n:
                 raise SystemExit(f"source patch {pva:X}: expected {n} x {old!r}, found {code.count(old)}")
             code = code.replace(old, new)
-    return fpu_locals(va, code) if va in FPU_LOCAL else code
+    code = fpu_locals(va, code) if va in FPU_LOCAL else code
+    # writes to the stack do not mark their page (x86rt.h SWR32): two thirds of all writes; rollback always compares the threads' stacks
+    return re.sub(r"\b(WRF?(?:8|16|32|64|128)\((?:\(uint32_t\)\()?esp\b)", r"S\1", code)
 
 
 def main():

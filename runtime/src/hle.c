@@ -8,6 +8,7 @@
 #include <string.h>
 #include <math.h>
 #include "rt.h"
+#include "rb.h"
 int fam_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx, int16_t ly);   /* familiar.c */
 
 /* stdcall return: pop return address + nargs, set eax */
@@ -274,7 +275,7 @@ void x86_hook(X86Context *c, uint32_t va) {
     if (va == 0x87770) {   /* Tower/Sumner state machine: state [137C0C], speech timer/id, trigger cam [134218..24] */
         {   /* GT_TOWERSTATE=state:seconds (test): put the Tower state machine into that state once, after that many seconds; 100 to 112 = the speech of a new runestone 1 to 13 */
             static int st = -2; static double at; if (st == -2) { const char *e = getenv("GT_TOWERSTATE"); st = -1; if (e) { st = atoi(e); const char *k = strchr(e, ':'); at = k ? atof(k + 1) : 0; } }
-            if (st >= 0 && sched_now_100ns() / 1e7 >= at) { if (st >= 100) { float half = 0.5f; memcpy(g_mem + 0x137BF8, &half, 4); WR32(0x137BFC, (uint32_t)st); WR32(0x137C00, 0); } else WR32(0x137C0C, (uint32_t)st); LOG("[sumner] test: %s set to %X\n", st >= 100 ? "speech" : "state", st); st = -1; }
+            if (st >= 0 && sched_now_100ns() / 1e7 >= at) { if (st >= 100) { float half = 0.5f; gt_mark(0x137BF8, 4); memcpy(g_mem + 0x137BF8, &half, 4); WR32(0x137BFC, (uint32_t)st); WR32(0x137C00, 0); } else WR32(0x137C0C, (uint32_t)st); LOG("[sumner] test: %s set to %X\n", st >= 100 ? "speech" : "state", st); st = -1; }
         }
         static uint32_t last[4] = {~0u};
         uint32_t cur[4] = {RD32(0x137C0C), RD32(0x137BFC), RD32(0x134218), RD32(0xBD4D60)};
@@ -491,7 +492,7 @@ static void gt_gore_poll(X86Context *c) {
         if (died && !fluid) {
             float s2 = sc * k; uint32_t sw; memcpy(&sw, &s2, 4);
             uint32_t pos = c->esp - 0x100u;   /* between the caller's stack and the sub-call stack (which starts 0x400 lower) */
-            memcpy(g_mem + pos, p, 12);
+            gt_mark(pos, 12); memcpy(g_mem + pos, p, 12);
             uint32_t args[6] = { pos, 0, 0, 1, ty, sw };
             X86Context sub = *c;
             sub.esp = c->esp - 0x400u;
@@ -568,7 +569,7 @@ static int pad_src(const HostState *h, int s) {
 }
 
 /* button prompts (input_glyph): is a host pad on the port, and was the keyboard (port 0) used after it */
-static int pad_seen[4], kb_last;
+static RB_KEEP int pad_seen[4], kb_last;
 
 static void key_name(int vk, char out[8]) {
     static const struct { int vk; const char *s; } k[] = {
@@ -598,7 +599,7 @@ static void rs_menu_add(uint32_t hdr) {
     static const char text[] = "Recomp Settings";
     uint32_t sz = (uint32_t)(n + 2) * 0x24u, mem = mem_alloc(sz + sizeof text, 16);
     if (!mem) return;
-    memset(g_mem + mem, 0, sz + sizeof text);
+    gt_mark(mem, sz + sizeof text); memset(g_mem + mem, 0, sz + sizeof text);
     memcpy(g_mem + mem, g_mem + items, 0x24);                                  /* Settings */
     memcpy(g_mem + mem + 0x48, g_mem + items + 0x24, (size_t)(n - 1) * 0x24u); /* the rest, after ours */
     memcpy(g_mem + mem + sz, text, sizeof text);
@@ -666,7 +667,7 @@ static void fill_state(uint32_t dst, int port) {
     /* L3 + R3 pressed together (both sticks clicked) open / close RECOMP SETTINGS, like F1. The game does not see the
      * two clicks. */
     if (port >= 0 && port < 4) {
-        static int both_prev[4];
+        static RB_KEEP int both_prev[4];
         int both = (h.Gamepad.wButtons & 0x00C0) == 0x00C0;
         if (both && !both_prev[port] && !net_active()) invui_rs_toggle(port);   /* netplay: settings stay the host's */
         both_prev[port] = both;
@@ -680,7 +681,7 @@ static void fill_state(uint32_t dst, int port) {
         extern float g_cam_live[3];
         static int on = -1, on_gen = -1; extern int g_rs_gen;
         if (on_gen != g_rs_gen) { on_gen = g_rs_gen; const char *e = getenv("GT_CAMPAD"); on = !(e && *e == '0'); }
-        static double last[4];
+        static RB_KEEP double last[4];
         double now = sched_now_100ns() / 1e7;
         float dt = (float)(now - last[port]); last[port] = now;
         if (dt < 0) dt = 0; if (dt > 0.05f) dt = 0.05f;
@@ -765,7 +766,7 @@ static void fill_state(uint32_t dst, int port) {
         }
     }
     {   /* RECOMP SETTINGS page (invui.c): F1 opens / closes it; while open it takes every pad's input */
-        static int f1_prev;
+        static RB_KEEP int f1_prev;
         if (port == 0) { int f1 = (our_focus() && key(VK_F1)) || rs_key; if (f1 && !f1_prev && !net_active()) invui_rs_toggle(0); f1_prev = f1; }
         if (!net_sampling && invui_rs_input(port, buttons, analog, h.Gamepad.sThumbLX, h.Gamepad.sThumbLY)) {
             buttons = 0; memset(analog, 0, sizeof analog);
@@ -785,7 +786,7 @@ static void fill_state(uint32_t dst, int port) {
     }
     WR32(dst, ++packet);
     WR16(dst + 4, buttons);
-    memcpy(g_mem + dst + 6, analog, 8);
+    gt_mark(dst + 6, 8); memcpy(g_mem + dst + 6, analog, 8);
     WR16(dst + 14, (uint16_t)h.Gamepad.sThumbLX);
     WR16(dst + 16, (uint16_t)h.Gamepad.sThumbLY);
     WR16(dst + 18, (uint16_t)h.Gamepad.sThumbRX);
@@ -838,7 +839,11 @@ int input_glyph(int port, int guest, char text[8]) {
 /* exit test cheat: F8 held (window focused) or a scripted "exit" event active.
  * Returns 0 (off), 1 (nearest exit) or 0x10000 | exit number. */
 static int exit_cheat(void) {
-    if (net_active()) return 0;   /* netplay: it would run on one PC only */
+    if (net_active()) {   /* netplay: it would run on one PC only; test: GT_NETEXIT=<second>:<exit number>[,<second>:<exit number>], 1 = the nearest exit, the same on every PC */
+        static double at[2] = {-1}; static int num[2]; if (at[0] < 0) { const char *e = getenv("GT_NETEXIT"); at[0] = 0; if (e) sscanf(e, "%lf:%x,%lf:%x", &at[0], (unsigned *)&num[0], &at[1], (unsigned *)&num[1]); }
+        double t = sched_now_100ns() / 1e7; for (int i = 0; i < 2; i++) if (at[i] > 0 && t >= at[i] && t < at[i] + 8) return num[i] == 1 ? 1 : 0x10000 | num[i];
+        return 0;
+    }
     if (n_script < 0) script_init();
     double now = sched_now_100ns() / 1e7;
     for (int i = 0; i < n_script; i++)
@@ -877,6 +882,14 @@ static uint32_t pad_mask(void) {
     return m;
 }
 static int pad_ok(uint32_t h) { return (h & ~3u) == PAD_HANDLE && (pad_mask() >> (h & 3) & 1); }
+
+/* rumble: what the game wants (goes back with a rollback state) and what the pads were told */
+static WORD g_rumble[4][2]; static RB_KEEP WORD rumble_out[4][2];
+static void rumble_send(int p) {
+    rumble_out[p][0] = g_rumble[p][0]; rumble_out[p][1] = g_rumble[p][1];
+    if (host_xinput_set_state) host_xinput_set_state((DWORD)p, rumble_out[p]);
+}
+void hle_rumble_sync(void) { for (int p = 0; p < 4; p++) if (memcmp(g_rumble[p], rumble_out[p], sizeof g_rumble[p])) rumble_send(p); }
 
 /* Netplay (net.c): this PC's own pad, sampled once per frame (end of frame) and sent to the host: what port 0 would
  * read here (controller 1, keyboard, scripted input). The game then reads every port from the host's input sets. */
@@ -918,7 +931,7 @@ static void net_fill_state(uint32_t dst, int port) {
     if (fam_input(port, buttons, analog, lx, ly)) { buttons = 0; memset(analog, 0, sizeof analog); lx = ly = rx = ry = 0; }
     WR32(dst, ++net_packet[port & 3]);
     WR16(dst + 4, buttons);
-    memcpy(g_mem + dst + 6, analog, 8);
+    gt_mark(dst + 6, 8); memcpy(g_mem + dst + 6, analog, 8);
     WR16(dst + 14, (uint16_t)lx); WR16(dst + 16, (uint16_t)ly);
     WR16(dst + 18, (uint16_t)rx); WR16(dst + 20, (uint16_t)ry);
 }
@@ -1041,7 +1054,7 @@ void gt_prefs_restore(void) {
         uint32_t st; memcpy(&st, b + 8, 4);
         if (st > 2) memcpy(b + 8, g_mem + PREFS_VA + 8, 4);   /* stereo: the file's (GITHUB #7: mono did not last); the
                                                                 * console's audio flags when the file's value is odd */
-        memcpy(g_mem + PREFS_VA, b, sizeof b);
+        gt_mark(PREFS_VA, sizeof b); memcpy(g_mem + PREFS_VA, b, sizeof b);
         WR32(0x1186A8u, sfx);                       /* AudioSetVolSfx / AudioSetVolMusic globals */
         WR32(0x1186ACu, mus);
         LOG("[prefs] restored sfx %u music %u stereo %u\n", sfx, mus, RD32(PREFS_VA + 8));
@@ -1131,10 +1144,10 @@ void gt_floor_step(int phase, uint32_t esp) {
         mvp = 0;
         if (!on || RD32(0xBEB238u) != 1) return;
         mvp = RD32(esp + 8);   /* &move (PlayerCollideFloor reuses its argument slots: keep it) */
-        float *mv = (float *)(g_mem + mvp);
+        gt_mark(mvp, 12); float *mv = (float *)(g_mem + mvp);
         for (int i = 0; i < 3; i++) mv[i] *= 2.0f;
     } else if (mvp) {
-        float *mv = (float *)(g_mem + mvp);
+        gt_mark(mvp, 12); float *mv = (float *)(g_mem + mvp);
         for (int i = 0; i < 3; i++) mv[i] *= 0.5f;
         mvp = 0;
     }
@@ -1198,7 +1211,7 @@ void gt_item_step(int phase, uint32_t esp) {
         }
         if (!on || RD32(0xBEB238u) != 1) return;
         npp = RD32(esp + 8);
-        float *np = (float *)(g_mem + npp), *ps = (float *)(g_mem + RD32(esp + 4));
+        gt_mark(npp, 12); float *np = (float *)(g_mem + npp), *ps = (float *)(g_mem + RD32(esp + 4));
         memcpy(keep, np, 12);
         for (int i = 0; i < 3; i++) np[i] = ps[i] + 2.0f * (np[i] - ps[i]);
         if (on == 2 && RD32(esp) == 0xBB4F60u) {
@@ -1207,7 +1220,7 @@ void gt_item_step(int phase, uint32_t esp) {
                                    ps[0], ps[1], ps[2], np[0], np[1], np[2], keep[0], keep[1], keep[2]);
         }
     } else {
-        if (npp) memcpy(g_mem + npp, keep, 12);
+        if (npp) { gt_mark(npp, 12); memcpy(g_mem + npp, keep, 12); }
         npp = 0;
         if (on == 2 && RD32(esp) == 0xBB4F60u) {   /* GT_ITEMFIX=2: the item the test returned, when it changes */
             static uint32_t last;
@@ -1236,6 +1249,7 @@ void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) {
         mvp = RD32(esp + 8); psp = RD32(esp + 4); wret = RD32(esp + 20);
         memcpy(&rad, g_mem + esp + 12, 4); memcpy(&h, g_mem + esp + 16, 4);
     } else if (!mvp) return;
+    gt_mark(mvp, 12); gt_mark(psp, 12);
     float *mv = (float *)(g_mem + mvp), *ps = (float *)(g_mem + psp);
     if (!phase && g_tp_armed) {
         int pinned = g_tp_armed == 2;
@@ -1245,7 +1259,7 @@ void gt_floor_dbg(int phase, uint32_t esp, uint32_t ret) {
         for (int k = 0; k < 3; k++) d[k] = g_tp[k] - a[k];
         static const uint32_t offs[] = {0x44, 0x54, 0x64, 0xD0, 0x9E0};
         for (int o = 0; o < 5; o++)
-            for (int k = 0; k < 3; k++) ((float *)(g_mem + p + offs[o]))[k] += d[k];
+            for (int k = 0; k < 3; k++) { gt_mark(p + offs[o], 12); ((float *)(g_mem + p + offs[o]))[k] += d[k]; }
         for (int k = 0; k < 3; k++) ps[k] += d[k];
         if (pinned) mv[0] = mv[1] = mv[2] = 0;   /* GT_PINTEST: held in place, as by a wall */
         else LOG("[teleport] player 0 -> %.2f %.2f %.2f\n", g_tp[0], g_tp[1], g_tp[2]);
@@ -1417,8 +1431,9 @@ void x86_hle(X86Context *c, uint32_t va) {
         uint32_t h = ARG(0), fb = ARG(1);
         host_xinput_init();
         if (host_xinput_set_state) {
-            WORD v[2] = {RD16(fb + 0x42), RD16(fb + 0x44)};
-            host_xinput_set_state((h - PAD_HANDLE) & 3, v);
+            int p = (int)((h - PAD_HANDLE) & 3);
+            g_rumble[p][0] = RD16(fb + 0x42); g_rumble[p][1] = RD16(fb + 0x44);
+            if (!g_rb_fast) rumble_send(p);
         }
         WR32(fb, 0);
         ret_std(c, 2, 997);
@@ -1433,7 +1448,7 @@ void x86_hle(X86Context *c, uint32_t va) {
         return;
     case 0x10F1FB: { /* DWORD XInputGetCapabilities(HANDLE, PXINPUT_CAPABILITIES) */
         uint32_t caps = ARG(1);
-        memset(g_mem + caps, 0, 26);
+        gt_mark(caps, 26); memset(g_mem + caps, 0, 26);
         WR8(caps, 1);                        /* SubType: gamepad */
         WR16(caps + 4, 0x00FF);              /* In.Gamepad: every digital button */
         memset(g_mem + caps + 6, 0xFF, 8);   /* analog buttons: full range */
@@ -1447,6 +1462,7 @@ void x86_hle(X86Context *c, uint32_t va) {
         if (!pad_ok(h)) { ret_std(c, 2, ERROR_DEVICE_NOT_CONNECTED_); return; }
         if (net_active()) net_fill_state(ARG(1), (int)(h & 3));
         else fill_state(ARG(1), (int)(h & 3));
+        if (g_rb_wrong) { uint32_t p = ARG(1); WR16(p + 14, (uint16_t)(RD16(p + 14) ? 0 : 32767)); WR16(p + 16, (uint16_t)(RD16(p + 16) ? 0 : 0x8001)); WR8(p + 6, (uint8_t)(RD8(p + 6) ? 0 : 255)); }   /* rb.c test: a missed prediction */
         gt_prefs_poll();
         if ((h & 3) == 0) { void fam_tick(X86Context *); fam_tick(c); }   /* familiar.c */
         if ((h & 3) == 0) gt_teleport_poll();
@@ -1543,7 +1559,7 @@ void x86_hle(X86Context *c, uint32_t va) {
             if (plog && RD32(0xBD4D60u) == 0x4010u) {
                 double now = sched_now_100ns() / 1e7;
                 uint32_t p = 0xBB4F60u;
-                if (plog >= 2) for (int k = 0; k < 31; k++) if (g_mem[p + 0x330 + k] == 1 && RD32(p + 0x130 + k * 0x10)) g_mem[p + 0x330 + k] = 2;
+                if (plog >= 2) for (int k = 0; k < 31; k++) if (g_mem[p + 0x330 + k] == 1 && RD32(p + 0x130 + k * 0x10)) { gt_mark(p + 0x330 + k, 1); g_mem[p + 0x330 + k] = 2; }
                 if (now - plast >= 1.0) {
                     plast = now;
                     char line[200]; int n = 0;
@@ -1615,7 +1631,7 @@ void x86_hle(X86Context *c, uint32_t va) {
                          * done from the moment the player joins, so the hub shows the pad as open when it loads */
                         static int unl = -1;
                         if (unl < 0) { const char *e = getenv("GT_UNLOCK"); unl = e ? (int)strtol(e, NULL, 16) : 0; }
-                        if (unl > 0xFF) g_mem[p + 0x3474 + RD32(p + 0xC) * 0xE + ((unl >> 8) & 0xF)] |= (uint8_t)((1u << (unl & 7)) - 1u);
+                        if (unl > 0xFF) gt_mark(p + 0x3474, 0xE0), g_mem[p + 0x3474 + RD32(p + 0xC) * 0xE + ((unl >> 8) & 0xF)] |= (uint8_t)((1u << (unl & 7)) - 1u);
                     }
                     if (gold && RD32(p + 0x3668) != 99999) WR32(p + 0x3668, 99999);
                     int lv = (int32_t)RD32(p + 0x6108);

@@ -40,6 +40,7 @@ typedef struct {
     uint8_t prev[8];
 } FamUi;
 static FamUi g_fam[4];
+void fam_rb_vars(void) { void rb_var(void *p, size_t n); rb_var(g_bank, sizeof g_bank); rb_var(g_fam, sizeof g_fam); }   /* rollback (rb.c) */
 
 static uint32_t call(X86Context *c, uint32_t esp, uint32_t fn, int n, uint32_t a, uint32_t b, uint32_t d, uint32_t e, uint32_t f) {
     X86Context sub = *c;
@@ -66,7 +67,7 @@ int fam_sel(int port) { return g_fam[port].sel; }
 /* setup_player_models (64890), at its end: the four extra slots */
 void gt_fam_setup(X86Context *c, uint32_t esp) {
     for (int p = 0; p < 4; p++) {
-        snprintf((char *)g_mem + VA_SCRATCH, 32, "familiar%d", p);
+        { gt_mark(VA_SCRATCH, 32); snprintf((char *)g_mem + VA_SCRATCH, 32, "familiar%d", p); }
         g_bank[p].slot = call(c, esp, 0x968F0u, 3, RD32(0xBCDA3Cu), RD32(0xBCDA44u), VA_SCRATCH, 0, 0);
         g_bank[p].anim = call(c, esp, 0xA0380u, 1, ANIM_SIZE, 0, 0, 0, 0);
         g_bank[p].cls = g_bank[p].col = -1; g_bank[p].ready = 0;
@@ -85,8 +86,8 @@ static void fam_apply(X86Context *c, uint32_t esp, int p) {
             char cn[8] = { 0 }, on[8] = { 0 };
             memcpy(cn, g_mem + 0x123B18u + (uint32_t)cls * 4u, 4);
             memcpy(on, g_mem + RD32(0x123BB4u + (uint32_t)col * 4u), 4);
-            snprintf((char *)g_mem + path, 40, "players/%s/sfx%s", cn, on);
-            memcpy(g_mem + VA_SCRATCH + 0x40u, "anim", 5);
+            { gt_mark(path, 40); snprintf((char *)g_mem + path, 40, "players/%s/sfx%s", cn, on); }
+            { gt_mark(VA_SCRATCH + 0x40u, 5); memcpy(g_mem + VA_SCRATCH + 0x40u, "anim", 5); }
             /* as load_player_model (650F0) loads the effects bank */
             call(c, esp, 0x96C30u, 5, path, RD32(0xBCDA3Cu), 0, 0, slot);
             uint32_t got = call(c, esp, 0xA0110u, 4, path, VA_SCRATCH + 0x40u, ANIM_SIZE, g_bank[p].anim, 0);
@@ -100,7 +101,7 @@ static void fam_apply(X86Context *c, uint32_t esp, int p) {
     static const char *const nm[3] = { "FAMILIAR1", "FAMILIAR2", "FAMILIAR_SPIT" };
     uint32_t t[3];
     for (int i = 0; i < 3; i++) {
-        snprintf((char *)g_mem + VA_SCRATCH, 32, "%s", nm[i]);
+        { gt_mark(VA_SCRATCH, 32); snprintf((char *)g_mem + VA_SCRATCH, 32, "%s", nm[i]); }
         t[i] = call(c, esp, 0x16160u, 3, bank, VA_SCRATCH, 1, 0, 0);
     }
     WR32(VA_TEMPL + (uint32_t)p * 8u, t[0]); WR32(VA_TEMPL + (uint32_t)p * 8u + 4u, t[1]);
@@ -159,8 +160,8 @@ void gt_fam_menu(uint32_t p) {
     int on = p < 4 && invui_enabled() && (int32_t)RD32(PL(p) + 0x6108u) >= FAM_LEVEL && in_tower((int)p);
     uint32_t want = on ? VA_ITEMS : own;
     if (on) {
-        memcpy(g_mem + VA_WORD, "Familiar", 9);
-        memcpy(g_mem + VA_ITEMS, g_mem + own, 4 * 0x24);
+        { gt_mark(VA_WORD, 9); memcpy(g_mem + VA_WORD, "Familiar", 9); }
+        { gt_mark(VA_ITEMS, 6 * 0x24); memcpy(g_mem + VA_ITEMS, g_mem + own, 4 * 0x24); }
         memset(g_mem + VA_ITEMS + 4 * 0x24, 0, 2 * 0x24);
         WR32(VA_ITEMS + 4 * 0x24, VA_WORD); WR32(VA_ITEMS + 4 * 0x24 + 4, ID_FAMILIAR);
     }

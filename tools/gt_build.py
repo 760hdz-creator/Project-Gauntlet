@@ -19,6 +19,7 @@ import hashlib
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -160,6 +161,24 @@ def compile_all(jobs, cc, items):
             if code:
                 fail(f"compile failed: {os.path.basename(src)}\n{out[-3000:]}")
             print(f"compiled {os.path.basename(src)} ({done}/{len(items)})", flush=True)
+
+
+def group_vars(obj, tail):
+    """Renames .data and .bss of a COFF object to .data$r<tail> and .bss$rb<tail>: the linker sorts parts of a section by what follows the $."""
+    d = bytearray(open(obj, "rb").read())
+    nsec, opt = struct.unpack_from("<H", d, 2)[0], struct.unpack_from("<H", d, 16)[0]
+    for i in range(nsec):
+        at = 20 + opt + 40 * i
+        name = bytes(d[at:at + 8]).rstrip(b"\0")
+        if name in (b".data", b".bss"):
+            d[at:at + 8] = b".data$r" + tail if name == b".data" else b".bss$rb" + tail
+    open(obj, "wb").write(d)
+
+
+def group_rollback(rt):
+    """The variables of these modules lie together, between the marks of rb_a and rb_z: rollback (runtime/src/rb.c) copies them all."""
+    for name, tail in [("rb_a", b"a"), ("rb_z", b"z")] + [(m, b"m") for m in ("kernel", "sched", "memory", "nv2a", "dsound", "hle", "fs")]:
+        group_vars(os.path.join(rt, name + ".o"), tail)
 
 
 def copy_hud(root):
@@ -306,8 +325,14 @@ def main():
     items += [(os.path.join(src_dir, f), os.path.join(rt_obj, os.path.splitext(f)[0] + ".o"),
                CFLAGS + ["-I" + inc, "-I" + src_dir, f'-DGT_VERSION="{a.version}"'] + (CXXFLAGS if f.endswith(".cpp") else []))
               for f in sorted(os.listdir(src_dir)) if f.endswith((".c", ".cpp"))]
+    # what the game spends its time on, recorded in test runs (out/pgo.py): the compiler arranges the code for it, about 8 % faster.
+    # Functions that changed since are compiled as before. The results stay the same, bit for bit.
+    prof = os.path.join(KIT, "tools", "gauntlet.profdata")
+    if os.path.exists(prof):
+        items = [(s, o, f + ["-fprofile-instr-use=" + prof]) for s, o, f in items]
     step(f"Compiling {len(items)} files with {jobs} jobs (1 to 3 minutes)")
     compile_all(jobs, cc, items)
+    group_rollback(rt_obj)
 
     step("Linking gauntlet.exe")
     exe = os.path.join(root, "gauntlet.exe")

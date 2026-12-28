@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <string.h>
 #include "rt.h"
+#include "rb.h"
 #include "kelvin.h"
 #include "hdmesh.h"
 
@@ -76,6 +77,7 @@ static uint32_t dma_base(uint32_t handle) {
 /* Kelvin state the "GPU" acts on. */
 static uint32_t k_dma_semaphore, k_semaphore_offset;
 uint32_t g_kreg[0x800];
+RB_KEEP uint32_t g_kreg_gen;                   /* counts changes of the drawing state (gpu_d3d11.c: again) */
 
 uint32_t nv2a_dma_base(uint32_t handle) {
     static uint32_t cache_h[16], cache_b[16];
@@ -98,7 +100,8 @@ static void *grow(void *p, uint32_t *cap, uint32_t need, size_t sz) {
     if (need <= *cap) return p;
     uint32_t c = *cap ? *cap : 1024;
     while (c < need) c *= 2;
-    p = realloc(p, c * sz);
+    if (g_rb) { void *q = malloc(c * sz); if (q && p) memcpy(q, p, *cap * sz); p = q; }   /* the old one may come back with a saved state */
+    else p = realloc(p, c * sz);
     if (!p) rt_fatal("nv2a: out of memory");
     *cap = c;
     return p;
@@ -199,6 +202,7 @@ static void assemble(uint32_t prim, uint32_t b, uint32_t n) {
 }
 
 static void draw_arrays(uint32_t data) {
+    if (g_rb_fast) return;
     uint32_t start = data & 0xFFFFFF, n = (data >> 24) + 1;
     kv = grow(kv, &kv_cap, kv_n + n, sizeof(KVertex));
     uint32_t b = kv_n;
@@ -207,7 +211,54 @@ static void draw_arrays(uint32_t data) {
     assemble(k_prim, b, n);
 }
 
+/* The strips of one object (sDrawGeom, A5F30) differ in their vertices only, yet the game takes each through its driver: lock the vertex
+ * buffer, fences, push buffer commands, then our pusher and vertex fetch. The first strip of an object goes that way (it applies the state);
+ * the ones after it are made here from the game's own vertex records and drawn at once (gt_strip, called at the start of A5D40).
+ * A record has 0x24 bytes: +0 colour RGBA, +4 UV, +C second UV, +14 position, +20 strip break, +21 shader number.
+ * GT_STRIPS=0: off (to compare); 2: the game's way, and our vertices are compared with what came out of it. */
+static int strip_mode = -1, strip_ok, strip_uv2, strip_nouv2;
+static struct { KVertex *v; uint32_t cap, n; int on; uint32_t same, bad, first, shader, dirty, plan; } strip_chk;
+static void pfifo_kick(uint32_t put);
+
+static void strip_make(uint32_t rec, uint32_t n, KVertex *o) {
+    static float f255[256];
+    if (f255[255] == 0) for (int i = 0; i < 256; i++) f255[i] = i / 255.f;
+    for (uint32_t i = 0; i < n; i++, o++, rec += 0x24) {
+        *o = k_plan.v;
+        uint32_t c = RD32(rec), u;
+        for (int k = 0; k < 4; k++) o->a[3][k] = f255[c >> (8 * k) & 255];
+        for (int k = 0; k < 2; k++) { u = RD32(rec + 4 + 4 * k); memcpy(&o->a[9][k], &u, 4); }
+        if (strip_uv2) for (int k = 0; k < 2; k++) { u = RD32(rec + 0xC + 4 * k); memcpy(&o->a[10][k], &u, 4); }
+        else if (strip_nouv2) { o->a[10][0] = o->a[10][1] = o->a[10][2] = 0; o->a[10][3] = 1; }
+        for (int k = 0; k < 3; k++) { u = RD32(rec + 0x14 + 4 * k); memcpy(&o->a[0][k], &u, 4); }
+    }
+}
+
+/* are the arrays in use the ones strip_make fills? */
+static int strip_plan(void) {
+    int have = 0;
+    for (int i = 0; i < k_plan.n; i++) {
+        uint32_t a = k_plan.at[i].a, t = k_plan.at[i].type, z = k_plan.at[i].size;
+        if (a == 0 && t == 2 && z == 3) have |= 1;
+        else if (a == 3 && t == 0 && z == 4) have |= 2;
+        else if (a == 9 && t == 2 && z == 2) have |= 4;
+        else if (a == 10 && t == 2 && z == 2) have |= 8;
+        else return 0;
+    }
+    /* the second UV is in the format but the game did not write it ([150910] != 1: it left what the buffer held before, and its texture is one
+     * plain colour then): 0 here */
+    strip_uv2 = RD32(0x150910u) == 1; strip_nouv2 = (have & 8) && !strip_uv2;
+    return (have & 7) == 7 && (!strip_uv2 || (have & 8));
+}
+
 static void end_primitive(void) {
+    if (strip_chk.on) {
+        strip_chk.on = 0;
+        if (strip_nouv2) for (uint32_t i = 0; i < kv_n; i++) kv[i].a[10][0] = kv[i].a[10][1] = 0;
+        if (kv_n == strip_chk.n && !memcmp(kv, strip_chk.v, kv_n * sizeof *kv)) strip_chk.same++;
+        else if (strip_chk.bad++ < 10) LOG("[strip] differs: %u vertices, expected %u\n", kv_n, strip_chk.n);
+    }
+    if (g_rb_fast) { kv_n = ki_n = kelem_n = 0; return; }   /* rollback: frames played again are not shown */
     if (kelem_n) {
         kv = grow(kv, &kv_cap, kv_n + kelem_n, sizeof(KVertex));
         uint32_t b = kv_n;
@@ -222,6 +273,32 @@ static void end_primitive(void) {
         else gpu_draw(topo, kv, kv_n, ki, ki_n);
     }
     kv_n = ki_n = 0;
+}
+
+void gt_strip_begin(void) { strip_ok = 0; }
+int gt_strip(uint32_t rec, uint32_t n) {   /* 1 = drawn */
+    static uint32_t calls;
+    if (strip_mode == 2 && ++calls % 1000000 == 0)
+        LOG("[strip] waiting %08X: %u strips the same, %u different; the long way: %u first of an object, %u another shader or long, %u state waiting, %u other arrays\n",
+            RD32(0xD0190u), strip_chk.same, strip_chk.bad, strip_chk.first, strip_chk.shader, strip_chk.dirty, strip_chk.plan);
+    if (strip_mode < 0) { const char *e = getenv("GT_STRIPS"); strip_mode = e && *e ? atoi(e) : 1; }
+    if (!strip_mode || (int32_t)n < 3) return 0;
+    uint32_t dev = RD32(0xD0170u);
+    if (!strip_ok) { strip_ok = 1; strip_chk.first++; return 0; }             /* first of the object: the long way */
+    if (RD8(rec + 0x21) + 1u != RD32(0x150914u) || n > 256) { strip_chk.shader++; return 0; }
+    if (RD32(0xD0190u) & 0x7FFFFF8Fu) { strip_chk.dirty++; return 0; }
+    pfifo_kick(RD32(dev));                                                   /* what the game wrote so far comes first */
+    if (k_prim || !strip_plan()) { strip_chk.plan++; return 0; }
+    if (strip_mode == 2) {
+        strip_chk.v = grow(strip_chk.v, &strip_chk.cap, n, sizeof(KVertex));
+        strip_make(rec, n, strip_chk.v); strip_chk.n = n; strip_chk.on = 1;
+        return 0;
+    }
+    kv = grow(kv, &kv_cap, n, sizeof(KVertex));
+    strip_make(rec, n, kv); kv_n = n; ki_n = 0;
+    assemble(6, 0, n);
+    k_prim = 6; end_primitive(); k_prim = 0;
+    return 1;
 }
 
 static void add_element(uint32_t index) {
@@ -269,6 +346,8 @@ static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
         LOG("[pb] sub%u %04X = %08X\n", subch, method, data);
     if (method == 0) { sub_class[subch] = data; return; }
     if (subch != 0) return;   /* subchannel 0 = Kelvin (3D) */
+    /* 1500..1AFF: vertex arrays, vertex values, begin / end: what a draw is made of, not how it is drawn */
+    if (g_kreg[method >> 2] != data && (method < 0x1500 || method >= 0x1B00) && method != 0x1D6C && method != 0x1D70) g_kreg_gen++;
     g_kreg[method >> 2] = data;
     if (method >= 0x1500 && method < 0x1B00 && method != 0x17FC && method != 0x1800 && method != 0x1808 &&
         method != 0x1810 && method != 0x1818 && (method < 0x1720 || method >= 0x17A0))
@@ -287,8 +366,9 @@ static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
         if (!warned++) LOG("[pb] INLINE_ARRAY not implemented\n");
         break;
     }
-    case 0x1D94: gpu_clear(data); break;                                /* CLEAR_SURFACE */
+    case 0x1D94: if (!g_rb_fast) gpu_clear(data); break;                                /* CLEAR_SURFACE */
     case 0x012C:                                                        /* FLIP_INCREMENT_WRITE */
+        if (g_rb_fast) break;
         hdm_pb_flip();
         /* XDK Swap: 1D8C (scratch) holds the surface offset just completed */
         gpu_flip((nv2a_dma_base(KREG(K_DMA_COLOR)) + KREG(K_ZSTENCIL_CLEAR)) & 0x03FFFFFF);
@@ -305,6 +385,12 @@ static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
     }
 }
 
+/* rollback: commands the game wrote but did not start yet, at the end of a frame (they would be drawn with the next frame) */
+void nv2a_rb_check(void) {
+    static RB_KEEP int said; uint32_t dev = RD32(0xD0170u), put = dev ? RD32(dev) & 0x03FFFFFCu : 0, get = *reg(NV_USER_GET) & 0x03FFFFFCu;
+    if (put != get && said < 5) { said++; LOG("[rb] %d bytes of drawing commands left at a frame end (put %08X get %08X)\n", (int)(put - get), put, get); for (uint32_t q = get; q < put && q < get + 64; q += 4) LOG("[rb]   %08X\n", RD32(q)); }
+}
+
 /* ---- PVIDEO overlay ---- */
 static int ov_buffer;
 static uint32_t ov_frames;
@@ -318,7 +404,7 @@ static void pfifo_kick(uint32_t put) {
     uint32_t get = pb_get;
     for (int guard = 0; get != put; guard++) {
         if (guard > 4000000) { LOG("[pb] runaway push buffer at %08X (put %08X)\n", get, put); break; }
-        if (get == g_hdm_next) hdm_pb_event(get);
+        if (get == g_hdm_next && !g_rb_fast) hdm_pb_event(get);
         uint32_t cmd = RD32(get);
         get += 4;
         if ((cmd & 0xE0000003) == 0x20000000) { get = cmd & 0x03FFFFFC; continue; }     /* old jump */
@@ -387,6 +473,7 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
         return;
     }
     touch(a, 1, v);
+    rb_hw_touch(a - NV_BASE);
     switch ((a - NV_BASE) & ~3u) {
     /* interrupt status registers: write 1 to clear */
     case 0x000100: return;  /* PMC_INTR_0 is derived */
@@ -398,7 +485,7 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
     if (size == 4) WR32(a, v); else if (size == 2) WR16(a, (uint16_t)v); else WR8(a, (uint8_t)v);
     switch ((a - NV_BASE) & ~3u) {
     case 0x600800: if (pb_frame > 0) LOG("[crtc] start %08X tid %lu\n", v, GetCurrentThreadId()); break;
-    case NV_USER_PUT: pfifo_kick(v); break;
+    case NV_USER_PUT: { RB_TIC; pfifo_kick(v); RB_TOC(0); break; }
     case NV_USER_GET: pb_get = v & 0x03FFFFFC; break;
     case 0x008700:                                        /* PVIDEO_BUFFER: buffer queued for display */
         if (v & 0x01) ov_buffer = 0;
@@ -437,7 +524,7 @@ int nv2a_overlay(NvOverlay *o) {
 #define NV_GPU_IRQ      3
 
 void nv2a_vblank(void) {
-    gpu_vblank();
+    if (!g_rb_fast) gpu_vblank();
     *reg(NV_PCRTC_INTR) |= 1;
     if (*reg(NV_PCRTC_INTR_EN) & 1) kernel_raise_irq(NV_GPU_IRQ);
 }

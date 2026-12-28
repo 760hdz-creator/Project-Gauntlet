@@ -1,6 +1,7 @@
 /* xboxkrnl HLE. Kernel imports resolve to sentinel VAs (KSENTINEL_BASE + ordinal*4) or to
  * data objects in the kernel area. kernel_call() runs the handler and emulates the return
  * (stdcall/fastcall pop, cdecl leaves args). */
+#include "rb.h"
 #include <windows.h>
 #include <stdlib.h>
 #include "rt.h"
@@ -344,7 +345,7 @@ K(250, ObfDereferenceObject) { return 0; }
 /* critical sections: { DISPATCHER_HEADER Event (16); LockCount; RecursionCount; OwningThread } */
 K(291, RtlInitializeCriticalSection) {
     uint32_t cs = ARG(0);
-    memset(g_mem + cs, 0, 28);
+    { gt_mark(cs, 28); memset(g_mem + cs, 0, 28); }
     WR8(cs, SynchronizationEvent);
     WR8(cs + 2, 4);
     WR32(cs + 16, 0xFFFFFFFF);
@@ -429,6 +430,7 @@ K(8, DbgPrint) {
  * boot after it prepares the hard disk partitions (a fresh out\hdd): relaunch this exe the way the console relaunches
  * the title. GT_INPUT runs just exit (a relaunch would replay the script). */
 K(49, HalReturnToFirmware) {
+    rb_need_confirmed();
     LOG("[kernel] HalReturnToFirmware(%u)\n", ARG(0));
     if (ARG(0) >= 1 && ARG(0) <= 3 && !getenv("GT_INPUT") && !getenv("GT_NET")) {   /* netplay: no relaunch (it would join again) */
 #ifndef _WIN32
@@ -489,12 +491,12 @@ static void sha1_final(Sha1 *s, uint8_t out[20]) {
     for (int i = 0; i < 20; i++) out[i] = (uint8_t)(s->h[i / 4] >> (24 - 8 * (i % 4)));
 }
 
-K(335, XcSHAInit) { Sha1 s; sha1_init(&s); memcpy(g_mem + ARG(0), &s, sizeof s); return 0; }
+K(335, XcSHAInit) { Sha1 s; sha1_init(&s); gt_mark(ARG(0), sizeof s); memcpy(g_mem + ARG(0), &s, sizeof s); return 0; }
 K(336, XcSHAUpdate) {
     Sha1 s;
     memcpy(&s, g_mem + ARG(0), sizeof s);
     sha1_update(&s, g_mem + ARG(1), ARG(2));
-    memcpy(g_mem + ARG(0), &s, sizeof s);
+    gt_mark(ARG(0), sizeof s); memcpy(g_mem + ARG(0), &s, sizeof s);
     return 0;
 }
 K(337, XcSHAFinal) {
@@ -578,7 +580,7 @@ K(100, KeDisconnectInterrupt) {
 void kernel_raise_irq(int level) { irq_pending |= 1u << level; }
 K(46, HalReadWritePCISpace) {
     /* (Bus, Slot, Register, Buffer, Length, WritePCISpace): reads return zeros */
-    if (!ARG(5)) memset(g_mem + ARG(3), 0, ARG(4));
+    if (!ARG(5)) { gt_mark(ARG(3), ARG(4)); memset(g_mem + ARG(3), 0, ARG(4)); }
     return 0;
 }
 K(142, KeSaveFloatingPointState) { return STATUS_SUCCESS; }
@@ -610,7 +612,7 @@ static void timer_remove(uint32_t timer) {
 
 K(107, KeInitializeDpc) {
     uint32_t d = ARG(0);
-    memset(g_mem + d, 0, 28);
+    { gt_mark(d, 28); memset(g_mem + d, 0, 28); }
     WR16(d, 0x13);
     WR32(d + 12, ARG(1));
     WR32(d + 16, ARG(2));
@@ -630,7 +632,7 @@ K(137, KeRemoveQueueDpc) {
 }
 K(113, KeInitializeTimerEx) {
     uint32_t t = ARG(0);
-    memset(g_mem + t, 0, 40);
+    { gt_mark(t, 40); memset(g_mem + t, 0, 40); }
     WR8(t, (uint8_t)(NotificationTimer + ARG(1)));
     WR8(t + 2, 10);
     return 0;

@@ -5666,3 +5666,6 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - RELEASED v0.2.23 (2026-12-28 about 12:45 AM, GitLab + forge + GitHub, tag v0.2.23 = 505e872). Notes out/notes0223.md, hashes out/sha0223.txt, all 9 downloads match. Homepage card deployed (forge-infra 6ade576).
   TESTED: zip --prepare with the compiler download (86 s), that build played in A1 and D1. NOT TESTED: setup / update run, Linux and Android game run, online play over the internet or with this version.
   The desktop has 0.2.23 with the private parts and the new launcher.exe (backups gauntlet.exe.bak-2026-12-28c, launcher.exe.bak-2026-12-28). The laptop still has rb13.
+- AFTER v0.2.23, committed and on the desktop (exe backup bak-2026-12-28d), not in a release (gpu_d3d11.c only): soft smoke. Ash smoke clouds are flat cards and the depth test cut them off in a straight line at rock walls. The stain shader now reads the
+  scene depth (ZSurface.dsv_ro + srv at t1, all MSAA samples) and fades kind 6 out over 0.9 x its radius before the surface behind; the same in ip_draw_frame with our own depth. GT_SMOKESOFT=0 = as before,
+  GT_IPSHOT=N saves our in-between frames as f..._ip.bmp. Checked: F1 with MSAA 4 and 1 and GT_INTERP=1, H1; rain in D1 0.0 difference; F1 about 278 fps both ways (two runs each). Build: out/gauntlet_rb.exe.

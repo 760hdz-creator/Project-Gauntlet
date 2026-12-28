@@ -539,7 +539,7 @@ typedef struct {
 } Surface;
 static void ip_rec_stain(Surface *rt, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, const VSConst *vc,
                          ID3D11PixelShader *ps, void *bs, void *ds, void *rs);
-typedef struct { uint32_t addr; int w, h; ID3D11Texture2D *tex; ID3D11DepthStencilView *dsv; ID3D11ShaderResourceView *srv; } ZSurface;
+typedef struct { uint32_t addr; int w, h; ID3D11Texture2D *tex; ID3D11DepthStencilView *dsv, *dsv_ro; ID3D11ShaderResourceView *srv; } ZSurface;   /* dsv_ro: test against it while a shader reads it */
 static Surface rts[16]; static int n_rts;
 static ZSurface zss[8]; static int n_zss;
 
@@ -592,7 +592,8 @@ static Surface *get_rt(uint32_t addr, int w, int h) {
 }
 
 static void zs_make(ZSurface *z, int hw, int hh) {
-    if (z->tex) { ID3D11Texture2D_Release(z->tex); ID3D11DepthStencilView_Release(z->dsv); if (z->srv) ID3D11ShaderResourceView_Release(z->srv); z->srv = NULL; }
+    if (z->tex) { ID3D11Texture2D_Release(z->tex); ID3D11DepthStencilView_Release(z->dsv); if (z->srv) ID3D11ShaderResourceView_Release(z->srv); z->srv = NULL;
+                  if (z->dsv_ro) ID3D11DepthStencilView_Release(z->dsv_ro); z->dsv_ro = NULL; }
     D3D11_TEXTURE2D_DESC d = {0};
     d.Width = hw; d.Height = hh; d.MipLevels = 1; d.ArraySize = 1;
     /* typeless so the scene effects (fx_apply) can read the depth */
@@ -603,6 +604,9 @@ static void zs_make(ZSurface *z, int hw, int hh) {
     dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
     dd.ViewDimension = g_msaa > 1 ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
     ID3D11Device_CreateDepthStencilView(dev, (ID3D11Resource *)z->tex, &dd, &z->dsv);
+    dd.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+    z->dsv_ro = NULL;
+    ID3D11Device_CreateDepthStencilView(dev, (ID3D11Resource *)z->tex, &dd, &z->dsv_ro);
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {0};
     sd.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
     sd.ViewDimension = g_msaa > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
@@ -2679,6 +2683,13 @@ void gpu_gore_drops(const float p[3], float floor_y, const float dir[2], float s
 /* d = fresh colour + fade, s = dry colour + wetness, t0 = place in the quad, seed, kind (0 pool, 1 spot, 2 drop in the air),
  * t1 = from the eye to the point, in the world (for the wet shine), t2.xy = the quad's direction on the floor */
 static const char *stain_ps_src =
+    "#ifdef MS\n"
+    "Texture2DMS<float, MS> dz : register(t1);\n"
+    "#else\n"
+    "Texture2D<float> dz : register(t1);\n"
+    "#define MS 1\n"
+    "#define ONE\n"
+    "#endif\n"
     "struct VO { float4 pos:SV_Position; float4 d:COLOR0; float4 s:COLOR1; float4 t0:TEXCOORD0; float4 t1:TEXCOORD1;\n"
     "            float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; float fog:FOG; };\n"
     "float h(float n) { return frac(sin(n) * 43758.5453); }\n"
@@ -2689,11 +2700,22 @@ static const char *stain_ps_src =
     "  float2 b = float2(vn(q), vn(q + 31.3)) - 0.5, d = float2(vn(q * 3.1 + 7.7), vn(q * 3.1 + 53.1)) - 0.5;\n"
     "  return max(length(u + (b * 0.62 + d * 0.16) * k) / 0.56, smoothstep(0.80, 1.0, length(u)) * 1.1); }\n"
     "float thick(float2 u, float sd) { return smoothstep(1, 0.72, puddle(u, sd, 1)) + 0.10 * vn(u * 5 + sd); }\n"
+    /* smoke: 0 at the surface behind it, 1 from t2.y units in front of it. t3 = its distance and the projection (wx_draw).
+     * Only the samples it is in front of count: the others the depth test takes away */
+    "float soft(VO i) { if (i.t2.y <= 0) return 1; float a = 0, n = 0;\n"
+    "  [unroll] for (int k = 0; k < MS; k++) {\n"
+    "#ifdef ONE\n"
+    "    float z = dz.Load(int3(i.pos.xy, 0));\n"
+    "#else\n"
+    "    float z = dz.Load(int2(i.pos.xy), k);\n"
+    "#endif\n"
+    "    float d = z >= 0.99999 ? 1e6 : (z * i.t2.x - i.t3.y) / (z * i.t3.w - i.t3.z) - i.t3.x; if (d > 0) { a += smoothstep(0, 1, d / i.t2.y); n++; } }\n"
+    "  return n > 0 ? a / n : 0; }\n"
     "float4 main(VO i) : SV_Target {\n"
     "  float2 u = i.t0.xy * 2 - 1; float sd = i.t0.z, wet = i.s.a;\n"
     /* weather (weather.c): 3 a streak, bright at its lower end, 4 a flake, 5 sheet lightning over the whole picture, 6 a cloud of smoke */
     "  if (i.t0.w > 5.5) { float2 q = u * 1.6 + sd; float n = vn(q) * 0.6 + vn(q * 2.3 + 9.1) * 0.4;\n"
-    "    return float4(i.d.rgb * (0.8 + 0.4 * n), i.d.a * smoothstep(1, 0.1, length(u) + (n - 0.5) * 0.7) * smoothstep(1, 0.75, length(u))); }\n"
+    "    return float4(i.d.rgb * (0.8 + 0.4 * n), i.d.a * smoothstep(1, 0.1, length(u) + (n - 0.5) * 0.7) * smoothstep(1, 0.75, length(u)) * soft(i)); }\n"
     "  if (i.t0.w > 4.5) return i.d;\n"
     "  if (i.t0.w > 3.5) return float4(i.d.rgb, i.d.a * smoothstep(1, 0.15, length(u)));\n"
     "  if (i.t0.w > 2.5) return float4(i.d.rgb, i.d.a * smoothstep(1, 0.2, abs(u.y)) * smoothstep(-1, 0.6, u.x) * smoothstep(1, 0.8, u.x));\n"
@@ -2803,6 +2825,7 @@ static void wx_draw(GoreBatch *b) {
     }
     if (!nh) return;
     for (int k = 0; k < 3; k++) { f[k] /= nh; if (!(fabsf(f[k]) < 1e5f)) return; }
+    static int soft = -1; if (soft < 0) { const char *e = getenv("GT_SMOKESOFT"); soft = !e || *e != '0'; }   /* test: 0 = as before */
     int n = weather_make(w, g_gore_t, f, b->T, (const float (*)[3])hero, nh);
     for (int i = 0; i < n; i++) {
         float c[3], d[3], e[3];
@@ -2819,6 +2842,11 @@ static void wx_draw(GoreBatch *b) {
             q[k][0] = c[0] + d[0] * lu + nx * lv; q[k][1] = c[1] + d[1] * lu + ny * lv; q[k][2] = c[2] + d[2] * lu;
         }
         wx_quad(b, (const float (*)[3])q, w[i].c, w[i].a, w[i].seed, (float)w[i].kind);
+        if (w[i].kind == 6 && soft) for (int k = 0; k < 4; k++) {   /* a flat card: without this the rock it goes into cuts it off in a line */
+            KVertex *v = &b->v[b->nv - 4 + k]; const float *M = g_st.M, zx = g_st.zs[0];
+            v->a[11][0] = M[15]; v->a[11][1] = rd * 0.9f;
+            v->a[12][0] = -c[2]; v->a[12][1] = zx * M[11]; v->a[12][2] = zx * M[10]; v->a[12][3] = M[14];
+        }
     }
     float fl = weather_flash(g_gore_t);
     if (fl > 0.01f) {
@@ -2835,7 +2863,10 @@ static void gore_draw_stains(void) {
     gore_cap_end();
     if ((!gore_any() && !weather_kind()) || !g_st.rt || !g_st.zs_s || stain_failed) return;
     if (!stain_ps) {
-        ID3DBlob *b = compile(stain_ps_src, "ps_5_0");
+        static char src[12000]; char ms[24] = "";
+        if (g_msaa > 1) snprintf(ms, sizeof ms, "#define MS %d\n", g_msaa);
+        snprintf(src, sizeof src, "%s%s", ms, stain_ps_src);
+        ID3DBlob *b = compile(src, "ps_5_0");
         if (!b || FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &stain_ps))) {
             stain_failed = 1; LOG("[gore] stain shader failed\n"); return;
         }
@@ -2896,7 +2927,8 @@ static void gore_draw_stains(void) {
     dc.vc_ok = 0;
     UINT first; INT base;
     if (!geom_push(v, nv, idx, ni, 1.0f, &first, &base)) return;
-    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &g_st.rt->rtv, g_st.zs_s->dsv);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &g_st.rt->rtv, g_st.zs_s->dsv_ro);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &g_st.zs_s->srv);
     D3D11_VIEWPORT vpt = {0, 0, (float)g_st.rt->hw, (float)g_st.rt->hh, 0, 1};
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vpt);
     float bf[4] = {0};
@@ -2912,6 +2944,8 @@ static void gore_draw_stains(void) {
     ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
     ID3D11DeviceContext_PSSetShader(ctx, stain_ps, NULL, 0);
     ID3D11DeviceContext_DrawIndexed(ctx, ni, first, 0);
+    ID3D11ShaderResourceView *none = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &none);
     ip_rec_stain(g_st.rt, v, nv, ni, first, base, &vc, stain_ps, stain_bs, stain_ds, stain_rs);
     g_st.rt->dirty = 1;
     static int logged;
@@ -6514,6 +6548,7 @@ static void ip_clear(const IpOp *o, Surface *s) {
     }
 }
 
+static void screenshot_tex(ID3D11Texture2D *src);
 static void ip_targets(const Surface *src) {   /* a surface and a depth like the game's, ours */
     Surface *s = &g_ip.s;
     if (s->tex && s->hw == src->hw && s->hh == src->hh && !s->ms == !src->ms) return;
@@ -6710,8 +6745,11 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
         }
         if (!last || last->ds != o->ds || last->sref != o->sref) ID3D11DeviceContext_OMSetDepthStencilState(ctx, (ID3D11DepthStencilState *)o->ds, o->sref);
         if (!last || last->rs != o->rs) ID3D11DeviceContext_RSSetState(ctx, (ID3D11RasterizerState *)o->rs);
+        int st = o->ps == stain_ps && has_z;                  /* smoke reads the depth: ours, not the real frame's */
+        if (st) { ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &g_ip.s.rtv, g_ip.z.dsv_ro); ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &g_ip.z.srv); }
         ID3D11DeviceContext_DrawIndexed(ctx, o->ni, o->first, o->base);
         last = o;
+        if (st) { ID3D11ShaderResourceView *no = NULL; ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &no); has_z = has_mat = -1; last = NULL; }
     }
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
     ID3D11ShaderResourceView *none = NULL;
@@ -6720,6 +6758,9 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
     dc_gen++;
     g_ip.s.dirty = 1;
     surface_resolve(&g_ip.s);
+    {   static int every = -1; if (every < 0) { const char *e = getenv("GT_IPSHOT"); every = e ? atoi(e) : 0; }   /* test: save ours every N frames as f..._ip.bmp */
+        if (every > 0 && frame_no % every == 0 && RD32(0xBD4D60u) == 0x4010u) { strcpy(g_shot_sfx, "_ip"); screenshot_tex(g_ip.s.tex); g_shot_sfx[0] = 0; }
+    }
     /* shown like the real frame: into the window, or into the picture vk_present.c hands to the frame generation */
     if (!out) {
         ID3D11Texture2D *tx = vkp_ip_target();

@@ -34,7 +34,7 @@ def main():
         return
     count = collections.Counter()
     for line in open(sys.argv[3], 'rb'):
-        m = re.search(rb'\[snd\] (\d+) Hz (\d+) bytes vol (-?\d+) loop (\d) : ([0-9a-f]{32})', line)
+        m = re.search(rb'\[snd\] (\d+) Hz (\d+) bytes vol (-?\d+) loop (\d)(?: group \d)? : ([0-9a-f]{32})', line)
         if not m:
             continue
         key, name = bytes.fromhex(m.group(5).decode()), '? (a stream or a sound not in the banks)'

@@ -369,6 +369,16 @@
       "defaults": { "settings/GT_HDAUDIO": "all" }
     },
     {
+      "id": "voices", "label": "Voices", "group": "Audio",
+      "help": "French and German need the voices of your own European disc (the game's own launcher: Recomp Settings > Gameplay). Without them the voices stay English. The texts are always English.",
+      "choices": [
+        { "label": "English", "set": { "settings/GT_LANG": "en" } },
+        { "label": "French", "set": { "settings/GT_LANG": "fr" } },
+        { "label": "German", "set": { "settings/GT_LANG": "de" } }
+      ],
+      "defaults": { "settings/GT_LANG": "en" }
+    },
+    {
       "id": "gore", "label": "Gore", "group": "Graphics",
       "help": "Drops of blood fly when an enemy is hit or killed, and pools stay on the floor until the level ends. Skeletons, ghosts and other bloodless enemies do not bleed.",
       "choices": [

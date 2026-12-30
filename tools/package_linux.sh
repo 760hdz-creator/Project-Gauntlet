@@ -33,7 +33,7 @@ for f in "$akit/licenses/"*; do cp "$f" "$kit/licenses/android_$(basename "$f")"
 
 # kit files (git-tracked)
 ship=(VERSION README.md recomp/lift.py recomp/hle.txt recomp/hooks.txt recomp/seeds_extra.txt 'recomp/include/*'
-      tools/gt_build.py tools/gt_android.py tools/pyrun.py tools/extract_xiso.py tools/match_pdb.py tools/pdb2.py tools/xbedis.py)
+      tools/gt_build.py tools/gt_android.py tools/pyrun.py tools/extract_xiso.py tools/gt_lang.py tools/match_pdb.py tools/pdb2.py tools/xbedis.py)
 cd "$root"
 for pat in "${ship[@]}"; do
     git ls-files -- "$pat" | while read -r f; do mkdir -p "$kit/$(dirname "$f")"; tr -d '\r' < "$f" > "$kit/$f"; done

@@ -147,6 +147,26 @@ static void normalize(const char *in, char *out) {
     strcpy(out, tmp);
 }
 
+/* Voice language: GT_LANG=fr or de plays the French or German voices and movie sound of the European disc. tools/gt_lang.py
+ * copies them from the player's own disc into lang/fr and lang/de (AUDIO/<bank>.vbk, MOVIES/<movie>.wmv), next to game/.
+ * Both discs have the same audio code, the same sound table and the same pictures in the movies, so a file of theirs simply
+ * takes the place of ours; one that is not there stays English. Only the host path changes: the rest of the runtime knows
+ * files by the guest path. Not online: the game asks how far a voice is, so every PC must play the same files. */
+static void lang_path(const char *rest, char *host) {
+    const char *e = getenv("GT_LANG");
+    if (!e || !*e || g_det) return;
+    const char *lang = !_stricmp(e, "fr") ? "fr" : !_stricmp(e, "de") ? "de" : NULL;
+    while (*rest == '\\') rest++;
+    size_t n = strlen(rest);
+    if (!lang || n < 5) return;
+    if (!(!_strnicmp(rest, "audio\\", 6) && !_stricmp(rest + n - 4, ".vbk")) &&
+        !(!_strnicmp(rest, "movies\\", 7) && !_stricmp(rest + n - 4, ".wmv"))) return;
+    char p[MAX_PATH];
+    if (snprintf(p, sizeof p, "lang\\%s\\%s", lang, rest) >= (int)sizeof p) return;
+    DWORD a = GetFileAttributesA(p);
+    if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) strcpy(host, p);
+}
+
 /* Guest object path -> host path; 0 if not mappable. */
 static int to_host(const char *gpath, char *host) {
     char p[MAX_PATH];
@@ -181,6 +201,7 @@ static int to_host(const char *gpath, char *host) {
     snprintf(host, MAX_PATH, "%s%s", prefix, rest);
     size_t l = strlen(host);
     while (l && host[l - 1] == '\\') host[--l] = 0;
+    if (!strcmp(prefix, "game")) lang_path(rest, host);
     return 1;
 }
 
@@ -234,7 +255,7 @@ static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint3
         static const DWORD disp_map[] = {CREATE_ALWAYS, OPEN_EXISTING, CREATE_NEW, OPEN_ALWAYS, TRUNCATE_EXISTING,
                                          CREATE_ALWAYS};
         DWORD d = disposition < 6 ? disp_map[disposition] : OPEN_EXISTING;
-        int readonly = !_strnicmp(host, "game", 4);
+        int readonly = !_strnicmp(host, "game", 4) || !_strnicmp(host, "lang\\", 5);
         h = CreateFileA(host, readonly ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                         NULL, readonly ? OPEN_EXISTING : d, FILE_ATTRIBUTE_NORMAL, NULL);
     }

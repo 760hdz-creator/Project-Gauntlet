@@ -20,7 +20,8 @@ def find_partition(f):
     raise SystemExit("XDVDFS magic not found")
 
 
-def read_dir(f, base, sector, size, out, rel=""):
+def read_dir(f, base, sector, size, out, rel="", pick=None):
+    """pick(path in the image) -> the path to write below out, or None to leave the file out (default: everything)."""
     f.seek(base + sector * SECTOR)
     table = f.read(size)
     seen = set()
@@ -36,12 +37,16 @@ def read_dir(f, base, sector, size, out, rel=""):
         name = table[off + 14 : off + 14 + nlen].decode("latin-1")
         path = os.path.join(rel, name)
         if attr & 0x10:
-            os.makedirs(os.path.join(out, path), exist_ok=True)
+            if not pick:
+                os.makedirs(os.path.join(out, path), exist_ok=True)
             if length:
-                read_dir(f, base, start, length, out, path)
-        else:
+                read_dir(f, base, start, length, out, path, pick)
+        elif not pick or pick(path):
+            dest = os.path.join(out, pick(path) if pick else path)
+            if pick:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
             f.seek(base + start * SECTOR)
-            with open(os.path.join(out, path), "wb") as o:
+            with open(dest, "wb") as o:
                 left_bytes = length
                 while left_bytes:
                     chunk = f.read(min(left_bytes, 1 << 20))

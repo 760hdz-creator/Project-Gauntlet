@@ -412,6 +412,16 @@ void dsound_det_pump(void) {
     }
 }
 
+/* For reports of a silent game (GitHub #20): the loudest sample handed to the device, in the log every 10 s for the first
+ * minute and then once a minute. A peak above 0 with nothing to hear = the sound is lost after us (Windows, driver, device). */
+static void out_log(const int16_t *s, int n) {
+    static RB_KEEP int peak, frames, lines;
+    for (int i = 0; i < 2 * n; i++) { int a = s[i] < 0 ? -s[i] : s[i]; if (a > peak) peak = a; }
+    if ((frames += n) < OUT_RATE * (lines < 6 ? 10 : 60)) return;
+    LOG("[dsound] output peak %d of 32767 (music gain %.2f, sounds %.2f, movies %.2f)\n", peak, g_vol_gain[0], g_vol_gain[1], g_vol_gain[2]);
+    peak = frames = 0; lines++;
+}
+
 #ifndef _WIN32
 /* Linux: SDL3 audio stream, kept 3 buffers (60 ms) ahead like the waveOut queue. */
 #include <SDL3/SDL.h>
@@ -432,6 +442,7 @@ static DWORD WINAPI mixer_thread(void *arg) {
     for (;;) {
         while (SDL_GetAudioStreamQueued(st) < OUT_BUFS * (int)sizeof pcm) {
             out_fill(pcm, OUT_FRAMES);
+            out_log(pcm, OUT_FRAMES);
             SDL_PutAudioStreamData(st, pcm, sizeof pcm);
         }
         Sleep(5);
@@ -446,7 +457,12 @@ static DWORD WINAPI mixer_thread(void *arg) {
     const char *no = getenv("GT_NOAUDIO");
     if (!(no && *no == '1')) {
         WAVEFORMATEX wf = { WAVE_FORMAT_PCM, 2, OUT_RATE, OUT_RATE * 4, 4, 16, 0 };
-        if (waveOutOpen(&wo, WAVE_MAPPER, &wf, (DWORD_PTR)ev, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) wo = NULL;
+        MMRESULT r = waveOutOpen(&wo, WAVE_MAPPER, &wf, (DWORD_PTR)ev, 0, CALLBACK_EVENT);
+        if (r != MMSYSERR_NOERROR) { wo = NULL; LOG("[dsound] waveOutOpen failed: error %u, %u output devices\n", r, waveOutGetNumDevs()); }
+    } else LOG("[dsound] GT_NOAUDIO=1: the sound is switched off\n");
+    for (UINT i = 0; i < waveOutGetNumDevs(); i++) {   /* the first one is normally the Windows default, where we play */
+        WAVEOUTCAPSA cap;
+        if (waveOutGetDevCapsA(i, &cap, sizeof cap) == MMSYSERR_NOERROR) LOG("[dsound] output device %u: %s\n", i, cap.szPname);
     }
     LOG("[dsound] mixer: %s\n", wo ? "waveOut 48 kHz" : "no output device (silent, paced)");
     if (!wo) {
@@ -461,12 +477,15 @@ static DWORD WINAPI mixer_thread(void *arg) {
         out_fill(pcm[i], OUT_FRAMES);
         waveOutWrite(wo, &hdr[i], sizeof hdr[i]);
     }
+    MMRESULT last = MMSYSERR_NOERROR;
     for (;;) {
         WaitForSingleObject(ev, 100);
         for (int i = 0; i < OUT_BUFS; i++) {
             if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
             out_fill(pcm[i], OUT_FRAMES);
-            waveOutWrite(wo, &hdr[i], sizeof hdr[i]);
+            out_log(pcm[i], OUT_FRAMES);
+            MMRESULT r = waveOutWrite(wo, &hdr[i], sizeof hdr[i]);
+            if (r != last) { last = r; LOG("[dsound] waveOutWrite: %s (error %u)\n", r ? "failed" : "works again", r); }
         }
     }
 }

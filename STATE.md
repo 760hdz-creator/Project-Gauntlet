@@ -5669,3 +5669,17 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - AFTER v0.2.23, committed and on the desktop (exe backup bak-2026-12-28d), not in a release (gpu_d3d11.c only): soft smoke. Ash smoke clouds are flat cards and the depth test cut them off in a straight line at rock walls. The stain shader now reads the
   scene depth (ZSurface.dsv_ro + srv at t1, all MSAA samples) and fades kind 6 out over 0.9 x its radius before the surface behind; the same in ip_draw_frame with our own depth. GT_SMOKESOFT=0 = as before,
   GT_IPSHOT=N saves our in-between frames as f..._ip.bmp. Checked: F1 with MSAA 4 and 1 and GT_INTERP=1, H1; rain in D1 0.0 difference; F1 about 278 fps both ways (two runs each). Build: out/gauntlet_rb.exe.
+
+## FRENCH AND GERMAN VOICES (GitHub #21) + SOUND LOG LINES (GitHub #20) (2026-12-30), version still 0.2.23
+
+- The European disc (`Gauntlet - Dark Legacy (Europe) (En,Fr,De).7z` in the root, git-ignored) = the US files + AUDIO_F/G (47 banks each), MOVIES_F/G (5 each), WDATA/*_F/_G.WAD (level names), TEXT/fr_all.rom, ger_all.rom. Its English sound is the US sound, byte for byte.
+- US and PAL audio code are the same (compared function by function; only AudioLoadBank differs: it picks the folder). Same AUDATPS2.ROM; all 1,252 sounds of the table exist in the F and G banks. Movie pictures are identical, so HD movies fit.
+- `tools/gt_lang.py --root <dir> --iso <PAL iso>` copies only those into lang/fr and lang/de (155 MB). `GT_LANG=fr|de`: fs.c lang_path swaps the host path per file, missing files stay English. Off with g_det (netplay): voice positions feed the game state.
+- Launcher: Recomp Settings > Gameplay > Voices + "Add from a European disc..."; recomplauncher.json "voices"; README section; uninstall removes lang.
+- sndcat.h now has the 1,016 French and German lines too, so the volume sliders work (tools/hdaudio/sndcat.py <game> <PAL files>).
+- NOT done: texts. PAL keeps them in one *_all.rom, the US exe reads ENGLISH/HINTS_E/SCROLL_E.ROM with other layouts and has some texts in the exe.
+- #20: the log now names the Windows output devices, waveOutOpen / waveOutWrite errors, and the output peak every 10 s ("output peak 0" = our mixer is silent; above 0 = lost after us). Cause of the report still unknown.
+- vbk_names.py log had stopped reading [snd] lines since "group N" was added; fixed.
+- Tested (out/gauntlet_lang.exe): fr, de, en through select, Tower, A1; fr and de in A4/A5 (Chimera bank); GT_DET=1 stays English; real output nearly muted; fr with HD audio. 0 FATAL;
+  a new runestone's Tower speech starts in both languages; a full disc extraction is unchanged. AUDATPS2.ROM holds the US lengths (255 German lines are longer): only AudioPickupRune reads them, the PAL game does the same.
+- NOT tested: the launcher's button with the file dialog, Linux, Android, listening by ear.

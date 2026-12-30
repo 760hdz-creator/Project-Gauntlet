@@ -1,5 +1,7 @@
 # Game assets / dumps (never commit copyrighted data)
 *.iso
+*.7z
+/lang/
 *.xex
 *.elf
 *.dol

@@ -71,6 +71,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Pictures](#pictures)
 - [Install](#install)
 - [HD pack](#hd-pack)
+- [French and German voices](#french-and-german-voices)
 - [Controls](#controls)
 - [Items and shop](#items-and-shop)
 - [Online play (beta)](#online-play-beta)
@@ -247,6 +248,22 @@ the three zips into the game's folder and put `hdaudio.pak` there too.
 
 The **HD Content** page shows what is on and working. Turn HD audio on or off in the game under **Recomp Settings > Audio**.
 
+<a id="french-and-german-voices"></a>
+
+## French and German voices
+
+Optional. They come from your own European disc: Gauntlet: Dark Legacy (Xbox, Europe, En/Fr/De). You still need the USA
+disc for the game itself.
+
+1. In the launcher, open **Recomp Settings > Gameplay** and click **Add from a European disc**. Pick the `.iso` (unpack a
+   `.7z` or `.zip` first). Only the French and German sound is copied, about 155 MB.
+2. Set **Voices** to French or German.
+
+This changes the voices and the sound of 5 movies. The texts on the screen stay English, and so does online play.
+
+Without the launcher (Linux): run `python3 -I kit/tools/gt_lang.py --root . --iso "<European image>"` in the game folder, then
+add `GT_LANG=fr` or `GT_LANG=de` under `[settings]` in its `settings.ini`.
+
 ## Controls
 
 | Xbox pad | Keyboard |
@@ -335,7 +352,7 @@ others say "next start".
 | Display | Resolution, widescreen, ultra wide, 60 fps, camera zoom, graphics card |
 | Graphics | Quality presets (Low to Ultra), anti-aliasing, FSR / DLSS, frame generation, HDR, Reflex |
 | Effects | Lighting, materials, reflections, fog, weather, motion blur, colours |
-| Gameplay | HUD, item wheel, gore, achievements |
+| Gameplay | HUD, item wheel, gore, achievements, French and German voices (launcher) |
 | Audio (in the game) | HD audio and all volume sliders, with one for the intro |
 | HD Content | HD textures, characters, movies and audio |
 | Controls | Buttons and keys |

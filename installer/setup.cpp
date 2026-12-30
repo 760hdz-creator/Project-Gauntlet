@@ -51,7 +51,7 @@ enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, ID_HDA_STATUS, ID_HDC_USE, ID_HDC_EDIT, ID_HDC_BROWSE, ID_HDC_ZIP, ID_HDC_STATUS, ID_HD_LAST, ID_HD_SUM, ID_HD_WORK, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
        ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_WEATHER, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
-       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_STEAM, ID_PADPLAYER, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
+       ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_STEAM, ID_PADPLAYER, ID_LANG, ID_LANG_ADD, ID_LANG_STATUS, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_ONLINE, PG_COUNT };
 #define WM_APP_STATUS (WM_APP + 1)
@@ -61,6 +61,7 @@ enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAME
 #define WM_APP_UPDATING (WM_APP + 5) // launcher: wp 1 = new setup started (close), 0 = download failed
 #define WM_APP_ANDROID (WM_APP + 6)  // launcher: Android APK build finished (wp 1 = ok; g_error / g_apk)
 #define WM_APP_NVGET (WM_APP + 8)    // launcher: NVIDIA's DLSS files came (wp 1 = ok; g_error)
+#define WM_APP_LANG (WM_APP + 9)     // launcher: the voices of a European disc came (wp 1 = ok; g_error)
 #define WM_APP_HDGET (WM_APP + 7)    // launcher: HD pack download / zip unpack finished (wp 1 = ok; g_error; lp = the packs that came, kPack bits)
 
 static HWND g_wnd, g_status, g_progress, g_iso, g_dir, g_install, g_hd, g_hdStatus, g_hdUse, g_hdMov, g_hdMovStatus, g_hdAud, g_hdAudStatus, g_hdChr, g_hdChrStatus, g_hdLast, g_hdSum, g_hdWork;
@@ -439,7 +440,7 @@ static int Uninstall(const std::wstring& dir) {
         DeleteFileW((KnownDir(FOLDERID_Desktop) + L"\\" + kShortcut).c_str());
         DeleteFileW((KnownDir(FOLDERID_Programs) + L"\\" + kShortcut).c_str());
     }
-    const wchar_t* parts[] = {L"build", L"game", L"python", L"recomp", L"runtime", L"tools", L"installer", L"licenses", L"toolchain",
+    const wchar_t* parts[] = {L"build", L"game", L"lang", L"python", L"recomp", L"runtime", L"tools", L"installer", L"licenses", L"toolchain",
                               L"sdl3", L"fsr3", L"android\\ndk", L"android\\template.apk", L"android\\include",
                               L"android\\libgtrt.a"};   // keeps android\signing-key.json (a new APK installs over the old one)
     for (auto p : parts) {
@@ -651,6 +652,29 @@ static void GetHdPack(int packs) {
     RunHdGet(args, packs, L"The HD pack download failed.");
 }
 
+// ---- French and German voices: tools\gt_lang.py copies them from the player's European disc into <install>\lang ----
+static HWND g_langBtn, g_langStatus;
+static bool HaveLang(const wchar_t* code) { return Exists(g_instDir + L"\\lang\\" + code + L"\\AUDIO\\VOICE1.vbk"); }
+static void UpdateLangStatus() {
+    if (!g_langStatus) return;
+    bool fr = HaveLang(L"fr"), de = HaveLang(L"de");
+    int sel = (int)SendDlgItemMessageW(g_wnd, ID_LANG, CB_GETCURSEL, 0, 0);
+    SetWindowTextW(g_langStatus, (sel == 1 && !fr) || (sel == 2 && !de) ? L"Not there yet: the voices stay English until you add your European disc."
+                                 : fr && de ? L"French and German are ready. Used when the game starts." : L"French and German need your European disc (.iso).");
+}
+static void GetLang(std::wstring iso) {
+    g_error.clear();
+    std::wstring cmd = L"\"" + g_instDir + L"\\python\\python.exe\" -I \"" + g_instDir + L"\\tools\\gt_lang.py\" --root \"" + g_instDir + L"\" --iso \"" + iso + L"\"", err;
+    bool done = false;
+    int code = RunLines(cmd, g_instDir, [&](const std::string& l) {
+        if (!l.compare(0, 7, "ERROR: ")) err = Widen(l.substr(7));
+        else if (!l.compare(0, 6, "DONE: ")) done = true;
+    });
+    bool ok = code == 0 && done;
+    if (!ok) g_error = err.empty() ? L"The voices could not be copied." : err;
+    PostMessageW(g_wnd, WM_APP_LANG, ok, 0);
+}
+
 // ---- NVIDIA DLSS: tools\gt_nvget.py takes NVIDIA's own files out of NVIDIA's Streamline release into <install>\nvidia ----
 static bool HaveNvidiaFiles() {
     return Exists(g_instDir + L"\\nvidia\\sl.interposer.dll") && Exists(g_instDir + L"\\nvidia\\nvngx_dlss.dll") && Exists(g_instDir + L"\\nvidia\\sl.reflex.dll") &&
@@ -699,6 +723,7 @@ static int g_nFsr = 11;   // 16 with an NVIDIA RTX card
 static const Choice kReflex[] = {{L"Off (default)", nullptr}, {L"On", L"1"}, {L"On + Boost", L"2"}};
 static bool g_nvidia;
 static const Choice kPbr[] = {{L"Off (default)", nullptr}, {L"On", L"1"}};
+static const Choice kLang[] = {{L"English (default)", nullptr}, {L"French", L"fr"}, {L"German", L"de"}};
 static const Choice kFogs[] = {{L"Off (default)", nullptr}, {L"Light", L"1"}, {L"Strong", L"2"}, {L"Living", L"3"}};
 static const Choice kWeather[] = {{L"Off (default)", nullptr}, {L"Subtle", L"1"}, {L"Strong", L"2"}};
 static const Choice kFog[] = {{L"Off (default)", nullptr}, {L"Light", L"1"}, {L"Strong", L"2"}};
@@ -740,7 +765,7 @@ static ComboSetting kCombos[] = {{ID_SCALE, L"GT_SCALE", kScale, 6}, {ID_MSAA, L
                                        {ID_FOG, L"GT_FOG", kFogs, 4}, {ID_WEATHER, L"GT_WEATHER", kWeather, 3}, {ID_BLUR, L"GT_BLUR", kFog, 3}, {ID_MOOD, L"GT_MOOD", kMood, 5},
                                        {ID_BRIGHT, L"GT_BRIGHT", kPercent, 7}, {ID_CONTRAST, L"GT_CONTRAST", kPercent, 7}, {ID_COLOR, L"GT_COLOR", kPercent, 7},
                                        {ID_MONITOR, L"GT_MONITOR", kMonitor, 1},
-                                       {ID_DRAWDIST, L"GT_DRAWDIST", kDrawDist, 4}};
+                                       {ID_DRAWDIST, L"GT_DRAWDIST", kDrawDist, 4}, {ID_LANG, L"GT_LANG", kLang, 3}};
 // An NVIDIA RTX card is in the PC: the DLSS choices are listed. Any NVIDIA card (g_nvidia): the Reflex row is shown.
 static bool HasRtx() {
     HMODULE dx = LoadLibraryW(L"dxgi.dll");
@@ -1686,6 +1711,9 @@ static void BuildArt(int w, int h) {
         text(x, t + 24, g_titleFont, kAccent, L"Gameplay");
         text(x, t + 84, g_smallFont, kDim, L"Off: the HD item wheel and shop. On: the game's own item menus.");
         text(x, t + 200, g_smallFont, kDim, L"Players: every connected controller can join (press START).");
+        text(x, t + 270, g_font, kText, L"Voices");
+        text(x, t + 440, g_smallFont, kDim, L"French and German come from your own European disc (Xbox, En,Fr,De).");
+        text(x, t + 468, g_smallFont, kDim, L"Voices and movies only: the texts stay English. Online play is in English.");
         return;
     }
     if (g_launcher && g_page == PG_HD) {
@@ -1916,6 +1944,22 @@ static void PickHdZip(int pack) {
     EnableWindow(g_hdGetBtn, FALSE);
     HdWork(L"HD pack: checking the zip...");
     g_worker = std::thread(UnpackHdZip, std::wstring(file), pack);
+}
+
+// Add from a European disc...: its French and German sound, copied by a worker (the result comes as WM_APP_LANG)
+static void PickLangIso() {
+    if (g_worker.joinable()) { SetWindowTextW(g_langStatus, L"Please wait: the launcher is still busy."); return; }
+    wchar_t file[MAX_PATH] = L"";
+    OPENFILENAMEW of = {sizeof of};
+    of.hwndOwner = g_wnd;
+    of.lpstrFilter = L"Xbox disc image (*.iso;*.xiso)\0*.iso;*.xiso\0All files\0*.*\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&of)) return;
+    EnableWindow(g_langBtn, FALSE);
+    SetWindowTextW(g_langStatus, L"Copying the French and German voices...");
+    g_worker = std::thread(GetLang, std::wstring(file));
 }
 
 static void Start() {
@@ -2230,7 +2274,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
     case ID_PG_DISPLAY: ShowPage(PG_DISPLAY); return true;
     case ID_PG_GRAPHICS: ShowPage(PG_GRAPHICS); return true;
     case ID_PG_EFFECTS: ShowPage(PG_EFFECTS); return true;
-    case ID_PG_GAMEPLAY: ShowPage(PG_GAMEPLAY); return true;
+    case ID_PG_GAMEPLAY: UpdateLangStatus(); ShowPage(PG_GAMEPLAY); return true;
     case ID_PG_HD: ShowPage(PG_HD); return true;
     case ID_PG_TOOLS: ShowPage(PG_TOOLS); return true;
     case ID_EXIT: PostMessageW(h, WM_CLOSE, 0, 0); return true;
@@ -2375,6 +2419,8 @@ static bool LauncherCommand(HWND h, int id, int code) {
         g_worker = std::thread(GetHdPack, r == IDYES ? yes : no);
         return true;
     }
+    case ID_LANG: if (code == CBN_SELCHANGE) { SaveSettings(); UpdateLangStatus(); } return true;
+    case ID_LANG_ADD: PickLangIso(); return true;
     case ID_HD_BROWSE: BrowseHd(); return true;
     case ID_HD_ZIP: PickHdZip(kPackTex); return true;
     case ID_HDM_BROWSE: BrowseHdMov(); return true;
@@ -2614,6 +2660,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             MessageBoxW(h, g_error.c_str(), kAppName, MB_OK | MB_ICONERROR);
         }
         return 0;
+    case WM_APP_LANG:
+        if (g_worker.joinable()) g_worker.join();
+        EnableWindow(g_langBtn, TRUE);
+        UpdateLangStatus();
+        if (!wp) MessageBoxW(h, g_error.c_str(), kAppName, MB_OK | MB_ICONERROR);
+        return 0;
     case WM_APP_HDGET:
         if (g_worker.joinable()) g_worker.join();
         EnableWindow(g_hdGetBtn, TRUE);
@@ -2762,6 +2814,9 @@ static void CreateLauncherControls() {
     back(PG_EFFECTS);
     // Gameplay
     MakeCheck(L"Classic inventory", ID_CLASSICINV, x, t + 130, fw);   // off: the HD item wheel
+    MakeCombo(ID_LANG, kLang, 3, cx, t + 265, cw);   // GT_LANG: runtime fs.c
+    g_langBtn = Make(L"BUTTON", L"Add from a European disc...", BS_PUSHBUTTON | WS_TABSTOP, ID_LANG_ADD, x, t + 325, 320, 52, g_smallFont);
+    g_langStatus = Make(L"STATIC", L"", SS_LEFT, ID_LANG_STATUS, x, t + 392, fw, 34, g_smallFont);
     back(PG_GAMEPLAY);
     // HD textures
     // One row per pack: its folder (used in place), or its zip (unpacked into the game's folder). Each row refuses the

@@ -1,11 +1,15 @@
 """Writes runtime/src/sndcat.h: which volume slider each of the game's bank sounds belongs to.
 
-Usage: python tools/hdaudio/sndcat.py <game folder>
+Usage: python tools/hdaudio/sndcat.py <game folder> [<files of the European disc>]
+
+With the European disc (its AUDIO_F and AUDIO_G) the French and German voices get the group of the English sound they
+stand for: the sound table is the same on both discs, so the same command of the same bank is the same line.
 
 The table holds only the 64-bit hash of each sound's data (the same hash as hdaudio.c and pack.py) and a group number,
 nothing of the sounds themselves. dsound.c looks a sound up when it starts, with HD audio on or off, and multiplies its
 volume by that group's slider (RECOMP SETTINGS > AUDIO).
 """
+import glob
 import os
 import sys
 
@@ -51,6 +55,21 @@ def main():
             if h in tab and tab[h] != g:
                 clash += 1
             tab[h] = g
+    english = len(tab)
+    if len(sys.argv) > 2:
+        table = gaudio.sound_table(os.path.join(game, "AUDIO", "AUDATPS2.ROM"))
+        for folder in ("AUDIO_F", "AUDIO_G"):
+            for path in sorted(glob.glob(os.path.join(sys.argv[2], folder, "*.vbk"))):
+                name = os.path.basename(path)
+                r0, c0 = gaudio.bank(os.path.join(game, "AUDIO", name))
+                r1, c1 = gaudio.bank(path)
+                for _, c, _ in table.get(name[:-4].lower(), []):
+                    first = [r0[r]["data"] for r, _ in c0[c]["parts"] if r < len(r0)]
+                    g = next((tab[sound_hash(d)] for d in first if len(d) >= 36 and sound_hash(d) in tab), 0)
+                    for r, _ in c1[c]["parts"]:
+                        if r < len(r1) and len(r1[r]["data"]) >= 36:
+                            tab.setdefault(sound_hash(r1[r]["data"]), g)
+    print(english, "English,", len(tab) - english, "French and German")
     for g in tab.values():
         count[g] += 1
     with open(out, "w", newline="\n") as f:

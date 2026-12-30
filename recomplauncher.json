@@ -369,14 +369,24 @@
       "defaults": { "settings/GT_HDAUDIO": "all" }
     },
     {
-      "id": "voices", "label": "Voices", "group": "Audio",
-      "help": "French and German need the voices of your own European disc (the game's own launcher: Recomp Settings > Gameplay). Without them the voices stay English. The texts are always English.",
+      "id": "voices", "label": "Game voices and text", "group": "Audio",
+      "help": "French and German voices and texts come from your own European disc (the game's own launcher: Recomp Settings > Gameplay). Without it the game stays English. The HD shop, the item wheel and online play are always in English.",
       "choices": [
         { "label": "English", "set": { "settings/GT_LANG": "en" } },
         { "label": "French", "set": { "settings/GT_LANG": "fr" } },
         { "label": "German", "set": { "settings/GT_LANG": "de" } }
       ],
       "defaults": { "settings/GT_LANG": "en" }
+    },
+    {
+      "id": "uilang", "label": "Recomp Settings language", "group": "Gameplay",
+      "help": "The language of the Recomp Settings page in the game and of the game's own launcher. No European disc needed.",
+      "choices": [
+        { "label": "English", "set": { "settings/GT_UILANG": "en" } },
+        { "label": "French", "set": { "settings/GT_UILANG": "fr" } },
+        { "label": "German", "set": { "settings/GT_UILANG": "de" } }
+      ],
+      "defaults": { "settings/GT_UILANG": "en" }
     },
     {
       "id": "gore", "label": "Gore", "group": "Graphics",

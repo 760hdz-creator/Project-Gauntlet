@@ -150,17 +150,19 @@ static void normalize(const char *in, char *out) {
 /* Voice language: GT_LANG=fr or de plays the French or German voices and movie sound of the European disc. tools/gt_lang.py
  * copies them from the player's own disc into lang/fr and lang/de (AUDIO/<bank>.vbk, MOVIES/<movie>.wmv), next to game/.
  * Both discs have the same audio code, the same sound table and the same pictures in the movies, so a file of theirs simply
- * takes the place of ours; one that is not there stays English. Only the host path changes: the rest of the runtime knows
+ * takes the place of ours; one that is not there stays English. The texts are made to fit the American game (lang.c). Only the host path changes: the rest of the runtime knows
  * files by the guest path. Not online: the game asks how far a voice is, so every PC must play the same files. */
 static void lang_path(const char *rest, char *host) {
-    const char *e = getenv("GT_LANG");
-    if (!e || !*e || g_det) return;
-    const char *lang = !_stricmp(e, "fr") ? "fr" : !_stricmp(e, "de") ? "de" : NULL;
+    extern const char *lang_code(void);
+    const char *lang = lang_code();
     while (*rest == '\\') rest++;
     size_t n = strlen(rest);
     if (!lang || n < 5) return;
     if (!(!_strnicmp(rest, "audio\\", 6) && !_stricmp(rest + n - 4, ".vbk")) &&
-        !(!_strnicmp(rest, "movies\\", 7) && !_stricmp(rest + n - 4, ".wmv"))) return;
+        !(!_strnicmp(rest, "movies\\", 7) && !_stricmp(rest + n - 4, ".wmv")) &&
+        !(!_strnicmp(rest, "text\\", 5) && !_stricmp(rest + n - 4, ".rom")) &&          /* the texts: lang.c */
+        !(!_strnicmp(rest, "fonts\\", 6) && !_stricmp(rest + n - 4, ".fnt")) &&
+        _stricmp(rest, "static\\textures.ps2")) return;
     char p[MAX_PATH];
     if (snprintf(p, sizeof p, "lang\\%s\\%s", lang, rest) >= (int)sizeof p) return;
     DWORD a = GetFileAttributesA(p);

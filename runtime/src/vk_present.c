@@ -49,11 +49,11 @@ static void check_result(PSlot *s) {
     if (!s->chk_on) return;
     s->chk_on = 0;
     const uint8_t *a = s->chk_p, *b = a + s->chk_size / 2;
-    uint32_t n = s->chk_w * s->chk_h, diff = 0, lit = 0;
-    for (uint32_t i = 0; i < n; i++, a += 4, b += 4) { diff += a[0] != b[0] || a[1] != b[1] || a[2] != b[2]; lit += (b[0] | b[1] | b[2]) > 8; }
+    uint32_t n = s->chk_w * s->chk_h, diff = 0, lit = 0, sum = 0;
+    for (uint32_t i = 0; i < n; i++, a += 4, b += 4) { diff += a[0] != b[0] || a[1] != b[1] || a[2] != b[2]; lit += (b[0] | b[1] | b[2]) > 8; sum = sum * 31 + b[1]; }
     P.checked++; P.bad += diff != 0;
-    LOG("[vkp] check f%u: %ux%u, %u of %u pixels differ from the D3D11 picture, %.1f%% not black (%u checks, %u bad)\n", s->chk_frame, s->chk_w, s->chk_h,
-        diff, n, 100.0 * lit / n, P.checked, P.bad);
+    LOG("[vkp] check f%u: %ux%u, %u of %u pixels differ from the D3D11 picture, %.1f%% not black, sum %08X (%u checks, %u bad)\n", s->chk_frame, s->chk_w, s->chk_h,
+        diff, n, 100.0 * lit / n, sum, P.checked, P.bad);
 }
 
 static int slot_wait(PSlot *s) {

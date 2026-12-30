@@ -596,7 +596,9 @@ static void rs_menu_add(uint32_t hdr) {
     int n = 0;
     while (n < 16 && RD32(items + (uint32_t)n * 0x24u)) n++;
     if (n < 1 || n >= 16) { LOG("[rs] menu %06X not found (%d items)\n", hdr, n); return; }
-    static const char text[] = "Recomp Settings";
+    extern int ui_lang(void);   /* uilang.c; online every PC needs the same memory: English */
+    static const char kText[3][16] = { "Recomp Settings", "Options Recomp", "Recomp Optionen" };   /* no accents, no hyphen: the game's font has none */
+    char text[16]; memcpy(text, kText[g_det ? 0 : ui_lang()], sizeof text);
     uint32_t sz = (uint32_t)(n + 2) * 0x24u, mem = mem_alloc(sz + sizeof text, 16);
     if (!mem) return;
     gt_mark(mem, sz + sizeof text); memset(g_mem + mem, 0, sz + sizeof text);

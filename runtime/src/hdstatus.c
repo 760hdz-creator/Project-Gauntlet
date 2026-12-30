@@ -9,6 +9,7 @@
 #include <time.h>
 #include "hdstatus.h"
 #include "hdaudio.h"
+#include "uilang.h"
 
 static struct { int on, hd, orig, bad, pictures; char last[64], broken[64]; } mov;
 static struct { int state; unsigned sounds, tunes; } aud = { -1, 0, 0 };
@@ -63,20 +64,20 @@ void hds_tick(void) {
 const char *hds_text(int what) {
     static char b[3][200];
     if (what == 2) {
-        if (mdl.broken[0]) snprintf(b[2], sizeof b[2], "Problem: the HD files of %s are damaged.", mdl.broken);
-        else if (mdl.hd) snprintf(b[2], sizeof b[2], "Working: %ld HD character%s shown so far. A change counts from the next start.", (long)mdl.hd, mdl.hd == 1 ? "" : "s");
-        else if (mdl.state == 0) snprintf(b[2], sizeof b[2], "Off, or no HD characters next to the game. A change counts from the next start.");
-        else if (mdl.orig) snprintf(b[2], sizeof b[2], "NOT working: no HD files found for the characters played so far.");
-        else snprintf(b[2], sizeof b[2], "No HD character shown yet this session.");
+        if (mdl.broken[0]) snprintf(b[2], sizeof b[2], ui_t("Problem: the HD files of %s are damaged."), mdl.broken);
+        else if (mdl.hd) snprintf(b[2], sizeof b[2], ui_t(mdl.hd == 1 ? "Working: %ld HD character shown so far. A change counts from the next start." : "Working: %ld HD characters shown so far. A change counts from the next start."), (long)mdl.hd);
+        else if (mdl.state == 0) snprintf(b[2], sizeof b[2], "%s", ui_t("Off, or no HD characters next to the game. A change counts from the next start."));
+        else if (mdl.orig) snprintf(b[2], sizeof b[2], "%s", ui_t("NOT working: no HD files found for the characters played so far."));
+        else snprintf(b[2], sizeof b[2], "%s", ui_t("No HD character shown yet this session."));
     } else if (what) {
-        if (aud.state == 1) snprintf(b[1], sizeof b[1], hda_on() ? "Working: %ld HD sounds and %ld HD tunes played so far." : "Off. The HD audio file is loaded and good.", (long)n_sound, (long)n_tune);
-        else snprintf(b[1], sizeof b[1], aud.state == 2 ? "NOT working: hdaudio.pak is damaged." : "NOT working: hdaudio.pak was not found next to the game.");
-        if (aud.state < 0) snprintf(b[1], sizeof b[1], "Off.");
+        if (aud.state == 1) snprintf(b[1], sizeof b[1], ui_t(hda_on() ? "Working: %ld HD sounds and %ld HD tunes played so far." : "Off. The HD audio file is loaded and good."), (long)n_sound, (long)n_tune);
+        else snprintf(b[1], sizeof b[1], "%s", ui_t(aud.state == 2 ? "NOT working: hdaudio.pak is damaged." : "NOT working: hdaudio.pak was not found next to the game."));
+        if (aud.state < 0) snprintf(b[1], sizeof b[1], "%s", ui_t("Off."));
     } else {
-        if (mov.bad) snprintf(b[0], sizeof b[0], "Problem: the HD file of %s is damaged.", mov.broken);
-        else if (mov.hd) snprintf(b[0], sizeof b[0], "Working: %d movie%s shown in HD so far (last: %s).", mov.hd, mov.hd == 1 ? "" : "s", mov.last);
-        else if (mov.on && mov.orig) snprintf(b[0], sizeof b[0], "NOT working: no HD files found for the movies played so far.");
-        else snprintf(b[0], sizeof b[0], "No HD movie shown yet this session.");
+        if (mov.bad) snprintf(b[0], sizeof b[0], ui_t("Problem: the HD file of %s is damaged."), mov.broken);
+        else if (mov.hd) snprintf(b[0], sizeof b[0], ui_t(mov.hd == 1 ? "Working: %d movie shown in HD so far (last: %s)." : "Working: %d movies shown in HD so far (last: %s)."), mov.hd, mov.last);
+        else if (mov.on && mov.orig) snprintf(b[0], sizeof b[0], "%s", ui_t("NOT working: no HD files found for the movies played so far."));
+        else snprintf(b[0], sizeof b[0], "%s", ui_t("No HD movie shown yet this session."));
     }
     return b[what];
 }

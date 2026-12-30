@@ -124,18 +124,25 @@ def run(cmd, env=None, cwd=None):
     return r.returncode, r.stdout
 
 
+# The Windows 10 line: without it Windows refuses layered child windows (gpu_d3d11.c vk_open: the picture froze when Vulkan took over in game)
+MANIFEST = ("<?xml version='1.0' encoding='UTF-8' standalone='yes'?><assembly xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'>"
+            "<compatibility xmlns='urn:schemas-microsoft-com:compatibility.v1'><application>"
+            "<supportedOS Id='{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}'/></application></compatibility></assembly>")
+
+
 def icon_res(bin_dir, ico, build):
-    """gauntlet.exe's icon as a COFF resource to link in (id 1: gpu_d3d11.c loads it for the window, Explorer and the
-    taskbar read it from the exe). Returns [] without the icon file or when windres fails: the build goes on, the
-    window then reads gauntlet.ico next to the exe."""
-    if not os.path.exists(ico):
-        return []
+    """gauntlet.exe's manifest and icon as a COFF resource to link in (id 1: gpu_d3d11.c loads it for the window, Explorer and the
+    taskbar read it from the exe). Without the icon file only the manifest. Returns [] when windres fails: the build goes on,
+    the window then reads gauntlet.ico next to the exe."""
+    has = os.path.exists(ico)
     rc, res = os.path.join(build, "icon.rc"), os.path.join(build, "icon.res")
     with open(rc, "w") as f:
-        f.write('1 ICON "%s"\n' % os.path.basename(ico))
+        f.write('1 24 BEGIN "%s" END\n' % MANIFEST)
+        if has:
+            f.write('1 ICON "%s"\n' % os.path.basename(ico))
     # cwd = the icon's folder: the .rc holds the bare file name (no escapes, no spaces in the path)
     code, out = run([os.path.join(bin_dir, "x86_64-w64-mingw32-windres.exe"), "-O", "coff", "-i", rc, "-o", res],
-                    cwd=os.path.dirname(ico))
+                    cwd=os.path.dirname(ico) if has else build)
     if code or not os.path.exists(res):
         print("icon resource not built (the game runs without it):\n" + out[-500:], flush=True)
         return []

@@ -1334,6 +1334,19 @@ SOURCE_PATCHES += [
     (0x95B00, "L_00095B00:;\n", "if (invui_hud_hide_text(RD32(esp + 4), RD32(esp + 8), RD32(esp + 12))) { eax = 0; " + _RET + " }\nL_00095B00:;\n", 1),
 ]
 
+# French and German texts (runtime/src/lang.c, GT_LANG): the functions every text goes through get the translation instead, and an
+# accent (a character of its own) takes no width and is drawn over the letter before it.
+SOURCE_PATCHES += [
+    (va, "L_%08X:;\n" % va, "L_%08X:;\n    { extern uint32_t lang_text(uint32_t, int); uint32_t t = RD32(esp + %du), n = lang_text(t, %d); if (n != t) WR32(esp + %du, n); }\n" % (va, arg, lines, arg), 1)
+    for va, arg, lines in ((0x95970, 4, 0), (0x95B00, 12, 0), (0x1FEB0, 4, 1), (0x1FF20, 4, 1), (0x1FFC0, 12, 1))
+]
+SOURCE_PATCHES += [
+    (0x95970, "L_000959F5:;\n", "L_000959F5:;\n    { extern int lang_is_mark(uint32_t); if (lang_is_mark(esi)) { eax = 0; goto L_00095A76; } }\n", 1),
+    (0xA8F30, "L_000956B1:;\n", "L_000956B1:;\n    { extern int lang_is_mark(uint32_t); extern void lang_mark(uint32_t, uint32_t, uint32_t, uint32_t);\n"
+              "      if (!zf && lang_is_mark(eax)) lang_mark(esp, ebx, esi, edx); }\n", 1),
+    (0x95B00, "L_00095C04:;\n", "L_00095C04:;\n    { extern void lang_fit(uint32_t, uint32_t, uint32_t); lang_fit(eax, edi, RD32(esp + 0x10u)); }\n", 1),
+]
+
 # Particles (9A740 DrawPsysSub, every flame): a particle was dropped when one of its two corners lay outside the original 4:3
 # picture, past the original far distance, or was smaller than about a pixel of the console's picture. With the wide view,
 # the zoom and the longer draw distance the fires went out at the sides and far away while their coals stayed. The bounds follow

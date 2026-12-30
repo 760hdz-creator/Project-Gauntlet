@@ -71,7 +71,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Pictures](#pictures)
 - [Install](#install)
 - [HD pack](#hd-pack)
-- [French and German voices](#french-and-german-voices)
+- [French and German](#french-and-german)
 - [Controls](#controls)
 - [Items and shop](#items-and-shop)
 - [Online play (beta)](#online-play-beta)
@@ -248,21 +248,28 @@ the three zips into the game's folder and put `hdaudio.pak` there too.
 
 The **HD Content** page shows what is on and working. Turn HD audio on or off in the game under **Recomp Settings > Audio**.
 
-<a id="french-and-german-voices"></a>
+<a id="french-and-german"></a>
 
-## French and German voices
+## French and German
 
 Optional. They come from your own European disc: Gauntlet: Dark Legacy (Xbox, Europe, En/Fr/De). You still need the USA
 disc for the game itself.
 
-1. In the launcher, open **Recomp Settings > Gameplay** and click **Add from a European disc**. Pick the `.iso` (unpack a
-   `.7z` or `.zip` first). Only the French and German sound is copied, about 155 MB.
-2. Set **Voices** to French or German.
+1. Drop the disc's `.iso` on the launcher window. Or open **Recomp Settings > Gameplay**, click **Add from a European disc**
+   and pick the `.iso`. Unpack a `.7z` or `.zip` first. Only the French and German voices, movies and texts are copied, about 160 MB.
+2. Set **Game voices and text** to French or German.
 
-This changes the voices and the sound of 5 movies. The texts on the screen stay English, and so does online play.
+**The launcher and the Recomp Settings page** need no disc: click **Language** at the top right of the launcher's front page to
+switch between English, French and German. English is the default. The Recomp Settings page in the game uses the same language from
+its next start.
+
+The European disc changes the voices, the sound of 5 movies and the game's texts: menus, speeches, hints, level names and save screens. These stay
+English: the HD shop, the item wheel, online play, and the class names on the select screen (they are pictures, and the
+European disc has them in English too). If you added your disc before the texts were supported, add it again.
 
 Without the launcher (Linux): run `python3 -I kit/tools/gt_lang.py --root . --iso "<European image>"` in the game folder, then
-add `GT_LANG=fr` or `GT_LANG=de` under `[settings]` in its `settings.ini`.
+add `GT_LANG=fr` or `GT_LANG=de` under `[settings]` in its `settings.ini`. `GT_UILANG=fr` or `GT_UILANG=de` there changes the
+Recomp Settings page and needs no disc.
 
 ## Controls
 
@@ -352,7 +359,7 @@ others say "next start".
 | Display | Resolution, widescreen, ultra wide, 60 fps, camera zoom, graphics card |
 | Graphics | Quality presets (Low to Ultra), anti-aliasing, FSR / DLSS, frame generation, HDR, Reflex |
 | Effects | Lighting, materials, reflections, fog, weather, motion blur, colours |
-| Gameplay | HUD, item wheel, gore, achievements, French and German voices (launcher) |
+| Gameplay | HUD, item wheel, gore, achievements, French and German voices and texts (launcher) |
 | Audio (in the game) | HD audio and all volume sliders, with one for the intro |
 | HD Content | HD textures, characters, movies and audio |
 | Controls | Buttons and keys |

@@ -46,6 +46,7 @@
 #include "rt.h"   /* RD8/RD16/RD32/RDF32 (guest memory), LOG */
 #include "invui.h"
 #include "rsettings.h"   /* live settings (RECOMP SETTINGS page) */
+#include "uilang.h"      /* the page's language (GT_UILANG) */
 #include "achv.h"        /* achievements: pop-up and ACHIEVEMENTS page */
 
 /* =========================================================================
@@ -1244,11 +1245,48 @@ static float g_tfont_adv[96];
 #define TFONT_CELL 1.50f
 #define TFONT_TOP  0.30f
 
+/* Letters with an accent (Latin-1; only the RECOMP SETTINGS page and the achievement pop-up have them, uilang.c): the fonts are
+ * ASCII, so the plain letter is drawn and the mark is made from the font's own ` ^ . and comma. Returns the plain letter;
+ * *mark: 0 none, 1 grave, 2 acute, 3 circumflex, 4 two dots, 5 cedilla. Other bytes: '?'. */
+static unsigned char letter_of(unsigned char ch, int *mark) {
+    static const char base[] = "AAAAAA?CEEEEIIII?NOOOOO?OUUUUY??", kind[] = "12304005123412340012304001234200";
+    *mark = 0;
+    if (ch >= 32 && ch <= 127) return ch;
+    if (ch < 0xC0) return '?';
+    char b = base[(ch - 0xC0) & 31];
+    *mark = kind[(ch - 0xC0) & 31] - '0';
+    return (unsigned char)(ch >= 0xE0 && b != '?' ? b + 32 : b);
+}
+/* The mark over (cedilla: under) the plain letter: cell = the letter's square on screen (x0, y0, size sz, pixels), adv = its
+ * width in cells. The boxes are where the marks' shapes are in their own cells: HUD font (font.png), built-in 8x8 font. */
+static void draw_mark(ID3D11ShaderResourceView *srv, int mark, unsigned char base, float x0, float y0, float sz, float adv,
+                      float r, float g, float b, float a) {
+    static const struct { char ch; float u0, v0, u1, v1, k, low, cap; } kBox[2][6] = {   /* low, cap: the mark's top over a small letter, a capital */
+        { { 0 }, { '`', 0.045f, 0.21f, 0.185f, 0.36f, 0.90f, 0.265f, 0.075f }, { '`', 0.045f, 0.21f, 0.185f, 0.36f, 0.90f, 0.265f, 0.075f },
+          { '^', 0.055f, 0.23f, 0.35f, 0.42f, 0.70f, 0.265f, 0.080f }, { '.', 0.055f, 0.67f, 0.195f, 0.80f, 0.72f, 0.285f, 0.095f },
+          { ',', 0.065f, 0.65f, 0.185f, 0.87f, 0.80f, 0.770f, 0.780f } },
+        { { 0 }, { '`', 0.25f, 0.0f, 0.625f, 0.375f, 0.66f, 0.0f, -0.27f }, { '`', 0.25f, 0.0f, 0.625f, 0.375f, 0.66f, 0.0f, -0.27f },
+          { '^', 0.0f, 0.0f, 0.875f, 0.5f, 0.55f, -0.04f, -0.30f }, { '.', 0.25f, 0.625f, 0.5f, 0.875f, 0.60f, 0.04f, -0.20f },
+          { ',', 0.125f, 0.625f, 0.5f, 1.0f, 0.66f, 0.80f, 0.80f } } };
+    int plain = srv != g_tfont;
+    float u0 = kBox[plain][mark].u0, v0 = kBox[plain][mark].v0, u1 = kBox[plain][mark].u1, v1 = kBox[plain][mark].v1, k = kBox[plain][mark].k;
+    float w = (u1 - u0) * k, h = (v1 - v0) * k, y = base >= 'a' ? kBox[plain][mark].low : kBox[plain][mark].cap;
+    float mid = plain ? 0.40f : adv * 0.5f + 0.03f;   /* the middle of the letter's shape */
+    int idx = kBox[plain][mark].ch - 32, col = idx % 16, row = idx / 16;
+    for (int i = 0; i < (mark == 4 ? 2 : 1); i++) {
+        float x = mark == 4 ? mid + (i ? 0.012f : -0.012f - w) : mid - w * 0.5f;
+        if (mark == 4 && plain) x += i ? 0.05f : -0.05f;
+        float ua = ((float)col + (mark == 2 ? u1 : u0)) / 16.0f, ub = ((float)col + (mark == 2 ? u0 : u1)) / 16.0f;   /* acute: the grave mirrored */
+        push_quad_px(srv, x0 + x * sz, y0 + y * sz, x0 + (x + w) * sz, y0 + (y + h) * sz, ua, ((float)row + v0) / 6.0f, ub, ((float)row + v1) / 6.0f,
+                     r, g, b, a, 0.f, 0.f, 0.f, 0.f);
+    }
+}
+
 static float measure_text_w(const char *s, float size_v) {
     if (!s) return 0.0f;
     if (g_tfont) {
         float w = 0;
-        for (; *s; s++) { unsigned char ch = (unsigned char)*s; if (ch < 32 || ch > 127) ch = '?'; w += g_tfont_adv[ch - 32]; }
+        for (int m; *s; s++) w += g_tfont_adv[letter_of((unsigned char)*s, &m) - 32];
         return w * size_v * TFONT_CELL;
     }
     return (float)strlen(s) * (size_v * 0.78f);
@@ -1263,10 +1301,11 @@ static void draw_text_raw(const char *s, float vx, float vy, float size_v, int a
         else if (align == 2) x0 -= measure_text_w(s, size_v);
         float py0 = to_px_y(vy - size_v * TFONT_TOP), sz = to_px_s(cell);
         for (; *s; s++) {
-            unsigned char ch = (unsigned char)*s;
-            if (ch < 32 || ch > 127) ch = '?';
+            int mark;
+            unsigned char ch = letter_of((unsigned char)*s, &mark);
             int idx = ch - 32, col = idx % 16, row = idx / 16;
             float px0 = to_px_x(x0);
+            if (mark) draw_mark(g_tfont, mark, ch, px0, py0, sz, g_tfont_adv[idx], r, g, b, a);
             push_quad_px(g_tfont, px0, py0, px0 + sz, py0 + sz, col / 16.0f, row / 6.0f, (col + 1) / 16.0f, (row + 1) / 6.0f,
                          r, g, b, a, 0.f, 0.f, 0.f, 0.f);
             x0 += g_tfont_adv[idx] * cell;
@@ -1287,8 +1326,10 @@ static void draw_text_raw(const char *s, float vx, float vy, float size_v, int a
     float py = to_px_y(vy);
 
     for (size_t i = 0; s[i]; i++) {
-        unsigned char ch = (unsigned char)s[i];
-        if (ch < 32 || ch > 126) ch = '?';
+        int mark;
+        unsigned char ch = letter_of((unsigned char)s[i], &mark);
+        if (ch > 126) ch = '?';
+        if (mark) draw_mark(g_ui.font_srv, mark, ch, px, py, gw_px, 0.78f, r, g, b, a);
         int idx = (int)(ch - 32);
         int col = idx % 16;
         int row = idx / 16;
@@ -4011,9 +4052,12 @@ static void draw_hud(void) {
  * (window, renderer, players): the page says so. While the page is open no player's input reaches the game.
  * Keyboard keys and the HD pack folder are only in the launcher (they need a key capture / a folder picker).
  * ========================================================================= */
-enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET, RS_HDMOV, RS_GPU, RS_ACHV, RS_PADPLAYER };
+enum { RS_CHOICE, RS_PADMAP, RS_PADRESET, RS_HDTEX, RS_PRESET, RS_HDMOV, RS_GPU, RS_ACHV, RS_PADPLAYER, RS_NUM };
 #define RS_RESTART 1
 typedef struct { const char *label, *key, *help; int n; const char *names[16], *vals[16]; int def, flags, type, idx; } RsRow;
+/* A number, in steps of 1; holding left / right runs through it (rs_hold). The default is stored as "" (as everywhere here).
+ * unit: after the number ("+%": with a sign). zero: the name of the lowest value ("Off"), or NULL. def below lo: "Auto". */
+#define NUMROW(lbl, key, help, lo, hi, def, unit, zero) { lbl, key, help, hi, { unit, zero }, { 0 }, def, 0, RS_NUM, lo }
 typedef struct { const char *title; const RsRow *rows; int n; } RsMenu;
 #ifdef _WIN32
 /* DLSS can be picked: an NVIDIA RTX card is in the PC and NVIDIA's files are in <game>\nvidia (the launcher gets them) */
@@ -4046,8 +4090,7 @@ static const char *const kRsPresets[4][RS_PRESET_KEYS] = {
 static const RsRow kRsDisplay[] = {
     { "Quality", "", "Sets resolution, FSR, anti-aliasing, filtering, lighting and fog together", 5, { "Low", "Medium", "High", "Ultra", "Custom" },
       { "", "", "", "", "" }, 1, RS_RESTART, RS_PRESET },
-    { "Camera zoom out", "GT_ZOOM", "See more of the level around you (in levels only)", 6, { "Off", "110%", "120%", "130%", "140%", "150%" },
-      { "", "110", "120", "130", "140", "150" }, 0 },
+    NUMROW("Camera zoom out", "GT_ZOOM", "See more of the level around you (in levels only)", 100, 150, 100, "%", "Off"),
     { "Fullscreen", "GT_FULLSCREEN", "Fill the screen (F11 or Alt+Enter also switch)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "Widescreen", "GT_WIDESCREEN", "A wide picture that fills your monitor (16:9, 21:9 ultra wide, 32:9) instead of 4:3", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART },
     { "Aspect ratio", "GT_ASPECT", "Auto follows your monitor. Pick one for a window, or to play 16:9 on an ultra wide monitor", 5, { "Auto", "16:9", "16:10", "21:9", "32:9" },
@@ -4084,17 +4127,16 @@ static const RsRow kRsEffects[] = {
     { "Weather", "GT_WEATHER", "Rain, storms, snow, volcanic ash: each level has its own; halls stay dry", 3, { "Off", "Subtle", "Strong" }, { "", "1", "2" }, 0 },
     { "Motion blur", "GT_BLUR", "Smears what moves fast; your hero stays sharp", 3, { "Off", "Light", "Strong" }, { "", "1", "2" }, 0 },
     { "Colour mood", "GT_MOOD", "The look of the whole picture", 5, { "Original", "Warm", "Cold", "Gothic", "Vivid" }, { "", "1", "2", "3", "4" }, 0 },
-    { "Brightness", "GT_BRIGHT", "Lighter or darker picture", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
-    { "Contrast", "GT_CONTRAST", "Difference between light and dark", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
-    { "Colour strength", "GT_COLOR", "Paler or stronger colours", 7, { "-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%" }, { "-30", "-20", "-10", "", "10", "20", "30" }, 3 },
+    NUMROW("Brightness", "GT_BRIGHT", "Lighter or darker picture", -50, 50, 0, "+%", NULL),
+    NUMROW("Contrast", "GT_CONTRAST", "Difference between light and dark", -50, 50, 0, "+%", NULL),
+    NUMROW("Colour strength", "GT_COLOR", "Paler or stronger colours", -50, 50, 0, "+%", NULL),
     { "Materials", "GT_PBR", "Wet stone, polished floors and metal catch the light of torches (needs Enhanced or Ray traced lighting)", 2,
       { "Off", "On" }, { "", "1" }, 0 },
     { "Water reflections", "GT_REFLECT", "Water, ice water and lava mirror what stands at their edge and glint under torches (needs Enhanced or Ray traced lighting)", 2,
       { "Off", "On" }, { "", "1" }, 0 },
     { "Smooth characters", "GT_SMOOTH", "Heroes and monsters get round shading instead of flat faces (needs Enhanced or Ray traced lighting)", 2,
       { "Off", "On" }, { "", "1" }, 0 },
-    { "Hero light", "GT_RIM", "A cool light on the edges of heroes and monsters, so they stand out from dark floors (needs Smooth characters)", 4,
-      { "Off", "Soft", "Normal", "Strong" }, { "0", "50", "", "200" }, 2 },
+    NUMROW("Hero light", "GT_RIM", "A cool light on the edges of heroes and monsters, so they stand out from dark floors (needs Smooth characters)", 0, 200, 100, "%", "Off"),
 };
 static const RsRow kRsGraphics[] = {
 #if defined(_WIN32)
@@ -4111,24 +4153,20 @@ static const RsRow kRsGraphics[] = {
 #endif
     { "HDR", "GT_HDR", "Brighter fire and lights on a screen with Windows HDR on (not with AMD FSR 3 frame generation)", 2,
       { "Off", "On" }, { "", "1" }, 0 },
-    { "HDR paper white", "GT_HDRWHITE", "How bright white is with HDR (Auto: as Windows shows SDR)", 6,
-      { "Auto", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits" }, { "", "100", "150", "200", "250", "300" }, 0 },
+    NUMROW("HDR paper white", "GT_HDRWHITE", "How bright white is with HDR (Auto: as Windows shows SDR)", 80, 500, 0, " nits", NULL),
     { "HDR highlights", "GT_HDRHL", "How far fire, magic and lights go above white", 3, { "Off", "Medium", "Strong" }, { "0", "", "2" }, 1 },
 #endif
     { "FXAA", "GT_FXAA", "Smooths edges (on top of MSAA)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "CRT scanlines", "GT_CRT", "An old TV look", 2, { "Off", "On" }, { "", "1" }, 0 },
-    { "Sharpening", "GT_SHARPEN", "Sharper picture", 4, { "Off", "Low", "Medium", "High" }, { "", "30", "60", "100" }, 0 },
-    { "Hit flash", "GT_HITFLASH", "How bright characters flash when hit", 3, { "Off", "Soft", "Full" }, { "0", "", "100" }, 1 },
+    NUMROW("Sharpening", "GT_SHARPEN", "Sharper picture", 0, 100, 0, "%", "Off"),
+    NUMROW("Hit flash", "GT_HITFLASH", "How bright characters flash when hit", 0, 100, 35, "%", "Off"),
 };
 static const RsRow kRsGameplay[] = {
     { "Radar", "GT_RADAR", "A small radar in the middle of the HUD bar", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "HUD style", "GT_HUDSTYLE", "The player panels during play: Gothic corner panels with orbs, or the Classic bar", 2, { "Gothic", "Classic" }, { "", "classic" }, 0 },
-    { "HUD size", "GT_HUDSCALE", "Size of the Gothic player panels", 7, { "70%", "80%", "90%", "100%", "110%", "120%", "130%" },
-      { "70", "80", "90", "", "110", "120", "130" }, 3 },
-    { "HUD opacity", "GT_HUDALPHA", "How solid the Gothic player panels are", 6, { "50%", "60%", "70%", "80%", "90%", "100%" },
-      { "50", "60", "70", "80", "90", "" }, 5 },
-    { "Item wheel size", "GT_WHEELSIZE", "Size of the item wheel", 5, { "80%", "90%", "100%", "115%", "130%" },
-      { "80", "90", "", "115", "130" }, 2 },
+    NUMROW("HUD size", "GT_HUDSCALE", "Size of the Gothic player panels", 70, 130, 100, "%", NULL),
+    NUMROW("HUD opacity", "GT_HUDALPHA", "How solid the Gothic player panels are", 50, 100, 100, "%", NULL),
+    NUMROW("Item wheel size", "GT_WHEELSIZE", "Size of the item wheel", 80, 130, 100, "%", NULL),
     { "Item wheel background", "GT_WHEELBG", "The parchment behind the item wheel (Off: only the items, less of the level is covered)", 2,
       { "On", "Off" }, { "", "0" }, 0 },
     { "HUD", "GT_HUDSHOW", "All player panels and the centre box during play (story lines still show)", 2, { "On", "Off" }, { "", "0" }, 0 },
@@ -4155,25 +4193,24 @@ static const RsRow kRsHd[] = {
 static const RsRow kRsAudio[] = {
     { "HD audio", "GT_HDAUDIO", "The remastered sounds and music (needs the HD audio file hdaudio.pak)", 4,
       { "Off", "Music only", "Sounds only", "On" }, { "0", "music", "sounds", "" }, 3 },
-    { "Dungeon echo", "GT_HDAROOM", "The space around voices, hits and magic (HD audio only)", 4,
-      { "Off", "Light", "Medium", "Full" }, { "0", "35", "65", "" }, 3 },
+    NUMROW("Dungeon echo", "GT_HDAROOM", "The space around voices, hits and magic (HD audio only)", 0, 100, 100, "%", "Off"),
     { "Announcer first", "GT_HDADUCK", "Music and effects step back a little while the announcer speaks (HD audio only)", 2,
       { "Off", "On" }, { "0", "" }, 1 },
     { "Night mode", "GT_HDANIGHT", "Less difference between quiet and loud (HD audio only)", 2, { "Off", "On" }, { "", "1" }, 0 },
-    { "Master volume", "GT_VOL", "Everything", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Music", "GT_VOLMUSIC", "The music of the levels and menus, and tunes played in a level", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
+    NUMROW("Master volume", "GT_VOL", "Everything", 0, 100, 100, "%", "Off"),
+    NUMROW("Music", "GT_VOLMUSIC", "The music of the levels and menus, and tunes played in a level", 0, 100, 100, "%", "Off"),
     { "Fade music for tunes", "GT_MUSICFADE", "Near a tune that plays in a level (the Tower's realm entrances), the level music fades down", 2,
       { "On", "Off" }, { "", "0" }, 0 },
-    { "Sound effects", "GT_VOLSFX", "Every sound but the music: the sliders below fine-tune each kind", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Announcer", "GT_VOLANN", "The announcer's voice (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Hero voices", "GT_VOLVOICE", "What the heroes say and shout (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Enemies and bosses", "GT_VOLENEMY", "Growls, cries and voices of enemies and bosses (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Weapons and hits", "GT_VOLHIT", "Swings, hits, explosions and footsteps (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Magic", "GT_VOLMAGIC", "Spells, potions, turbo attacks and boss magic (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Ambience", "GT_VOLAMB", "Wind, water, fire and the sounds of each place (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Menus and pickups", "GT_VOLUI", "Menu clicks, gold, keys and items picked up (part of Sound effects)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
-    { "Intro", "GT_VOLINTRO", "The logo and the opening movies when the game starts (part of Movies)", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "", "70", "85", "100" }, 4 },
-    { "Movies", "GT_VOLMOVIE", "The sound of the movies", 8, { "Off", "10%", "25%", "40%", "55%", "70%", "85%", "100%" }, { "0", "10", "25", "40", "55", "70", "85", "" }, 7 },
+    NUMROW("Sound effects", "GT_VOLSFX", "Every sound but the music: the sliders below fine-tune each kind", 0, 100, 100, "%", "Off"),
+    NUMROW("Announcer", "GT_VOLANN", "The announcer's voice (part of Sound effects)", 0, 100, 100, "%", "Off"),
+    NUMROW("Hero voices", "GT_VOLVOICE", "What the heroes say and shout (part of Sound effects)", 0, 100, 100, "%", "Off"),
+    NUMROW("Enemies and bosses", "GT_VOLENEMY", "Growls, cries and voices of enemies and bosses (part of Sound effects)", 0, 100, 100, "%", "Off"),
+    NUMROW("Weapons and hits", "GT_VOLHIT", "Swings, hits, explosions and footsteps (part of Sound effects)", 0, 100, 100, "%", "Off"),
+    NUMROW("Magic", "GT_VOLMAGIC", "Spells, potions, turbo attacks and boss magic (part of Sound effects)", 0, 100, 100, "%", "Off"),
+    NUMROW("Ambience", "GT_VOLAMB", "Wind, water, fire and the sounds of each place (part of Sound effects)", 0, 100, 100, "%", "Off"),
+    NUMROW("Menus and pickups", "GT_VOLUI", "Menu clicks, gold, keys and items picked up (part of Sound effects)", 0, 100, 100, "%", "Off"),
+    NUMROW("Intro", "GT_VOLINTRO", "The logo and the opening movies when the game starts (part of Movies)", 0, 100, 55, "%", "Off"),
+    NUMROW("Movies", "GT_VOLMOVIE", "The sound of the movies", 0, 100, 100, "%", "Off"),
 };
 #define PADROW(lbl, i) { lbl, "GT_PADMAP", "The button on your controller for this game button", 0, {0}, {0}, 0, 0, RS_PADMAP, i }
 static const RsRow kRsControls[] = {
@@ -4207,7 +4244,7 @@ static void rs_achv_rows(void) {
         g_achv_rows[i].label = kAchv[i].name; g_achv_rows[i].help = kAchv[i].desc; g_achv_rows[i].key = "";
         g_achv_rows[i].type = RS_ACHV; g_achv_rows[i].idx = i;
     }
-    snprintf(g_achv_title, sizeof g_achv_title, "ACHIEVEMENTS  %d / %d", achv_unlocked_count(), ACHV_COUNT);
+    snprintf(g_achv_title, sizeof g_achv_title, ui_t("ACHIEVEMENTS  %d / %d"), achv_unlocked_count(), ACHV_COUNT);
 }
 static const RsMenu kRsMenus[] = {
     { "DISPLAY", kRsDisplay, RS_N(kRsDisplay) }, { "GRAPHICS", kRsGraphics, RS_N(kRsGraphics) },
@@ -4288,7 +4325,8 @@ static const char *rs_src_name(int port, int src) {
     uint8_t face[4];
     int st = pad_sdl_style((uint32_t)port, face);
     if (src < 0 || src > 18) return "?";
-    return st == PAD_STYLE_PS ? ps[src] : st == PAD_STYLE_NINTENDO ? nin[src] : xb[src];
+    if (src == 4 || src == 5) return st == PAD_STYLE_PS ? ps[src] : st == PAD_STYLE_NINTENDO ? nin[src] : xb[src];   /* Start, Back: as printed on the pad */
+    return ui_t(st == PAD_STYLE_PS ? ps[src] : st == PAD_STYLE_NINTENDO ? nin[src] : xb[src]);
 }
 
 static int rs_index(const RsRow *r) {   /* the choice the current value matches (default when unset / unknown) */
@@ -4311,6 +4349,18 @@ static int rs_index(const RsRow *r) {   /* the choice the current value matches 
     if (!v[0]) return r->def;
     for (int i = 0; i < r->n; i++) if (r->vals[i][0] && atoi(v) == atoi(r->vals[i])) return i;   /* "3" vs "03" */
     return r->def;
+}
+
+static int rs_num(const RsRow *r) {   /* below idx (the lowest): Auto */
+    const char *v = rs_get(r->key);
+    int x = v[0] ? atoi(v) : r->def;
+    return x > r->n ? r->n : x < r->idx && r->def >= r->idx ? r->idx : x;
+}
+static void rs_num_text(const RsRow *r, char *out, size_t cap) {
+    int x = rs_num(r);
+    if (x < r->idx) snprintf(out, cap, "%s", ui_t("Auto"));
+    else if (x == r->idx && r->names[1]) snprintf(out, cap, "%s", ui_t(r->names[1]));
+    else snprintf(out, cap, r->names[0][0] == '+' && x ? "%+d%s" : "%d%s", x, r->names[0] + (r->names[0][0] == '+'));
 }
 
 static void rs_change_impl(const RsRow *r, int step);
@@ -4340,6 +4390,18 @@ static void rs_change_impl(const RsRow *r, int step) {
         int p = rs_index(r);
         p = p == 4 ? 1 : (p + step + 4) % 4;
         for (int k = 0; k < RS_PRESET_KEYS; k++) if (strcmp(rs_get(kRsPresetKeys[k]), kRsPresets[p][k])) rs_set(kRsPresetKeys[k], kRsPresets[p][k]);
+        return;
+    }
+    if (r->type == RS_NUM) {   /* stops at both ends; Auto lies below the lowest value */
+        extern int gpu_hdr_white(void);
+        int x = rs_num(r), was = x, isauto = x < r->idx;
+        if (isauto) { x = gpu_hdr_white(); if (x < r->idx) x = r->idx; }   /* from what Auto gives now: no jump */
+        x += step;
+        if (x > r->n) x = r->n;
+        if (x < r->idx) x = r->def < r->idx && !isauto ? r->def : r->idx;
+        if (x == was) return;
+        char b[16]; snprintf(b, sizeof b, "%d", x);
+        rs_set(r->key, x == r->def ? "" : b);
         return;
     }
     int i = (rs_index(r) + step + r->n) % r->n;
@@ -4380,6 +4442,26 @@ void invui_rs_toggle(int port) {
 }
 int invui_rs_open(void) { return g_rs.open; }
 
+/* A number row with left or right (or a mouse button) held: dir now, 0 = let go. One step at the press (the caller's), after 0.4 s
+ * 20 a second, after another second 60. The steps still to make. press: it went
+ * down just now, on this row (the A that opened the section does not count). who: 0..3 the pads, 4 the mouse. */
+static int rs_hold(int who, int dir, int press) {
+    static struct { int dir; const RsRow *row; double t0; int done; } h[5];
+#ifdef _WIN32
+    LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f); double now = (double)c.QuadPart / (double)f.QuadPart;
+#else
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = (double)ts.tv_sec + ts.tv_nsec * 1e-9;
+#endif
+    const RsRow *r = g_rs.menu >= 0 ? &kRsMenus[g_rs.menu].rows[g_rs.sel] : NULL;
+    if (!dir || !r || r->type != RS_NUM) { h[who].dir = 0; return 0; }
+    if (press) { h[who].dir = dir; h[who].row = r; h[who].t0 = now; h[who].done = 0; return 0; }
+    if (h[who].dir != dir || h[who].row != r) { h[who].dir = 0; return 0; }
+    double t = now - h[who].t0 - 0.4;
+    int want = t <= 0 ? 0 : t < 1 ? (int)(t * 20) : 20 + (int)((t - 1) * 60), n = want - h[who].done;
+    h[who].done = want;
+    return (n > 5 ? 5 : n) * dir;                             /* after a hitch: no leap */
+}
+
 /* buttons: bit 0..5 = d-pad up / down / left / right, START, BACK; analog[0] = A, [1] = B */
 int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx, int16_t ly) {
     if (!g_rs.open) return 0;
@@ -4412,6 +4494,8 @@ int invui_rs_input(int port, uint16_t buttons, const uint8_t *analog, int16_t lx
         return 1;
     }
     int step = (edge & 8) || a_edge ? 1 : (edge & 4) ? -1 : 0;
+    int run = rs_hold(port, (b & 8) || a ? 1 : (b & 4) ? -1 : 0, step != 0);
+    if (!step) step = run;
     if (step) rs_change(&kRsMenus[g_rs.menu].rows[g_rs.sel], step);
     if (b_edge) { g_rs.menu = -1; g_rs.sel = g_rs.menu_sel; g_rs.top = 0; }
     else if (edge & 0x10) { g_rs.open = 0; LOG("[rs] page closed\n"); }
@@ -4454,7 +4538,10 @@ static void rs_mouse_input(float x, float y, float w, float rh, int n, int vis, 
         if (g_rs.sel != g_rs.top + row) return;
         if (g_rs.menu < 0) {
             if (l_edge) { g_rs.menu_sel = g_rs.sel; g_rs.menu = g_rs.sel; g_rs.sel = g_rs.top = 0; }
-        } else if (l_edge || r_edge) rs_change(&kRsMenus[g_rs.menu].rows[g_rs.sel], l_edge ? 1 : -1);
+        } else {
+            int run = rs_hold(4, lb ? 1 : rb ? -1 : 0, l_edge || r_edge), step = l_edge ? 1 : r_edge ? -1 : run;
+            if (step) rs_change(&kRsMenus[g_rs.menu].rows[g_rs.sel], step);
+        }
         return;
     }
     if (in_x && n > vis && (my < ry0 ? my > ry0 - 18.0f : my < ry0 + list_h + 14.0f)) {   /* scroll zones */
@@ -4473,6 +4560,30 @@ static void rs_mouse_input(float x, float y, float w, float rh, int n, int vis, 
         if (g_rs.menu < 0) { g_rs.open = 0; LOG("[rs] page closed\n"); }
         else { g_rs.menu = -1; g_rs.sel = g_rs.menu_sel; g_rs.top = 0; }
     }
+}
+
+/* The line about the row: one line, or two smaller ones when it would have to shrink below 80 % or be cut. */
+static void draw_rs_help(const char *s, float y, float max_w, float a) {
+    float need = measure_text_w(s, 12.0f);
+    size_t n = strlen(s), cut = 0;
+    if (need * 0.80f > max_w && n < 400) {
+        float best = 1e9f;
+        char l[2][400];
+        for (size_t i = 1; i + 1 < n; i++) {   /* the space that makes the longer half the shortest */
+            if (s[i] != ' ' || s[i + 1] == ' ' || strchr(":;?!", s[i + 1])) continue;
+            snprintf(l[0], sizeof l[0], "%.*s", (int)i, s);
+            float w0 = measure_text_w(l[0], 12.0f), w1 = need - w0, big = w0 > w1 ? w0 : w1;
+            if (big < best) { best = big; cut = i; }
+        }
+        if (cut) {
+            float size = best * (9.6f / 12.0f) > max_w ? 12.0f * max_w / best : 9.6f;
+            snprintf(l[0], sizeof l[0], "%.*s", (int)cut, s);
+            snprintf(l[1], sizeof l[1], "%s", s + cut + 1);
+            for (int i = 0; i < 2; i++) draw_text(l[i], 320.0f, y - 2.0f + (float)i * 11.0f, size, 1, 0.80f, 0.78f, 0.74f, a);
+            return;
+        }
+    }
+    draw_text_fit(s, 320.0f, y, 12.0f, max_w, 1, 0.80f, 0.78f, 0.74f, a);
 }
 
 static void draw_rs_page(float dt) {
@@ -4499,7 +4610,7 @@ static void draw_rs_page(float dt) {
     draw_round_rect(x, y, w, h, 10.0f, 0.07f, 0.05f, 0.09f, 0.94f * a);
     draw_round_border(x, y, w, h, 10.0f, 2.0f, 0.78f, 0.78f, 0.84f, a);
     char title[64];
-    snprintf(title, sizeof title, m ? "RECOMP SETTINGS  -  %s" : "RECOMP SETTINGS", m ? m->title : "");
+    snprintf(title, sizeof title, ui_t(m ? "RECOMP SETTINGS  -  %s" : "RECOMP SETTINGS"), m ? ui_t(m->title) : "");
     draw_text_fit(title, 320.0f, y + 14.0f, 21.0f, w - 30.0f, 1, 1.00f, 0.88f, 0.66f, a);
     float ry = y + 54.0f;
     for (int k = 0; k < vis; k++, ry += rh) {
@@ -4509,23 +4620,25 @@ static void draw_rs_page(float dt) {
         if (on) draw_round_rect(x + 12.0f, ry - 4.0f, w - 24.0f, rh - 2.0f, 6.0f, 0.36f, 0.16f, 0.48f, 0.85f * a);   /* menu purple */
         float tr = on ? 1.0f : 0.86f, tg = on ? 0.96f : 0.80f, tb = on ? 0.88f : 0.70f;
         if (!m) {
-            draw_text(kRsMenus[i].title, 320.0f, ry, 15.0f, 1, tr, tg, tb, a);
+            draw_text(ui_t(kRsMenus[i].title), 320.0f, ry, 15.0f, 1, tr, tg, tb, a);
             continue;
         }
         const RsRow *r = &m->rows[i];
-        draw_text_fit(r->label, x + 26.0f, ry, 15.0f, w * 0.5f - 30.0f, 0, tr, tg, tb, a);
+        draw_text_fit(ui_t(r->label), x + 26.0f, ry, 15.0f, w * 0.5f - 30.0f, 0, tr, tg, tb, a);
         char v[48]; const char *val = ""; int is_def = 1;
         if (r->type == RS_PADMAP) {
             int pm[14]; rs_padmap(g_rs.map_port, pm);
             val = rs_src_name(g_rs.map_port, pm[r->idx]); is_def = pm[r->idx] == kPadDef[r->idx];
         } else if (r->type == RS_PADPLAYER) {
-            val = r->names[g_rs.map_port];
+            val = ui_t(r->names[g_rs.map_port]);
         } else if (r->type == RS_PADRESET) {
-            val = on ? "Press A" : "";
+            val = on ? ui_t("Press A") : "";
         } else if (r->type == RS_ACHV) {
-            is_def = !achv_unlocked(r->idx); val = is_def ? "Locked" : "Unlocked";
+            is_def = !achv_unlocked(r->idx); val = ui_t(is_def ? "Locked" : "Unlocked");
+        } else if (r->type == RS_NUM) {
+            static char nb[24]; rs_num_text(r, nb, sizeof nb); val = nb; is_def = rs_num(r) == r->def;
         } else {
-            int ci = rs_index(r); val = r->names[ci]; is_def = ci == r->def;
+            int ci = rs_index(r); val = ui_t(r->names[ci]); is_def = ci == r->def;
 #ifdef _WIN32
             if (r->type == RS_GPU && ci > 0) {   /* the card's name, as found at start ("Card 2" when there is none) */
                 extern char g_gpu_names[4][96];
@@ -4544,17 +4657,17 @@ static void draw_rs_page(float dt) {
     float hy = y + 54.0f + RS_VISIBLE * rh + 4.0f;
     if (m) {
         const RsRow *r = &m->rows[sel];
-        char help[160];
-        snprintf(help, sizeof help, "%s%s", r->help, r->flags & RS_RESTART ? "  (next start)" : "");
+        char help[400];
+        snprintf(help, sizeof help, "%s%s", ui_t(r->help), r->flags & RS_RESTART ? ui_t("  (next start)") : "");
         if (r->key && (!strcmp(r->key, "GT_HDMOVIES") || !strcmp(r->key, "GT_HDAUDIO"))) snprintf(help, sizeof help, "%s", hds_text(!strcmp(r->key, "GT_HDAUDIO")));   /* what really runs */
         if (r->key && !strcmp(r->key, "GT_HDMODEL")) snprintf(help, sizeof help, "%s", hds_text(2));
-        draw_text_fit(help, 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
+        draw_rs_help(help, hy, w - 30.0f, a);
     } else {
-        draw_text_fit("Saved for next time too. Mouse: click a row, right click goes back. Pad: L3 + R3 opens this page", 320.0f, hy, 12.0f, w - 30.0f, 1, 0.80f, 0.78f, 0.74f, a);
+        draw_rs_help(ui_t("Saved for next time too. Mouse: click a row, right click goes back. Pad: L3 + R3 opens this page"), hy, w - 30.0f, a);
     }
     /* button prompts in the style of the pad in use (Xbox / PlayStation / Nintendo / keyboard) */
     static const int gb[3] = { 0, 1, 3 };
-    const char *lb[3] = { m ? (m->rows == g_achv_rows ? "Show" : "Change") : "Open", m ? "Back" : "Close", "Restart now" };
+    const char *lb[3] = { ui_t(m ? (m->rows == g_achv_rows ? "Show" : "Change") : "Open"), ui_t(m ? "Back" : "Close"), ui_t("Restart now") };
 #ifdef _WIN32
     int np = g_rs.restart_need ? 3 : 2;
 #else
@@ -4566,11 +4679,11 @@ static void draw_rs_page(float dt) {
         float cw = 380.0f, ch = 120.0f, cx0 = 320.0f - cw * 0.5f, cy0 = 240.0f - ch * 0.5f;
         draw_round_rect(cx0, cy0, cw, ch, 10.0f, 0.05f, 0.03f, 0.07f, 0.97f * a);
         draw_round_border(cx0, cy0, cw, ch, 10.0f, 2.0f, 1.00f, 0.88f, 0.66f, a);
-        draw_text_fit("Restart the game now?", 320.0f, cy0 + 14.0f, 19.0f, cw - 30.0f, 1, 1.00f, 0.88f, 0.66f, a);
-        draw_text_fit("Progress since your last save is lost:", 320.0f, cy0 + 44.0f, 12.0f, cw - 30.0f, 1, 0.86f, 0.84f, 0.80f, a);
-        draw_text_fit("save your character in the Tower first.", 320.0f, cy0 + 60.0f, 12.0f, cw - 30.0f, 1, 0.86f, 0.84f, 0.80f, a);
+        draw_text_fit(ui_t("Restart the game now?"), 320.0f, cy0 + 14.0f, 19.0f, cw - 30.0f, 1, 1.00f, 0.88f, 0.66f, a);
+        draw_text_fit(ui_t("Progress since your last save is lost:"), 320.0f, cy0 + 44.0f, 12.0f, cw - 30.0f, 1, 0.86f, 0.84f, 0.80f, a);
+        draw_text_fit(ui_t("save your character in the Tower first."), 320.0f, cy0 + 60.0f, 12.0f, cw - 30.0f, 1, 0.86f, 0.84f, 0.80f, a);
         static const int cb[2] = { 0, 1 };
-        const char *cl[2] = { "Restart", "Cancel" };
+        const char *cl[2] = { ui_t("Restart"), ui_t("Cancel") };
         float cpw = prompts_width(port, cb, cl, 2, ps), cpx = 320.0f - cpw * 0.5f;
         for (int i = 0; i < 2; i++) cpx = draw_prompt(port, cb[i], cl[i], cpx, cy0 + 88.0f, ps, 1, a);
     }
@@ -4632,9 +4745,9 @@ static void draw_achv_popup(void) {
     }
     if (txt <= 0.01f) return;
     float tx = x + 2.0f * MR + 16.0f, tw = W - 2.0f * MR - 34.0f, ta = txt * a;
-    draw_text_fit("ACHIEVEMENT UNLOCKED", tx, y + 8.0f, 9.0f, tw, 0, 1.00f, 0.80f, 0.40f, ta);
-    draw_text_fit(d->name, tx, y + 18.0f, 18.0f, tw, 0, 1.00f, 0.96f, 0.88f, ta);
-    draw_text_fit(d->desc, tx, y + 39.0f, 11.0f, tw, 0, 0.86f, 0.80f, 0.70f, ta);
+    draw_text_fit(ui_t("ACHIEVEMENT UNLOCKED"), tx, y + 8.0f, 9.0f, tw, 0, 1.00f, 0.80f, 0.40f, ta);
+    draw_text_fit(ui_t(d->name), tx, y + 18.0f, 18.0f, tw, 0, 1.00f, 0.96f, 0.88f, ta);
+    draw_text_fit(ui_t(d->desc), tx, y + 39.0f, 11.0f, tw, 0, 0.86f, 0.80f, 0.70f, ta);
 }
 static int achv_showing(void) { const AchvDef *d; float t, total; return achv_popup(&d, &t, &total); }
 

@@ -165,3 +165,8 @@ __declspec(dllexport) int oracle_run(uint32_t va, X86Context *c, char *err) {
     memcpy(err, g_err, sizeof g_err);
     return rc;
 }
+/* lang.c: the tests run in English */
+uint32_t lang_text(uint32_t a, int lines) { (void)lines; return a; }
+int lang_is_mark(uint32_t ch) { (void)ch; return 0; }
+void lang_mark(uint32_t esp, uint32_t line, uint32_t font, uint32_t at) { (void)esp; (void)line; (void)font; (void)at; }
+void lang_fit(uint32_t rec, uint32_t str, uint32_t x0) { (void)rec; (void)str; (void)x0; }

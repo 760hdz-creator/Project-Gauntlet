@@ -5,6 +5,8 @@ IDI_APP          ICON   "res/app.ico"
 IDR_INSTALLER_BG RCDATA "res/portal.jpg"
 IDR_SETUP_ICON   RCDATA "res/app.ico"
 IDR_PATCHNOTES   RCDATA "../PATCHNOTES.md"
+IDR_PATCHNOTES_FR RCDATA "res/PATCHNOTES.fr.md"
+IDR_PATCHNOTES_DE RCDATA "res/PATCHNOTES.de.md"
 #ifndef GT_OPEN_FILES   /* the RecompLauncher zip: the same files lie open in "files" beside the program (build.py) */
 IDR_PAYLOAD      RCDATA "../dist/payload.zip"
 #endif

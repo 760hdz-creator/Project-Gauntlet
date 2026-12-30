@@ -50,6 +50,7 @@ static float g_wide = 1;  /* widescreen: main 640x480 targets are this much wide
 static int g_aniso = 16;  /* GT_ANISO=0/1..16: anisotropic filtering on minifying linear samplers */
 
 static HWND g_hwnd;
+static HWND g_vk_wnd;   /* the child window Vulkan shows its picture in (vk_open) */
 char g_gpu_names[4][96];   /* the PC's graphics cards in DXGI order (GT_GPU=1..4), "" = none; shown by RECOMP SETTINGS */
 void *gpu_window(void) { return (void *)g_hwnd; }   /* invui.c: the mouse in RECOMP SETTINGS */
 static ID3D11Device *dev;
@@ -99,7 +100,10 @@ static void keep_awake(int on) { SetThreadExecutionState(on ? ES_CONTINUOUS | ES
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_CREATE: keep_awake(1); SetTimer(h, 1, 2000, NULL); GetCursorPos(&g_cur_at); break;
-    case WM_SIZE: keep_awake(w != SIZE_MINIMIZED); break;
+    case WM_SIZE:
+        keep_awake(w != SIZE_MINIMIZED);
+        if (g_vk_wnd && w != SIZE_MINIMIZED) SetWindowPos(g_vk_wnd, NULL, 0, 0, LOWORD(l), HIWORD(l), SWP_NOZORDER | SWP_NOACTIVATE);
+        break;
     case WM_MOUSEMOVE: {   /* Windows also sends one when nothing moved */
         POINT p; GetCursorPos(&p);
         if (p.x == g_cur_at.x && p.y == g_cur_at.y) break;
@@ -116,10 +120,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_SETCURSOR: if (g_cur_off && LOWORD(l) == HTCLIENT) { SetCursor(NULL); return TRUE; } break;
     case WM_CLOSE: LOG("[gpu] window closed\n"); ExitProcess(0);
-    case WM_APP + 77: {   /* p2_open: the pacer's child window, made on this (the window's) thread */
+    case WM_APP + 77: {   /* a child window for a picture, made on this (the window's) thread: p2_open's (w 0), vk_open's (w 1: layered) */
         RECT r; GetClientRect(h, &r);
-        return (LRESULT)CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_DISABLED | 0x4 /* SS_BLACKRECT */, 0, 0,
-                                        r.right, r.bottom, h, NULL, GetModuleHandleW(NULL), NULL);
+        HWND c = CreateWindowExW(WS_EX_NOPARENTNOTIFY | (w ? WS_EX_LAYERED : 0), L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_DISABLED | 0x4 /* SS_BLACKRECT */, 0, 0,
+                                 r.right, r.bottom, h, NULL, GetModuleHandleW(NULL), NULL);
+        if (!c) LOG("[gpu] child window: error %lu\n", GetLastError());
+        if (c && w) SetLayeredWindowAttributes(c, 0, 255, LWA_ALPHA);
+        return (LRESULT)c;
     }
     case WM_APP + 78: if (w) DestroyWindow((HWND)w); return 0;   /* p2_close */
     case WM_KEYDOWN:
@@ -467,6 +474,8 @@ static struct {
     int batch[8];                          /* this frame's pictures: a slot, or -1 for the real frame */
     uint32_t shown, repeat, drop, late;    /* per refresh: a new picture, nothing new, a picture thrown away, a refresh missed */
     float tlog[16]; int tn;
+    int div, good, wait;                   /* load limit (pc_load): a picture every div refreshes; windows since the last change, and how many to wait before trying more */
+    uint32_t w_n, w_bad;                   /* its window: refreshes and those without their picture, in level frames */
     uint32_t notready;                     /* refreshes at which the next picture was not drawn yet (second device) */
     double t_wait, t_lock, t_work, m_wait, m_lock, m_work, t_copy, t_pres; uint32_t t_n, n_slow;   /* ms per refresh: the vblank wait, the wait for the lock, copy + present (sums and worst) */
 } g_pc;
@@ -720,7 +729,7 @@ static const char *fx_ps_src =
      * of an HD texture alias into stripes) */
     "float H(int2 p, int2 e) { return (t2.Load(int3(p, 0)).r + t2.Load(int3(min(p + int2(1, 0), e), 0)).r +\n"
     "  t2.Load(int3(min(p + int2(0, 1), e), 0)).r + t2.Load(int3(min(p + int2(1, 1), e), 0)).r) * 0.25; }\n"
-    "Texture2D t8 : register(t8); Texture2D t9 : register(t9); Texture2D t10 : register(t10); Texture2D t11 : register(t11);\n"
+    "Texture2D t8 : register(t8); Texture2D t9 : register(t9); Texture2D t10 : register(t10); Texture2D t11 : register(t11); Texture2D t12 : register(t12);\n"
     "Texture2D t6 : register(t6); cbuffer G : register(b2) { float4 wx; float4 wy; float4 wz; float4 fd; float4 fs; float4 ft; float4 bu; float4 bv; float4 fv; float4 fw; };\n"
     "float Hs(float3 p) { p = frac(p * 0.1031); p += dot(p, p.zyx + 31.32); return frac((p.x + p.y) * p.z); }\n"
     "float Ns(float3 x) { float3 i = floor(x), f = frac(x); f = f * f * (3 - 2 * f); float2 o = float2(0, 1);\n"
@@ -849,11 +858,13 @@ static const char *fx_ps_src =
     /* Our in-between frames take the traced light of the real frame (fx_compose_again), where a character stands up to a
      * frame further on: his light stayed behind as a pale outline beside him and the floor's fell on him ("motion blur" when
      * walking). Pass 11 keeps the real frame's view depth; pass 12 gives, for each pixel of ours, where the nearest pixel of
-     * the same surface was in it, in pixels of the light picture (0 almost everywhere: the depth agrees at once). */
+     * the same surface was in it, in pixels of the light picture (0 almost everywhere: the depth agrees at once). Once it has to
+     * search, a neighbour within 1.5% will do: with the tight limit a sloped wall found one far along its line of equal depth, and
+     * lit surfaces got hatched lines, dark bands and dots whenever the camera moved. dir.x 0: the tight limit (GT_IPT, to compare). */
     "#elif PASS == 11\n"
     "  return Wd(int2(pos.xy * par.w));\n"
     "#elif PASS == 12\n"
-    "  float w = Wd(int2(pos.xy * par.w)); if (w > 1e8) return 0; int2 p = int2(pos.xy), e = int2(sz.zw / par.w) - 1; float2 o = 0; float tol = 0.005 * w + 0.03, bd = abs(tx.Load(int3(p, 0)).r - w);\n"
+    "  float w = Wd(int2(pos.xy * par.w)); if (w > 1e8) return 0; int2 p = int2(pos.xy), e = int2(sz.zw / par.w) - 1; float2 o = 0; float tol = 0.005 * w + 0.03, bd = abs(tx.Load(int3(p, 0)).r - w); if (bd > tol && dir.x > 0) tol = 0.015 * w + 0.1;\n"
     "  [loop] for (int i = 1; i <= 80 && bd > tol; i++) { float a = i * 2.3999632, d; float2 q = float2(cos(a), sin(a)) * (4.2 * sqrt(i) / par.w); int2 t = p + int2(round(q));\n"
     "    if (any(t < 0) || any(t > e)) continue; d = abs(tx.Load(int3(t, 0)).r - w); if (d < bd * 0.7) { bd = d; o = t - p; } }\n"
     "  return float4(o, 0, 0);\n"
@@ -935,12 +946,15 @@ static const char *fx_ps_src =
     "    if (fs.w > 0) { float2 k = float2(dot(w, bu.xyz), dot(w, bv.xyz)); float b = smoothstep(0.58, 0.82, Ns(float3(k * float2(0.2, 0.3), 3.7)));\n"
     "      b *= saturate(h * 0.5 + 1) * saturate((ft.y - length(q)) / 60); if (b > 0) s += float3(1, 0.92, 0.78) * (tr * dt * b * fs.w * See(q, fs.xyz * 14, 1, jit)); }\n"
     "    float a = exp(-d * dt); s += l * (tr * (1 - a)); tr *= a; }\n"
+    /* The lamps' light adds up in the mist without a limit: near fires and crystals it bleached the picture. A soft limit on its colour
+     * (bu.w: from here on, never more than twice that); how thick it is and how it moves stay as they are. */
+    "  if (bu.w > 0 && tr < 0.9999) { float mx = max(s.r, max(s.g, s.b)) / (1 - tr); if (mx > bu.w) s *= (bu.w + (mx - bu.w) / (1 + (mx - bu.w) / bu.w)) / mx; }\n"
     "  float o = 1 - tr, cv = fv.w > 0 ? 0.75 : 0.6, o2 = cv * (1 - exp(-o / cv)); return float4(s * (o > 1e-4 ? o2 / o : 1), 1 - o2);\n"     /* never more than about half covered: the fight must stay readable */
     "#else\n"                                            /* scene * occlusion * (1 + lights) + bloom */
     "  int2 p = int2(pos.xy); float3 c = tx.Load(int3(p, 0)).rgb;\n"
     "  uint2 oz; t11.GetDimensions(oz.x, oz.y); float2 uo = uv; if (oz.x) uo += t11.Load(int3(pos.xy / par.w, 0)).xy / float2(oz);\n"   /* pass 12; nothing bound = none */
     "  { float4 rf = t10.SampleLevel(sm, uv, 0); if (dir.z == 14 || dir.z >= 16 && dir.z <= 18) return float4(rf.rgb, 1); if (dir.z == 15) return float4(rf.aaa, 1); c = c * (1 - rf.a) + rf.rgb; }\n"   /* reflections on water (nothing bound = 0 = no change) */
-    "  float ao = lerp(1, t2.SampleLevel(sm, uo, 0).r * (ln.w > 0.5 ? 1.5 : 1), par.x);\n"   /* ray traced: 1.5 = full scale (sunlit parts go above 1) */
+    "  float ao = lerp(1, t2.SampleLevel(sm, ln.w > 0.5 ? uo : uv, 0).r * (ln.w > 0.5 ? 1.5 : 1), par.x);\n"   /* ray traced: 1.5 = full scale (sunlit parts go above 1) */
     "  float3 b = t3.SampleLevel(sm, uv, 0).rgb;\n"
     "  float bm = max(b.r, max(b.g, b.b)); if (bm > 1e-4) b *= 0.4 * (1 - exp(-bm / 0.4)) / bm;\n"   /* a halo, never a white-out (boss lightning) */
     "  float3 lt = t4.SampleLevel(sm, uo, 0).rgb * dir.x; float lm = max(lt.r, max(lt.g, lt.b)); if (lm > 1.5) lt *= (1.5 + (lm - 1.5) / (1 + (lm - 1.5) * 0.6)) / lm;\n"
@@ -966,9 +980,9 @@ static const char *fx_ps_src =
     "  float3 bs = c * (ao * (1 + h4.a)), ad = bs * lt + lt * 0.03; float lb = dot(bs, float3(0.299, 0.587, 0.114)), la = dot(ad, float3(0.299, 0.587, 0.114));\n"
     "  float hr = max(0.92 - lb, 0); if (la > 1e-4) ad *= hr > 1e-4 ? hr * (1 - exp(-la / hr)) / la : 0;\n"
     "  float4 fg = float4(0, 0, 0, 1);\n"
-    "  if (dir.w > 0) { float w0 = Wd(p), ws = 0; uint2 fz; t6.GetDimensions(fz.x, fz.y); float2 q = uv * fz - 0.5, f = frac(q); int2 b0 = int2(floor(q)); fg = 0;\n"
-    "    for (int k = 0; k < 4; k++) { int2 o = int2(k & 1, k >> 1), t = clamp(b0 + o, 0, int2(fz) - 1); float2 l = lerp(1 - f, f, o);\n"   /* enlarged along the depth edges */
-    "      float g = (l.x * l.y + 0.001) / (0.02 + abs(Wd(int2((t + 0.5) * dir.w)) - w0) / w0); fg += t6.Load(int3(t, 0)) * g; ws += g; }\n"
+    "  if (dir.w > 0) { float w0 = Wd(p), ws = 0; uint2 fz, kz; t6.GetDimensions(fz.x, fz.y); t12.GetDimensions(kz.x, kz.y); float2 q = (kz.x ? uo : uv) * fz - 0.5, f = frac(q); int2 b0 = int2(floor(q)); fg = 0;\n"
+    "    for (int k = 0; k < 4; k++) { int2 o = int2(k & 1, k >> 1), t = clamp(b0 + o, 0, int2(fz) - 1); float2 l = lerp(1 - f, f, o);\n"   /* enlarged along the depth edges; t12: ours, the depth the fog was made with */
+    "      float2 tp = (t + 0.5) * dir.w; float wt = kz.x ? t12.Load(int3(min(int2(tp / par.w), int2(kz) - 1), 0)).r : Wd(int2(tp)); float g = (l.x * l.y + 0.001) / (0.02 + abs(wt - w0) / w0); fg += t6.Load(int3(t, 0)) * g; ws += g; }\n"
     "    fg /= ws; if (dir.z == -1) return float4(fg.rgb, 1); fg = lerp(fg, float4(0, 0, 0, 1), max(gw, sk)); }\n"
     "  float3 hs = h4.rgb * dir.x; float hm = max(hs.r, max(hs.g, hs.b)); if (hm > 1e-4) hs *= 0.7 * (1 - exp(-hm / 0.7)) / hm;\n"
     /* Lights, fog, bloom and highlights together get one limit. Each had its own, but on white ice they added up: with lights and living
@@ -1030,7 +1044,7 @@ static struct {
     int mat_w, mat_h; float bump, spec;
     float shadow;                      /* GT_FXSHADOW percent: screen-space ray-marched shadows of the 8 strongest lights */
 } g_fx;
-static struct { FxTex z, o; int w, h, have; ID3D11ShaderResourceView *use; } g_fxk;   /* the real frame's view depth and the way back to it, for our in-between frames (passes 11, 12) */
+static struct { FxTex z, o; int w, h, have, old; ID3D11ShaderResourceView *use, *usez; } g_fxk;   /* the real frame's view depth and the way back to it, for our in-between frames (passes 11, 12) */
 
 static ID3D11RenderTargetView *fx_mat_rtv(Surface *s) {
     if (!g_fx.lit || (g_fx.bump == 0 && !g_fx.pbr && !g_fx.smooth) || s->w != 640 || s->h != 480) return NULL;
@@ -1112,10 +1126,10 @@ static void fx_pass(int pass, FxTex *dst, ID3D11RenderTargetView *rtv, int w, in
     if (g_fx.t8) ID3D11DeviceContext_PSSetShaderResources(ctx, 8, 1, &g_fx.t8);
     if (g_fx.t9) ID3D11DeviceContext_PSSetShaderResources(ctx, 9, 1, &g_fx.t9);
     if (pass == 4) ID3D11DeviceContext_PSSetShaderResources(ctx, 10, 1, &g_fx.t10);
-    if (pass == 4) ID3D11DeviceContext_PSSetShaderResources(ctx, 11, 1, &g_fxk.use);
+    if (pass == 4) { ID3D11ShaderResourceView *k2[2] = {g_fxk.use, g_fxk.usez}; ID3D11DeviceContext_PSSetShaderResources(ctx, 11, 2, k2); }
     ID3D11DeviceContext_Draw(ctx, 3, 0);
     if (pass == 4 && g_fx.t10) ID3D11DeviceContext_PSSetShaderResources(ctx, 10, 1, none);
-    if (pass == 4 && g_fxk.use) ID3D11DeviceContext_PSSetShaderResources(ctx, 11, 1, none);
+    if (pass == 4 && g_fxk.use) ID3D11DeviceContext_PSSetShaderResources(ctx, 11, 2, none);
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 7, none);
     if (g_fx.t8) ID3D11DeviceContext_PSSetShaderResources(ctx, 8, 1, none);
     if (g_fx.t9) ID3D11DeviceContext_PSSetShaderResources(ctx, 9, 1, none);
@@ -1881,6 +1895,7 @@ static void fx_fog(Surface *s, ZSurface *z, ID3D11ShaderResourceView *color, con
         for (int i = 0; i < 3; i++) G.bu[i] = u[i] / ul;
         G.bv[0] = n[1] * G.bu[2] - n[2] * G.bu[1]; G.bv[1] = n[2] * G.bu[0] - n[0] * G.bu[2]; G.bv[2] = n[0] * G.bu[1] - n[1] * G.bu[0];
     } else { G.bu[0] = 1; G.bv[2] = 1; }
+    { extern int g_rs_gen; static int gen = -1; static float soft; if (gen != g_rs_gen) { gen = g_rs_gen; const char *e = getenv("GT_FOGSOFT"); soft = e ? (float)atof(e) / 100 : 0.4f; } G.bu[3] = soft; }   /* percent; 0: no limit, as before */
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_fx.fcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         memcpy(m.pData, &G, sizeof G);
@@ -2196,7 +2211,7 @@ compose:
     static int kon, kgen = -1;
     if (kgen != g_rs_gen) { kgen = g_rs_gen; const char *e = getenv("GT_FG"), *f = getenv("GT_IPWARP"); kon = e && atoi(e) == 3 && !(f && *f == '0'); }   /* GT_IPWARP=0: the light as it is (test) */
     g_fxk.have = 0;
-    if (g_fx.traced && g_fx.lit && kon) {
+    if ((g_fx.lit || g_fx.t6) && kon) {   /* the light, and the fog: both stay the real frame's in ours */
         if (g_fxk.w != g_fx.aw || g_fxk.h != g_fx.ah) { g_fxk.w = g_fx.aw; g_fxk.h = g_fx.ah; fx_tex(&g_fxk.z, g_fx.aw, g_fx.ah, DXGI_FORMAT_R32_FLOAT); fx_tex(&g_fxk.o, g_fx.aw, g_fx.ah, DXGI_FORMAT_R16G16_FLOAT); }
         ID3D11ShaderResourceView *k8 = g_fx.t8; g_fx.t8 = NULL;
         fx_pass(11, &g_fxk.z, NULL, g_fx.aw, g_fx.ah, NULL, z->srv, NULL, NULL, c);
@@ -2250,9 +2265,10 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
         if (g_fx.pbn && !g_fx.smooth) fx_pass(1, &g_fx.sp1, NULL, g_fx.aw, g_fx.ah, g_fx.sp.srv, z->srv, NULL, NULL, c);
         }
     }
-    if (g_fx.lit && g_fx.traced && g_fxk.have && g_fxk.w == g_fx.aw && g_fxk.h == g_fx.ah) {
+    if (g_fxk.have && g_fxk.w == g_fx.aw && g_fxk.h == g_fx.ah) {
+        c[16] = !g_fxk.old;
         fx_pass(12, &g_fxk.o, NULL, g_fx.aw, g_fx.ah, g_fxk.z.srv, z->srv, NULL, NULL, c);
-        g_fxk.use = g_fxk.o.srv;
+        g_fxk.use = g_fxk.o.srv; g_fxk.usez = g_fxk.z.srv;
     }
     if (g_fx.lit) { c[16] = g_fx.light; c[17] = 0; } else c[12] = c[13] = c[16] = 0;
     ID3D11ShaderResourceView *t6 = g_fx.fog ? g_fx.a1.srv : NULL;
@@ -2262,7 +2278,7 @@ static void fx_compose_again(Surface *s, ZSurface *z) {
     g_fx.t10 = g_fx.lit && g_wt.on && g_wt.drawn ? g_wt.r.srv : NULL;      /* the real frame's reflections */
     g_fx.t9 = g_fx.lit && g_fx.mat_w == s->hw && g_fx.mat_h == s->hh ? g_fx.mat_srv : NULL;      /* where lava glows */
     fx_pass(4, NULL, s->rtv, s->hw, s->hh, color, z->srv, g_fx.ao1.srv, g_fx.b0.srv, c);
-    g_fxk.use = NULL;
+    g_fxk.use = g_fxk.usez = NULL;
     g_fx.t9 = NULL;
     if (t6) ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &t6);
     g_fx.t4 = g_fx.t5 = g_fx.t6 = NULL; g_fx.t8 = NULL; g_fx.t10 = NULL;
@@ -3258,7 +3274,8 @@ static void p2_close(void) {   /* on the game's thread, the pacer thread has end
     if (g_p2.swap) IDXGISwapChain_Release(g_p2.swap);
     if (g_p2.dctx) { ID3D11DeviceContext_ClearState(g_p2.dctx); ID3D11DeviceContext_Release(g_p2.dctx); }
     if (g_p2.dev) ID3D11Device_Release(g_p2.dev);
-    if (g_p2.wnd) PostMessageW(g_hwnd, WM_APP + 78, (WPARAM)g_p2.wnd, 0);
+    DWORD_PTR res;   /* waited for: whoever takes over the picture finds the window free */
+    if (g_p2.wnd) SendMessageTimeoutW(g_hwnd, WM_APP + 78, (WPARAM)g_p2.wnd, 0, SMTO_ABORTIFHUNG, 500, &res);
     memset(&g_p2, 0, sizeof g_p2);
 }
 /* Pacer thread, under the lock: slot k onto the second device's swap chain. 1 = presented. */
@@ -3318,7 +3335,9 @@ static DWORD WINAPI pc_thread(void *arg) {
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
     int tick = 0, every = getenv("GT_PCVB") ? atoi(getenv("GT_PCVB")) : 1;   /* test: a picture every N refreshes (2: 72 Hz on a 144 Hz screen) */
     if (every < 1 || every > 4) every = 1;
+    int every0 = every;
     while (g_pc.run) {
+        every = every0 * (g_pc.div > 1 ? g_pc.div : 1);
         IDXGIOutput *o = NULL;
         pc_lock();
         if (swap && (!g_pc.out || tick % 300 == 0)) {   /* the screen the window is on now */
@@ -3333,7 +3352,7 @@ static DWORD WINAPI pc_thread(void *arg) {
         if (test_hz > 0) {
             static LONGLONG next;
             LARGE_INTEGER n; QueryPerformanceCounter(&n);
-            LONGLONG step = f.QuadPart / test_hz;
+            LONGLONG step = f.QuadPart * every / test_hz;
             if (!next || n.QuadPart > next + 8 * step) next = n.QuadPart;
             next += step;
             while (n.QuadPart < next) { if ((next - n.QuadPart) * 1000 / f.QuadPart >= 2) Sleep(1); else YieldProcessor(); QueryPerformanceCounter(&n); }
@@ -3362,7 +3381,7 @@ static DWORD WINAPI pc_thread(void *arg) {
         if (swap && g_pc.qn && g_p2.ok) {
             int k = g_pc.q[g_pc.qh];
             /* drawn yet? (the game's device; asking does not flush) Not: the picture on the screen stays one more refresh */
-            if (g_pc.slot[k].q && ID3D11DeviceContext_GetData(ctx_raw, (ID3D11Asynchronous *)g_pc.slot[k].q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) g_pc.notready++;
+            if (g_pc.slot[k].q && ID3D11DeviceContext_GetData(ctx_raw, (ID3D11Asynchronous *)g_pc.slot[k].q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) { g_pc.notready++; g_pc.w_bad++; }
             else {
                 g_pc.qh = (g_pc.qh + 1) % PC_Q; g_pc.qn--;
                 LARGE_INTEGER c1, c2; QueryPerformanceCounter(&c1);
@@ -3394,7 +3413,7 @@ static DWORD WINAPI pc_thread(void *arg) {
         QueryPerformanceCounter(&tl2);
         {
             double a = (double)(tl1.QuadPart - tl0.QuadPart) * 1000.0 / f.QuadPart, b = (double)(tl2.QuadPart - tl1.QuadPart) * 1000.0 / f.QuadPart;
-            g_pc.t_lock += a; g_pc.t_work += b; g_pc.t_n++;
+            g_pc.t_lock += a; g_pc.t_work += b; g_pc.t_n++; g_pc.w_n++;
             if (a > g_pc.m_lock) g_pc.m_lock = a;
             if (b > g_pc.m_work) g_pc.m_work = b;
         }
@@ -3410,6 +3429,7 @@ static void pc_start(void) {
     } else LOG("[ip] no multithread protection\n");
     if (g_pc.period < 1) g_pc.period = 1000.0 / display_hz();
     g_pc.ph = 0; g_pc.fdt = 0; g_pc.last.QuadPart = 0;
+    g_pc.div = 1; g_pc.good = 0; g_pc.w_n = g_pc.w_bad = 0;
     p2_open();
     g_pc.run = 1;
     g_pc.th = CreateThread(NULL, 0, pc_thread, NULL, 0, NULL);
@@ -3490,8 +3510,32 @@ static int pc_times(float *ts) {
     return n;
 }
 static void screenshot_tex(ID3D11Texture2D *src);
+/* A graphics card that cannot draw all pictures in time: most were drawn, came too late and were thrown away, and the game itself got
+ * slower (two games on one card: 726 of 986 refreshes without their picture, 260 of 960 shown). Then a picture for every second or
+ * third refresh, evenly spaced, never under 72 a second. More again is tried after a while, each time later when it fails.
+ * Called once a frame; level frames only (loading is no measure). GT_PCLOAD=0: off (test). */
+static void pc_load(void) {
+    static int off = -1, skip; static double full; if (off < 0) { const char *e = getenv("GT_PCLOAD"); off = e && *e == '0'; }
+    if (off) return;
+    if (gpu_scene_draws < GT_SCENE_3D_MIN) { skip = 120; g_pc.w_n = g_pc.w_bad = 0; return; }
+    if (skip > 0) { skip--; g_pc.w_n = g_pc.w_bad = 0; return; }   /* a level's first two seconds, and after a change */
+    int d = g_pc.div > 1 ? g_pc.div : 1;
+    if (d == 1) full = g_pc.period;
+    if (g_pc.w_n * g_pc.period < 1500) return;
+    uint32_t n = g_pc.w_n, bad = g_pc.w_bad; int to = d;
+    g_pc.w_n = g_pc.w_bad = 0; g_pc.good++;
+    if (g_pc.wait < 13) g_pc.wait = 13;                              /* 20 seconds */
+    if (bad * 8 > n && full * (d + 1) < 1000.0 / 71) {
+        if (g_pc.good <= 4 && g_pc.wait < 200) g_pc.wait *= 2;       /* the last try did not hold */
+        to = d + 1;
+    } else if (d > 1 && bad * 50 < n && g_pc.good >= g_pc.wait) to = d - 1;
+    if (to == d) return;
+    LOG("[ip] pacer: %u of %u refreshes without their picture: a picture every %d refreshes\n", bad, n, to);
+    g_pc.div = to; g_pc.good = 0; skip = 60;
+}
 /* GT_FG=3 at bb_present: the real frame into a slot, this frame's pictures into the queue. */
 static void pc_present(void) {
+    pc_load();
     if (!g_pc.built) {   /* no pictures of ours this frame (movies, menus before the first flip): the real one at each time */
         float ts[8];
         g_pc.nb = pc_times(ts);
@@ -3621,6 +3665,7 @@ static void hdr_levels(void) {
     g_hdr.peak = g_hdr.hl <= 0 ? white : g_hdr.hl == 1 ? white + 0.5f * (peak - white) : peak;
     g_hdr.knee = g_hdr.hl >= 2 ? 0.55f : 0.65f;
 }
+int gpu_hdr_white(void) { return (int)(g_hdr.paper + 0.5f); }   /* invui.c: the paper white now, where the row starts from Auto */
 #ifdef _WIN32
 static void make_bb_rtv(void);
 /* Windows' SDR white level for the screen named gdi (\\.\DISPLAYn), in nits; 0 if unknown. */
@@ -3897,6 +3942,26 @@ static void bb_drop(void) {
     ID3D11DeviceContext_Flush(ctx);
 }
 
+/* Vulkan's picture. The driver may copy it into the window's own surface, and Windows does not show that surface any more once a DXGI
+ * flip-model picture was on the window, also when that swap chain is gone: every present succeeded, the last DXGI picture stayed
+ * (motion blur or frame generation switched on in game "froze" it, the game ran on). A child window shares its parent's surface: no
+ * help. A layered child has a surface of its own. It needs the Windows 10 line in gauntlet.exe's manifest (tools/gt_build.py). */
+static int g_dxgi_was_open;   /* a DXGI picture was shown on the window (bb_present) */
+static void vk_close(void) {
+    vkp_close();
+    DWORD_PTR res; HWND c = g_vk_wnd;
+    g_vk_wnd = NULL;
+    if (c) SendMessageTimeoutW(g_hwnd, WM_APP + 78, (WPARAM)c, 0, SMTO_ABORTIFHUNG, 500, &res);
+}
+static int vk_open(UINT w, UINT h) {
+    DWORD_PTR res = 0;
+    if (g_dxgi_was_open && SendMessageTimeoutW(g_hwnd, WM_APP + 77, 1, 0, SMTO_ABORTIFHUNG, 500, &res)) g_vk_wnd = (HWND)res;
+    if (g_dxgi_was_open) LOG("[vkp] a window of its own: %s\n", g_vk_wnd ? "yes" : "no, the picture may stand still");
+    if (vkp_open(dev, ctx, g_vk_wnd ? g_vk_wnd : g_hwnd, w, h)) return 1;
+    vk_close();
+    return 0;
+}
+
 static int g_vk_was_open;   /* the window has shown a Vulkan picture: on some drivers DXGI cannot have it back (see present_path) */
 static int dxgi_open(void) {
     IDXGIDevice *xd = NULL; IDXGIAdapter *ad = NULL; IDXGIFactory *fac = NULL;
@@ -3920,7 +3985,7 @@ static int dxgi_open(void) {
  * (GitHub issue 9: the settings page "froze" after frame generation was switched off). vk_stay: from then on the
  * window keeps the Vulkan picture, without made-up frames when frame generation is off. */
 static int vk_plain_open(UINT w, UINT h) {
-    if (!vkp_open(dev, ctx, g_hwnd, w, h)) return 0;
+    if (!vk_open(w, h)) return 0;
     make_bb_rtv();
     return 1;
 }
@@ -3929,8 +3994,8 @@ static void present_path(void) {
     if (gen != g_rs_gen) {
         const char *e = getenv("GT_PRESENT"), *f = getenv("GT_FG"), *ip = getenv("GT_INTERP");
         int nf = ip && *ip == '1' ? 2 : f && (*f == '1' || *f == '2' || *f == '4') ? *f - '0' : 0, w = nf || (e && (*e == 'v' || *e == 'V'));   /* 4: NVIDIA DLSS (vk_present.c) */
-        if (f && *f == '3') {   /* Recomp at the screen's rate needs DXGI (its pacer); with blur or FSR 3 upscaling AMD's makes the frames */
-            nf = blur_on() || g_up.want ? 1 : 0;
+        if (f && *f == '3') {   /* Recomp at the screen's rate needs DXGI (its pacer); with FSR 3 upscaling AMD's makes the frames */
+            nf = g_up.want ? 1 : 0;
             w = nf;
         }
         if (vk_stay) w = 1;
@@ -3938,7 +4003,7 @@ static void present_path(void) {
             broken = 0;
             if (!swap && want && w) {                                               /* frame generation on or off: open it anew */
                 UINT bw = bb_w, bh = bb_h;
-                bb_drop(); vkp_close();
+                bb_drop(); vk_close();
                 if (vk_stay) { if (!vk_plain_open(bw, bh)) LOG("[gpu] the Vulkan picture did not reopen\n"); }
                 else if (!dxgi_open()) { vk_stay = 1; LOG("[gpu] DXGI does not come back on this window: the picture stays on Vulkan\n"); if (!vk_plain_open(bw, bh)) LOG("[gpu] the Vulkan picture did not reopen\n"); }
             }
@@ -3947,14 +4012,15 @@ static void present_path(void) {
     }
     if (swap && want && !broken) {
         UINT w = bb_w, h = bb_h;
+        if (g_pc.on) { pc_stop(); g_pc.on = 0; }   /* its window must not lie over Vulkan's */
         bb_drop();
-        if (vkp_open(dev, ctx, g_hwnd, w, h)) { g_vk_was_open = 1; make_bb_rtv(); return; }
+        if (vk_open(w, h)) { g_vk_was_open |= !g_vk_wnd; make_bb_rtv(); return; }
         broken = 1;
         LOG("[gpu] no Vulkan picture here: D3D11 shows it\n");
         dxgi_open();
     } else if (!swap && !want) {
         UINT bw = bb_w, bh = bb_h;
-        bb_drop(); vkp_close();
+        bb_drop(); vk_close();
         if (!dxgi_open()) {   /* see above: keep the Vulkan picture, the settings now mean "no made-up frames" */
             vk_stay = 1; want = 1;
             LOG("[gpu] DXGI does not come back on this window: the picture stays on Vulkan\n");
@@ -3974,7 +4040,7 @@ static void bb_resize(UINT w, UINT h) {
 #ifdef _WIN32
     if (g_hdr.rtv) { ID3D11RenderTargetView_Release(g_hdr.rtv); g_hdr.rtv = NULL; }
     if (swap) { pc_lock(); pc_clear_queue(); IDXGISwapChain_ResizeBuffers(swap, 0, w, h, DXGI_FORMAT_UNKNOWN, 0); pc_unlock(); }
-    else if (!vkp_resize(w, h)) { vkp_close(); dxgi_open(); }
+    else if (!vkp_resize(w, h)) { vk_close(); dxgi_open(); }
 #else
     if (swap) IDXGISwapChain_ResizeBuffers(swap, 0, w, h, DXGI_FORMAT_UNKNOWN, 0);
 #endif
@@ -3985,6 +4051,7 @@ static void bb_present(void) {
 #ifndef _WIN32
     if (swap) { SWAP_PRESENT(swap); return; }
 #else
+    if (swap) g_dxgi_was_open = 1;
     if (g_pc.on && swap) pc_present();
     else if (swap) {
         if (g_hdr.on && g_hdr.real_srv) {
@@ -4013,7 +4080,7 @@ static void bb_present(void) {
     if (swap) return;
     if (vkp_present()) return;
     LOG("[gpu] the Vulkan picture broke: back to D3D11\n");
-    bb_drop(); vkp_close();                    /* present_path opens DXGI before the next frame */
+    bb_drop(); vk_close();                    /* present_path opens DXGI before the next frame */
 #endif
 }
 
@@ -5204,6 +5271,7 @@ static void batch_add(UINT first, UINT ni) {
  * shorter focal length around the projection centre, like a wider field of view. comp_load() makes the matrix of each
  * draw once (g_comp); every reader of the composite matrix uses it, so lights, fog, ray tracing, motion vectors and
  * stains see the same camera. The game's culling is widened to match (g_cull_zoom, lift.py patch on 94A80). */
+static float g_zoom_was[2] = {1, 1};   /* the zoom of the frame at this flip, and of the one before (ip_prev) */
 static float g_view_zoom = 1.0f;   /* zoom and picture shift the culling must cover */
 extern int gpu_scene_draws, g_rs_gen;
 static void zoom_frame(void) {
@@ -5217,6 +5285,7 @@ static void zoom_frame(void) {
     if (z < 0.6f) z = 0.6f; if (z > 2.0f) z = 2.0f;
     g_pan[0] = lvl ? g_cam_live[1] : 0; g_pan[1] = lvl ? g_cam_live[2] : 0;
     if (z != g_zoom && g_cam_live[0] == 1.0f) LOG("[gpu] camera zoom %.2f\n", z);
+    g_zoom_was[1] = g_zoom_was[0]; g_zoom_was[0] = g_zoom;
     g_zoom = z;
     z *= 1 + (fabsf(g_pan[0]) > fabsf(g_pan[1]) ? fabsf(g_pan[0]) : fabsf(g_pan[1])); if (z < 1.0f) z = 1.0f;   /* what the culling must cover */
     static int cull = -1; if (cull < 0) { const char *e = getenv("GT_ZOOMCULL"); cull = !(e && *e == '0'); }   /* GT_ZOOMCULL=0: debug, culling not widened */
@@ -6282,6 +6351,8 @@ static void blur_pass(int i, ID3D11RenderTargetView *rtv, int w, int h, ID3D11Sh
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 4, none);
 }
 
+static void ip_rec_blur(Surface *rt);
+static void blur_paint(Surface *s, ID3D11ShaderResourceView *mv, ID3D11ShaderResourceView *z, int vw, int vh);
 static void blur_run(Surface *s) {
     if (!g_blur.ps[0]) {
         for (int i = 0; i < 3; i++) {
@@ -6316,6 +6387,11 @@ static void blur_run(Surface *s) {
     }
     dc_gen++;
     if (!g_mv.st.ok || g_mv.st.reset) return;                 /* camera cut: nothing to smear */
+    blur_paint(s, mv, z, vw, vh);
+    ip_rec_blur(s);
+}
+/* The three passes over a picture. GT_FG=3 runs them again on each of its in-between pictures (ip_draw_frame), with the real frame's vectors. */
+static void blur_paint(Surface *s, ID3D11ShaderResourceView *mv, ID3D11ShaderResourceView *z, int vw, int vh) {
     ID3D11ShaderResourceView *color = s->srv;
     if (s->ms) { s->dirty = 1; surface_resolve(s); }
     else { ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_blur.col.tex, (ID3D11Resource *)s->tex); color = g_blur.col.srv; }
@@ -6477,6 +6553,14 @@ static void ip_rec_fx(void) {   /* the scene effects ran on the real frame: run 
     g_ip.fx = g_fx;
 }
 
+static void ip_rec_blur(Surface *rt) {   /* motion blur ran on the real frame, before the HUD: the same on ours */
+    if (!g_ip.rec || g_ip.over) return;
+    if (g_ip.n == IP_MAX_OP) { g_ip.over = 1; return; }
+    IpOp *o = &g_ip.op[g_ip.n++];
+    memset(o, 0, sizeof *o);
+    o->rt = rt; o->clear = 3;
+}
+
 /* One draw as it was set: the game's (ip_rec_draw, from dc) or a stain's (gore_draw_stains). */
 static void ip_rec_core(Surface *rt, int topo, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, int mv0, int has_z, int has_mat,
                         ID3D11PixelShader *ps, ID3D11ShaderResourceView *const srv[4], ID3D11SamplerState *const smp[4], void *bs, uint32_t blend_color,
@@ -6583,7 +6667,8 @@ static int ip_prev(Surface *s) {
         if (!hist || !o->persp || o->mv0 < 0) continue;
         nv += o->nv; if (pq[o->mv0][3] == 1) nm += o->nv;      /* a strip has its partner as a whole */
     }
-    int same = same_env || !hist || nm * 4 < nv;
+    float zj = g_zoom_was[0] / g_zoom_was[1];                  /* a level starts: the zoom jumps from 1 to GT_ZOOM, ours has this frame's only */
+    int same = same_env || !hist || nm * 4 < nv || zj > 1.05f || zj < 0.95f;
     g_ip.same = same; g_ip.top = top;
     if (same) g_ip.cuts++;
     {
@@ -6687,7 +6772,7 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
     ip_targets(s);
     if (!g_ip.s.rtv || !g_ip.z.dsv) return 0;
     g_ip.s.w = s->w; g_ip.s.h = s->h; g_ip.s.k = s->k; g_ip.s.hw = s->hw; g_ip.s.hh = s->hh;
-    const float tc[4] = { t, 0, 0, 0 };
+    const float tc[4] = { t == 0.97999f ? 1 : t, 0, 0, 0 };   /* 0.97999: GT_IPT=1 */
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ip.tb, 0, NULL, tc, 0, 0);
 
     dc_gen++;
@@ -6705,6 +6790,11 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
             if (full) fx_apply(&g_ip.s, &g_ip.z); else fx_compose_again(&g_ip.s, &g_ip.z);
             { static int nlog; if (nlog++ < 3) LOG("[ip] effects on ours: camera %d, depth view %p, lights %d, fog %d lit %d\n", g_fx.have_cam, (void *)g_ip.z.srv, g_fx.nl, g_fx.fog, g_fx.lit); }
             g_fx = g_ip.keep;
+            bound = 0; has_z = has_mat = vc = pc = topo = -1; last = NULL;
+            continue;
+        }
+        if (o->clear == 3) {
+            blur_paint(&g_ip.s, g_blur.mv.srv, g_blur.z.srv, s->hw / 2, s->hh / 2);
             bound = 0; has_z = has_mat = vc = pc = topo = -1; last = NULL;
             continue;
         }
@@ -6801,11 +6891,16 @@ static void ip_on_flip(Surface *s) {
             if (!g_mv.found && s && g_mv.persp >= 8 && g_mv.scene == s) { mv_camera(); g_mv.found = mv_match(dev, ctx, &g_mv.v, compile, &g_mv.st); }
             float ts[8];
             int n = pc_times(ts), ok = s && g_pc.on && !g_ip.over && g_mv.found;
+            {   /* GT_IPT=T (test, with GT_PCDUMP): two pictures at time T, the first with pass 12's tight limit, then the real frame. T=1 must equal it, T=0 the one before */
+                static float it = -2; if (it == -2) { const char *e = getenv("GT_IPT"); it = e ? (float)atof(e) : -1; }
+                if (it >= 0) { n = 3; ts[0] = ts[1] = it > 0.97f ? 0.97999f : it; ts[2] = 1; }
+            }
             for (int i = 0; i < n; i++) {
                 g_pc.batch[i] = -1;
                 if (!ok || ts[i] > 0.98f) continue;   /* at the real frame's time: the real one */
                 int k = pc_take();
                 ID3D11RenderTargetView *dst = k < 0 ? NULL : !g_hdr.on ? g_pc.slot[k].rtv : hdr_tmp() ? g_hdr.tmp_rtv : NULL;
+                g_fxk.old = n == 3 && ts[0] == ts[1] && i == 0;   /* only with GT_IPT */
                 if (dst && ip_draw_frame(s, ts[i], dst) && !g_ip.same) {
                     if (g_hdr.on) hdr_convert(g_hdr.tmp_srv, g_pc.slot[k].rtv, g_hdr.d3);
                     g_pc.batch[i] = k; g_ip.made++; continue;
@@ -6847,12 +6942,12 @@ static void ip_on_flip(Surface *s) {
     {   /* GT_FG=3 needs a screen faster than 72 Hz: at 60 every picture would be ours, a frame late */
         static int hz, tick;
         if (tick++ % 120 == 0) hz = display_hz();
-        g_ip.multi = ip_multi_want() && swap && !g_up.want && !blur_on() && hz >= 72;
+        g_ip.multi = ip_multi_want() && swap && !g_up.want && hz >= 72;
     }
 #ifdef _WIN32
     g_pc.want = g_ip.multi;
 #endif
-    g_ip.rec = (vkp_ip_target() || g_ip.multi) && !g_up.want && !blur_on() && ip_init();   /* FSR 3 upscaling draws the scene into g_up.lo: not replayed (yet) */
+    g_ip.rec = (g_ip.multi || (vkp_ip_target() && !blur_on())) && !g_up.want && ip_init();   /* FSR 3 upscaling draws the scene into g_up.lo: not replayed (yet) */
 }
 
 /* ---------------- FSR 3 upscaling (GT_FSR=4 to 7, vk_up.c) ----------------

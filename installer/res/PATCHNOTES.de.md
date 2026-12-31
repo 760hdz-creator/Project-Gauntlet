@@ -1,3 +1,28 @@
+## 0.2.24
+
+**Neu**
+
+- **HD-Objekte.** Neue Fässer, Truhen, Gold, Schlüssel, Essen, Kristalle, Extras, Hebel und Fallen in 3D. Ein kleiner eigener Download (72 MB): Recomp-Optionen > HD-Inhalte > Laden.
+- **Neue Effekte.** Tränke, Explosionen und Giftgas haben neue animierte Effekte. Im selben Paket.
+- **Gothic V2.** Eine schärfere Anzeige. Ihr Trank zeigt die Magie, die du als Nächstes wirfst. Gothic V1 und Classic gibt es weiter, unter Grafik.
+- **Französisch und Deutsch.** Stimmen und Texte kommen von deiner europäischen Disc: Zieh ihre .iso auf den Launcher.
+- **Launcher in drei Sprachen.** Englisch, Französisch oder Deutsch: der Sprachknopf auf der Startseite. Die Recomp-Optionen im Spiel folgen ihm.
+
+**Geändert**
+
+- **Esc pausiert das Spiel** und geht in Menüs einen Schritt zurück. Das Spiel wird nicht mehr geschlossen.
+- Regler gehen in Schritten von 1. Halten geht schneller.
+- Das Gegenstandsrad öffnet immer auf Seite eins.
+
+**Behoben**
+
+- Das Bild fror ein, wenn man die Bewegungsunschärfe einschaltete.
+- Dunkle Streifen, Punkte und Geisterbilder mit der Recomp-Bilderzeugung.
+- Nebel in der Nähe von Lampen war viel zu hell.
+- Giftgas verschwand zu früh, wenn Gegner darin standen.
+- Die Klinge neben der Menüauswahl war abgeschnitten, wenn die Kamera weiter weg war.
+- Ascherauch endete an Felswänden in einer harten Kante.
+
 ## 0.2.23
 
 **Neu**

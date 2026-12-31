@@ -60,14 +60,14 @@
 #define SW_N 4             /* masses of the hair spring row */
 #define SW_LEN 2.5f        /* length of hair (model units; a figure is about 5 high) that reaches the last mass */
 #define QN 8192            /* events */
-#define PN 64              /* matrix blocks of FLUSH events */
+#define PN 64              /* matrix blocks of FLUSH events; one more for the world item that is drawn */
 
 typedef struct { float p[3], n[3], uv[2]; uint8_t b[4], w[4]; } HVert;
 typedef struct { char name[16], obj[24]; float t[3]; int32_t parent; } HBone;
 typedef struct { uint32_t v0, nv, i0, ni, tex; } HSub;   /* a piece with its own picture: body, tunic, hair ... */
 typedef struct { uint32_t nv, ni, nsub; HSub sub[MAXSUB]; HVert *v; uint32_t *idx; uint8_t *sway, *swt; float (*tan)[4]; } HLod;   /* swt: place along the hair, made at load */   /* idx: counted from the piece's v0 */
 typedef struct Mesh {
-    char key[64];
+    char key[64]; const char *dir;   /* dir: the folder of its files */
     volatile LONG state;       /* 0 loading, 1 ready, -1 none */
     int shown;                 /* counted for the "last play" lines (hdstatus.c) */
     int nb, nl, nt; HBone *bones; HLod lod[3]; void *tex[MAXSUB], *nrm[MAXSUB], *orm[MAXSUB];   /* nrm / orm: <key>_<n>_n.png / _o.png, NULL = none */
@@ -148,7 +148,7 @@ static void twist_setup(Mesh *m) {
 static DWORD WINAPI load_thread(LPVOID arg) {
     Mesh *m = arg;
     char path[MAX_PATH + 80];
-    snprintf(path, sizeof path, "%s/%s.gtm", g_dir, m->key);
+    snprintf(path, sizeof path, "%s/%s.gtm", m->dir, m->key);
     FILE *f = fopen(path, "rb");
     if (!f) { InterlockedExchange(&m->state, -1); hds_model(HDS_MODEL_NONE, m->key); return 0; }
     uint32_t hd[4];
@@ -198,19 +198,19 @@ static DWORD WINAPI load_thread(LPVOID arg) {
     fclose(f);
     for (int t = 0; ok && t < m->nt; t++) {
         char key[80];
-        snprintf(path, sizeof path, "%s/%s_%d.png", g_dir, m->key, t);
+        snprintf(path, sizeof path, "%s/%s_%d.png", m->dir, m->key, t);
         snprintf(key, sizeof key, "%s_%d", m->key, t);
         m->tex[t] = gpu_hdm_texture(path, key);
         if (!m->tex[t]) ok = 0;
         if (ok && g_nmap) {
-            snprintf(path, sizeof path, "%s/%s_%d_n.png", g_dir, m->key, t);
+            snprintf(path, sizeof path, "%s/%s_%d_n.png", m->dir, m->key, t);
             if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) { snprintf(key, sizeof key, "%s_%d_n", m->key, t); m->nrm[t] = gpu_hdm_texture(path, key); }
-            snprintf(path, sizeof path, "%s/%s_%d_o.png", g_dir, m->key, t);
+            snprintf(path, sizeof path, "%s/%s_%d_o.png", m->dir, m->key, t);
             if (m->nrm[t] && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) { snprintf(key, sizeof key, "%s_%d_o", m->key, t); m->orm[t] = gpu_hdm_texture(path, key); }
             if (m->nrm[t]) LOG("[hdmodel] %s picture %d: normal map%s\n", m->key, t, m->orm[t] ? " and roughness / metal map" : "");
         }
     }
-    if (!ok) { LOG("[hdmodel] %s/%s: bad file or no picture, the game's own model is drawn\n", g_dir, m->key); InterlockedExchange(&m->state, -1); hds_model(HDS_MODEL_BAD, m->key); return 0; }
+    if (!ok) { LOG("[hdmodel] %s/%s: bad file or no picture, the game's own model is drawn\n", m->dir, m->key); InterlockedExchange(&m->state, -1); hds_model(HDS_MODEL_BAD, m->key); return 0; }
     LOG("[hdmodel] %s: %d bones, %d pictures, %u / %u / %u triangles\n", m->key, m->nb, m->nt, m->lod[0].ni / 3, m->nl > 1 ? m->lod[1].ni / 3 : 0,
         m->nl > 2 ? m->lod[2].ni / 3 : 0);
     if (m->sway_bone >= 0) for (int l = 0; l < m->nl; l++) {   /* place along the hair: distance from the head point, 0..255 */
@@ -235,7 +235,7 @@ static DWORD WINAPI load_thread(LPVOID arg) {
 static Mesh *mesh_get(const char *key) {
     for (Mesh *m = g_meshes; m; m = m->next) if (!strcmp(m->key, key)) return m;
     Mesh *m = calloc(1, sizeof *m);
-    snprintf(m->key, sizeof m->key, "%s", key);
+    snprintf(m->key, sizeof m->key, "%s", key); m->dir = g_dir;
     m->next = g_meshes; g_meshes = m;
     HANDLE h = CreateThread(NULL, 0, load_thread, m, 0, NULL);
     if (h) CloseHandle(h); else m->state = -1;
@@ -268,15 +268,16 @@ e = getenv("GT_HDM_TWIST");
 
 /* ---------------------------------------------------------------- events */
 
-enum { EV_BEGIN = 1, EV_END, EV_FLUSH };
+enum { EV_BEGIN = 1, EV_END, EV_FLUSH, EV_IBEGIN, EV_IEND };   /* I: a world item (below) */
 typedef struct {
     uint32_t addr; uint8_t type, pl, bone, blk; Mesh *m;
-    float bias, L[3], A[3], C[3], gait;
+    float bias, L[3], A[3], C[3], gait, mv[12]; struct Item *it; uint32_t tag;
 } Event;
 static Event q[QN]; static unsigned q_head, q_tail;
-static float blk[PN][MAXB][12], blkv[PN][12]; static unsigned blk_n;   /* blkv: the view matrix */
+static float blk[PN + 1][MAXB][12], blkv[PN + 1][12]; static unsigned blk_n;   /* blkv: the view matrix */
 uint32_t g_hdm_next = 0xFFFFFFFFu;   /* push buffer address of the next event (nv2a.c tests it for every command) */
 int g_hdm_tag;                       /* pusher side: inside a replaced part, the game's draws are taken, not drawn */
+float g_hdm_tone = 1;                /* g_hdm_tag 3: the game's own draws, this bright */
 static int q_broken;
 
 static uint32_t put_addr(void) { return RD32(RD32(0xD0170u)) & 0x03FFFFFCu; }
@@ -582,8 +583,10 @@ void hdm_anim(uint32_t atree) {
     }
 }
 
+#include "hditems.h"
+
 void hdm_part_begin(X86Context *c) {
-    if (g_rb_fast || !g_any) return;
+    if (g_rb_fast || item_begin(RD32(c->esp + 8u)) || !g_any) return;
     uint32_t node = RD32(c->esp + 8u);
     int n, x, b = find_bone(node, &n, &x);
     /* The glow of a Wizard's hand hangs on such a bone's node: counted as a body part, the whole mesh was drawn with the glow's
@@ -624,7 +627,7 @@ void hdm_part_begin(X86Context *c) {
 
 void hdm_part_end(X86Context *c) {
     (void)c;
-    if (g_rb_fast || g_cur < 0) return;
+    if (g_rb_fast || item_end() || g_cur < 0) return;
     int n = g_cur >> 8, b = g_cur & 255;
     g_cur = -1;
     Event *e = post(EV_END);
@@ -649,15 +652,17 @@ typedef struct {
     uint32_t snap[2][0x800]; int have[2]; KVertex tmpl;
     Mesh *sw_m; double sw_x[SW_N][3], sw_v[SW_N][3]; LONGLONG sw_t;   /* hair spring: the masses and their speeds, world space */
 } HP;
-static HP hp[NPL];
+static HP hp[NPL + 1];   /* the last: the world item that is drawn */
 static int tag_pl, tag_bone;
 static KVertex *out_v; static uint32_t out_cap;
 static unsigned stale_flips;
+static uint32_t it_nv;   /* world item: vertices of the game's own draws since its BEGIN */
+static void item_pb_draw(int topo, const KVertex *v, uint32_t nv);
 
 static void hp_reset(HP *h) { memset(h->col, 0, sizeof h->col); memset(h->cnt, 0, sizeof h->cnt); memset(h->lit, 0, sizeof h->lit); h->have[0] = h->have[1] = 0; h->pend = 0; }
 
 void hdm_pb_draw(int topo, const KVertex *v, uint32_t nv) {
-    (void)topo;
+    if (g_hdm_tag == 2) { item_pb_draw(topo, v, nv); return; }
     HP *h = &hp[tag_pl];
     if (!nv) return;
     int pass = (KREG(K_COMB_CONTROL) & 0xFF) >= 2;   /* 1 = the overlay pass of a hit flash / skin effect */
@@ -793,7 +798,9 @@ static void flush(Event *e) {
     HP *h = &hp[e->pl];
     Mesh *m = e->m;
     if (!h->pend || !m || m->state != 1 || (!h->have[0] && !h->have[1])) { hp_reset(h); return; }
-    HLod *L = &m->lod[g_lod < m->nl ? g_lod : m->nl - 1];
+    static float it_far = -1; if (it_far < 0) { const char *q = getenv("GT_ITEMLOD"); it_far = q && *q ? (float)atof(q) : 110.0f; }
+    int lod = e->pl == NPL ? fabsf(e->mv[11]) > it_far : g_lod;   /* a world item: the light version far away. It was from 45 units on, where the camera usually is: barrel tops flickered between the two */
+    HLod *L = &m->lod[lod < m->nl ? lod : m->nl - 1];
     {   /* GT_HDMDUMP=<n>: every n-th FLUSH, out/hdmdump_<k>.bin: bones, names, rest places, matrices (view space), for tools/hdchar/gamepose.py */
         static int every = -1, cnt, no; if (every < 0) { const char *q = getenv("GT_HDMDUMP"); every = q ? atoi(q) : 0; }
         if (every && ++cnt % every == 0 && no < 200) {
@@ -889,6 +896,12 @@ static void flush(Event *e) {
             } else for (int ch = 0; ch < 3; ch++) c[ch] += w * col[b][ch];
             c[3] += w * col[b][3];
         }
+        if (e->pl == NPL) {      /* world items: in strong light the game's colour x 2 made gold and food glare; dark places stay as they are */
+            static float top = -1; if (top < 0) { const char *q = getenv("GT_ITEMLIGHT"); top = q && *q ? (float)atof(q) / 100 : 0.40f; }
+            float mx = c[0] > c[1] ? c[0] : c[1]; if (c[2] > mx) mx = c[2];
+            float knee = top * 0.6f; if (mx > knee) { float g = (knee + (top - knee) * (1 - expf(-(mx - knee) / (top - knee)))) / mx; for (int ch = 0; ch < 3; ch++) c[ch] *= g; }
+            for (int ch = 0; ch < 3; ch++) c[ch] *= e->it->tone;
+        }
         if (sway && L->sway[i]) {
             float a = L->sway[i] * (1.0f / 255.0f), t = (L->swt ? L->swt[i] : 0) * ((SW_N - 1) / 255.0f);
             int n0 = (int)t; if (n0 > SW_N - 2) n0 = SW_N - 2;
@@ -956,6 +969,9 @@ static void flush(Event *e) {
     hp_reset(h);
 }
 
+#define HDITEMS_PUSHER
+#include "hditems.h"
+
 void hdm_pb_event(uint32_t get) {
     while (q_head != q_tail && q[q_head % QN].addr == get) {
         Event *e = &q[q_head++ % QN];
@@ -966,7 +982,10 @@ void hdm_pb_event(uint32_t get) {
             g_hdm_tag = 0;
             h->bias = e->bias;
             if (h->cnt[e->bone]) { memcpy(h->L[e->bone], e->L, 12); memcpy(h->A[e->bone], e->A, 12); memcpy(h->C[e->bone], e->C, 12); h->lit[e->bone] = 1; }
-        } else flush(e);
+        }
+        else if (e->type == EV_IBEGIN) { g_hdm_tag = e->it->kind == 6 ? 3 : 2; g_hdm_tone = e->it->tone; hp_reset(&hp[NPL]); it_nv = 0; }
+        else if (e->type == EV_IEND) { g_hdm_tag = 0; item_pb_end(e); }
+        else flush(e);
     }
     g_hdm_next = q_head != q_tail ? q[q_head % QN].addr : 0xFFFFFFFFu;
 }
@@ -978,5 +997,5 @@ void hdm_pb_flip(void) {
     if (++stale_flips < 3 && !q_broken) return;
     LOG("[hdmodel] event queue reset (%u waiting%s)\n", q_tail - q_head, q_broken ? ", it was full" : "");
     q_head = q_tail = 0; q_broken = 0; stale_flips = 0; g_hdm_tag = 0; g_hdm_next = 0xFFFFFFFFu;
-    for (int n = 0; n < NPL; n++) hp_reset(&hp[n]);
+    for (int n = 0; n <= NPL; n++) hp_reset(&hp[n]);
 }

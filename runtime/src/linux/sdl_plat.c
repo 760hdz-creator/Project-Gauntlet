@@ -79,6 +79,10 @@ HWND linux_create_window(void) {
     return (HWND)g_win;
 }
 
+/* Esc pauses (hle.c fill_state), as on Windows (gpu_d3d11.c): a short tap counts for at least 60 ms */
+static volatile LONG g_esc_down; static volatile DWORD g_esc_t;
+int gpu_esc(void) { return g_esc_down || (g_esc_t && GetTickCount() - g_esc_t < 60); }
+
 void linux_pump_events(void) {
     static uint64_t last;
     if (!g_video) return;
@@ -94,8 +98,11 @@ void linux_pump_events(void) {
             ExitProcess(0);
         case SDL_EVENT_KEY_DOWN:
             if (e.key.repeat) break;
-            if (e.key.key == SDLK_ESCAPE) { LOG("[gpu] escape\n"); ExitProcess(0); }
+            if (e.key.key == SDLK_ESCAPE) { g_esc_t = GetTickCount(); g_esc_down = 1; break; }
             if (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) toggle_fullscreen();
+            break;
+        case SDL_EVENT_KEY_UP:
+            if (e.key.key == SDLK_ESCAPE) g_esc_down = 0;
             break;
 #ifdef __ANDROID__
         case SDL_EVENT_FINGER_DOWN:

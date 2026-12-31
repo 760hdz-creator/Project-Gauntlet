@@ -750,6 +750,20 @@ static void fill_state(uint32_t dst, int port) {
         if (key(kb_map[16])) h.Gamepad.sThumbLX = -32767;
         if (key(kb_map[17])) h.Gamepad.sThumbLX = 32767;
     }
+#ifndef __ANDROID__
+    if (port == 0) {   /* Esc, unless the player gave it another job */
+        extern int gpu_esc(void); int own = 0;
+        for (int i = 0; i < 18; i++) if (kb_map[i] == VK_ESCAPE) own = 1;
+        /* START pauses in a level or the Tower; in a menu Esc is B, one step back (START would pick the item there, "Quit Game" too).
+         * What a press does is settled when it begins: the menu it opens must not get the B of the same press. */
+        static RB_KEEP int esc; extern int invui_rs_is_open(void);
+        if (own || !gpu_esc()) esc = 0;
+        else if (!esc) esc = RD32(0xBD4D60u) == 0x4010u && !RD32(0x136978u) && !invui_rs_is_open() ? 1 : 2;   /* 136978: a menu of the game is open */
+        if (esc == 1) buttons |= 0x10;
+        if (esc == 2) analog[1] = 255;
+        if (esc) kb_last = 1;
+    }
+#endif
     int rs_key = 0;   /* a scripted "rs" event on port 1 */
     if (n_script < 0) script_init();
     if (n_script > 0) {
@@ -1108,9 +1122,10 @@ static void gt_teleport_poll(void) {
     done = 1;
     g_tp_armed = 1;
     LOG("[teleport] armed t=%.1f: %.2f %.2f %.2f\n", now / 1e7, g_tp[0], g_tp[1], g_tp[2]);
-    {   /* GT_TELEPORT2=x,y,z,s: a second place, s seconds after the level's start */
-        static int second; const char *e = getenv("GT_TELEPORT2"); float q[4];
-        if (!second && e && sscanf(e, "%f,%f,%f,%f", &q[0], &q[1], &q[2], &q[3]) == 4) { g_tp_next = 1; memcpy(g_tp2, q, sizeof q); second = 1; }
+    {   /* GT_TELEPORT2=x,y,z,s[;x,y,z,s...]: more places, each s seconds after the level's start */
+        static const char *e; static int first = 1; float q[4];
+        if (first) { first = 0; e = getenv("GT_TELEPORT2"); }
+        if (e && sscanf(e, "%f,%f,%f,%f", &q[0], &q[1], &q[2], &q[3]) == 4) { g_tp_next = 1; memcpy(g_tp2, q, sizeof q); e = strchr(e, ';'); if (e) e++; }
     }
 }
 
@@ -1518,6 +1533,7 @@ void x86_hle(X86Context *c, uint32_t va) {
                 static int il = -1, il_n = -1;
                 if (il < 0) { const char *e = getenv("GT_ITEMLIST"); il = e && *e == '1'; }
                 int n = (int)RD32(0xBD4ACC);
+                if (il && n > 0 && n < 4096) { extern void item_here(uint32_t first, int count); item_here(RD32(0xBD48F8), n); }
                 if (il && n != il_n && n > 0 && n < 4096) {
                     il_n = n;
                     uint32_t q = RD32(0xBD48F8);
@@ -1525,8 +1541,9 @@ void x86_hle(X86Context *c, uint32_t va) {
                         if ((int16_t)RD16(q + 0xC4) == -1 || !RD32(q)) continue;
                         float ip[3];
                         memcpy(ip, g_mem + q + 0x44, 12);
-                        LOG("[item] %3d %08X type %d sub %d num %X amount %d secs %.1f pos %.1f %.1f %.1f\n", i, q, RD32(RD32(q)),
-                            RD32(RD32(q) + 4), RD32(q + 0xDC), (int)RD32(q + 0xE0), RDF32(q + 0xE4), ip[0], ip[1], ip[2]);
+                        extern uint32_t item_name(uint32_t rec, char out[17]); char nm[17]; item_name(q, nm);
+                        LOG("[item] %3d %08X type %d sub %d num %X amount %d secs %.1f pos %.1f %.1f %.1f %s\n", i, q, RD32(RD32(q)),
+                            RD32(RD32(q) + 4), RD32(q + 0xDC), (int)RD32(q + 0xE0), RDF32(q + 0xE4), ip[0], ip[1], ip[2], nm);
                     }
                 }
             }
@@ -1652,6 +1669,40 @@ void x86_hle(X86Context *c, uint32_t va) {
                         LOG("[cheat] player %d level %d -> 99\n", i, lv);
                     }
                 }
+            {   /* Poison gas stays its whole time. The game has 64 effect slots; when they are full (the blood of the enemies in the
+                 * gas is enough) StartFX (7AD50) throws out the effect that ends first, unless bit 31 of its flags is set. */
+                static int keep = -1; if (keep < 0) { const char *e = getenv("GT_GASKEEP"); keep = !e || atoi(e); }
+                uint32_t cnt = RD32(0xBAE838u);
+                for (uint32_t k = 0; keep && k < cnt && k < 64; k++) {
+                    uint32_t e = 0xBAF360u + k * 0xF0u, ty = RD32(e + 0x60);
+                    if (ty >= 0x18 && ty <= 0x1B && RD32(e + 0x14) && RD32(e + 0xB4) == 0x800u) WR32(e + 0x64, RD32(e + 0x64) | 0x80000000u);
+                }
+            }
+            {   /* GT_FXTEST=1,2,3,4,16,19 (test aid): starts these effects in turn, one every 5 s, beside player 0: 1 to 4 the
+                 * magic of a potion (StartMagicFX), 5 to 8 its shield, hex 10 and up a type of StartExplosion (16 explosion, 19 poison
+                 * gas), hex 40 and up effect n - 40 of the game's table (5C chest ring, 5E and 5F broken things, 4C 4F 52 55 deaths by an element). */
+                static const char *ft; static int fi, fk; static unsigned fnext;
+                if (!fi) { fi = 1; ft = getenv("GT_FXTEST"); }
+                if (ft && *ft) {
+                    if (RD32(0xBD4D60u) != 0x4010u || !RD32(0xBB4F60u + 0xE8)) fnext = gt_frame_no() + 300;
+                    else if (gt_frame_no() >= fnext) {
+                        const char *q = ft; int n = 1; for (const char *k = ft; *k; k++) n += *k == ',';
+                        for (int k = fk % n; k; k--) q = strchr(q, ',') + 1;
+                        uint32_t kind = (uint32_t)strtoul(q, NULL, 16), pos = c->esp - 0x100u, dmg, rad; float w[3], fd = 1, fr = 32;
+                        memcpy(&dmg, &fd, 4); memcpy(&rad, &fr, 4); memcpy(w, g_mem + 0xBB4F60u + 0x44, 12);
+                        w[0] += kind < 0x10 ? 0 : 7.0f; memcpy(g_mem + pos, w, 12); fk++; fnext = gt_frame_no() + 200;
+                        X86Context sub = *c; sub.esp = c->esp - 0x400u;
+                        if (kind >= 5 && kind <= 8) {
+                            fr = 20; memcpy(&rad, &fr, 4);
+                            uint32_t args[5] = {0, dmg, rad, kind - 4, 0}; guest_call(&sub, 0x7BE90, 5, args);
+                            uint32_t at[2] = {RD32(0xBAF374u + sub.eax * 0xF0u), RD32(0xBB4F60u + 0x74u)}; sub.esp = c->esp - 0x400u; guest_call(&sub, 0x9CFF0, 2, at);
+                        } else if (kind >= 0x40) { uint32_t args[5] = {kind - 0x40u, pos, 0, 0, 0x800}; guest_call(&sub, 0x7B0B0, 5, args); }
+                        else if (kind < 0x10) { uint32_t args[5] = {pos, dmg, rad, kind, 0}; guest_call(&sub, 0x7BB00, 5, args); }
+                        else { uint32_t args[4] = {pos - 0x30u, dmg, kind, 0}; guest_call(&sub, 0x7B5D0, 4, args); }
+                        LOG("[fxtest] frame %u: effect %X, entry %d\n", gt_frame_no(), kind, (int)sub.eax);
+                    }
+                }
+            }
             /* GT_POWERUPS=1 (test cheat, inventory UI): once per level, joined players get five powerups through
              * PlayerAddPowerup (62140; cdecl player, type, attributeadd (float), specialflags, seconds): Fire Shield,
              * FireBall, Speed, Magic, XRay. GT_POWERUPS=2: twelve (wheel pages), timers 20 s + 15 s per item.

@@ -82,7 +82,7 @@ miss = sorted(t for t in used if re.search(r"[A-Za-z]{3}", t) and not known(t))
 print("launcher: %d texts, not in the table:" % len(used)); print("  " + "\n  ".join(miss))
 
 # widths in the HUD font (invui.c: a cell is 1.5 times the size)
-adv = [float(x) for x in rd("assets/hud/font.txt").split()]
+adv = [float(x) for x in rd("assets/HUDs/font.txt").split()]
 plain = str.maketrans("àâäçèéêëôöùûüÀÂÄÇÈÉÊËÔÖÙÛÜ", "aaaceeeeoouuuAAACEEEEOOUUU")
 width = lambda t, z: sum(adv[ord(c) - 32] for c in t.replace("ß", "ss").translate(plain)) * z * 1.5
 for k in (0, 1, 2):

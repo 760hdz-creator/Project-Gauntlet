@@ -13,6 +13,7 @@ void hdm_part_end(X86Context *c);
 
 /* pusher side (nv2a.c) */
 extern uint32_t g_hdm_next;             /* push buffer address of the next event, 0xFFFFFFFF = none */
+extern float g_hdm_tone;
 extern int g_hdm_tag;                   /* 1 = the draws belong to a replaced part: hdm_pb_draw takes them */
 void hdm_pb_event(uint32_t get);
 void hdm_pb_draw(int topo, const KVertex *v, uint32_t nv);

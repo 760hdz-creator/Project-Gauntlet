@@ -128,6 +128,7 @@
 #define OFF_PL_KEYS               0x365Cu
 #define OFF_PL_NUMPOTIONS         0x3660u
 #define OFF_PL_GOLD               0x3668u
+#define OFF_PL_POTIONTYPE         0x60E4u  /* int[9]: kind of each potion carried, the last is used first */
 #define OFF_PL_LV                 0x6108u
 
 #define OFF_STUFF_POTIONS         0x000u   /* int16 */
@@ -510,8 +511,11 @@ static const char *const kInvuiPsSrc =
     "float4 main(PSIn i) : SV_Target {\n"
     "  int mode = (int)(i.params.x + 0.5);\n"
     "  float4 c = i.col;\n"
+    "  float tw, th; tex0.GetDimensions(tw, th);\n"
+    "  float2 gx = ddx(i.uv) * float2(tw, th), gy = ddy(i.uv) * float2(tw, th);\n"
+    "  float lod = 0.5 * log2(max(max(dot(gx, gx), dot(gy, gy)), 1e-8));\n"      /* pictures without smaller copies: always level 0 */
     "  if (mode == 0) {\n"
-    "    float4 t = tex0.SampleLevel(smp0, i.uv, 0.0);\n"
+    "    float4 t = tex0.SampleLevel(smp0, i.uv, max(lod - 0.25, 0.0));\n"
     "    c *= t;\n"
     "  } else if (mode == 1) {\n"
     "    float2 half_sz = i.params.yz;\n"
@@ -589,6 +593,12 @@ static const char *const kInvuiPsSrc =
     "  } else if (mode == 8) {\n"                      /* a soft round glow of colour c.rgb */
     "    float d = length(i.uv * 2.0 - 1.0);\n"
     "    c.a *= pow(saturate(1.0 - d), 1.6);\n"
+    "  } else if (mode == 9) {\n"                      /* light added to the picture: 4 x 4 pictures of an animation, y = picture 0..16 (blended with the next) */
+    "    float f = floor(i.params.y), k = i.params.y - f, g = fmod(f + 1.0, 16.0), l = clamp(lod - 2.25, 0.0, 3.0);\n"
+    "    float2 uv = clamp(i.uv, 0.04, 0.96);\n"
+    "    float3 a = tex0.SampleLevel(smp0, (float2(fmod(f, 4.0), floor(f / 4.0)) + uv) * 0.25, l).rgb;\n"
+    "    float3 b = tex0.SampleLevel(smp0, (float2(fmod(g, 4.0), floor(g / 4.0)) + uv) * 0.25, l).rgb;\n"
+    "    return float4(lerp(a, b, k) * c.rgb * c.a, 0.0);\n"
     "  }\n"
     "  return float4(c.rgb * c.a, c.a);\n"
     "}\n";
@@ -706,7 +716,45 @@ static void build_ps_symbols(ID3D11Device *dev) {
     }
 }
 
+/* With smaller copies (mipmaps), each 2 x 2 pixels weighted by how solid they are: HUD art shown at a quarter of its
+ * size shimmered without them. */
+static ID3D11ShaderResourceView *srv_from_rgba_mips(ID3D11Device *dev, const uint8_t *px, UINT w, UINT h) {
+    D3D11_SUBRESOURCE_DATA sd[12]; uint8_t *own[12] = { 0 };
+    ID3D11Texture2D *tex = NULL; ID3D11ShaderResourceView *srv = NULL;
+    UINT n = 0, lw = w, lh = h; const uint8_t *src = px;
+    for (;;) {
+        sd[n].pSysMem = src; sd[n].SysMemPitch = lw * 4; sd[n].SysMemSlicePitch = 0; n++;
+        if (n == 12 || (lw == 1 && lh == 1)) break;
+        UINT nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1;
+        uint8_t *q = (uint8_t *)malloc((size_t)nw * nh * 4);
+        if (!q) break;
+        for (UINT y = 0; y < nh; y++)
+            for (UINT x = 0; x < nw; x++) {
+                UINT x1 = x * 2 + 1 < lw ? x * 2 + 1 : x * 2, y1 = y * 2 + 1 < lh ? y * 2 + 1 : y * 2;
+                const uint8_t *t[4] = { src + (y * 2 * lw + x * 2) * 4, src + (y * 2 * lw + x1) * 4, src + (y1 * lw + x * 2) * 4, src + (y1 * lw + x1) * 4 };
+                UINT a = t[0][3] + t[1][3] + t[2][3] + t[3][3];
+                for (int c = 0; c < 3; c++)
+                    q[(y * nw + x) * 4 + c] = (uint8_t)(a ? (t[0][c] * t[0][3] + t[1][c] * t[1][3] + t[2][c] * t[2][3] + t[3][c] * t[3][3] + a / 2) / a : 0);
+                q[(y * nw + x) * 4 + 3] = (uint8_t)((a + 2) / 4);
+            }
+        own[n] = q; src = q; lw = nw; lh = nh;
+    }
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Width = w; td.Height = h; td.MipLevels = n; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(dev, &td, sd, &tex))) {
+        ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)tex, NULL, &srv);
+        ID3D11Texture2D_Release(tex);
+    }
+    for (UINT i = 0; i < n; i++) free(own[i]);
+    return srv;
+}
+static int g_png_mips;   /* load_png_srv: the next pictures get mipmaps */
+
 static ID3D11ShaderResourceView *srv_from_rgba(ID3D11Device *dev, const void *px, UINT w, UINT h) {
+    if (g_png_mips) return srv_from_rgba_mips(dev, (const uint8_t *)px, w, h);
     D3D11_TEXTURE2D_DESC td;
     memset(&td, 0, sizeof(td));
     td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
@@ -757,7 +805,6 @@ static ID3D11ShaderResourceView *load_png_srv(ID3D11Device *dev, const char *pat
 
     IWICBitmapFrameDecode *frame = NULL;
     IWICFormatConverter *conv = NULL;
-    ID3D11Texture2D *tex = NULL;
     ID3D11ShaderResourceView *srv = NULL;
     uint8_t *pixels = NULL;
 
@@ -773,31 +820,12 @@ static ID3D11ShaderResourceView *load_png_srv(ID3D11Device *dev, const char *pat
             pixels = (uint8_t *)malloc(stride * h);
             if (pixels && SUCCEEDED(IWICFormatConverter_CopyPixels(
                     conv, NULL, (UINT)stride, (UINT)(stride * h), pixels))) {
-                D3D11_TEXTURE2D_DESC td;
-                memset(&td, 0, sizeof(td));
-                td.Width = w;
-                td.Height = h;
-                td.MipLevels = 1;
-                td.ArraySize = 1;
-                td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                td.SampleDesc.Count = 1;
-                td.Usage = D3D11_USAGE_IMMUTABLE;
-                td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-                D3D11_SUBRESOURCE_DATA sd;
-                sd.pSysMem = pixels;
-                sd.SysMemPitch = (UINT)stride;
-                sd.SysMemSlicePitch = 0;
-
-                if (SUCCEEDED(ID3D11Device_CreateTexture2D(dev, &td, &sd, &tex))) {
-                    ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)tex, NULL, &srv);
-                }
+                srv = srv_from_rgba(dev, pixels, w, h);
             }
         }
     }
 
     if (pixels) free(pixels);
-    if (tex)   ID3D11Texture2D_Release(tex);
     if (conv)  IWICFormatConverter_Release(conv);
     if (frame) IWICBitmapFrameDecode_Release(frame);
     if (dec)   IWICBitmapDecoder_Release(dec);
@@ -972,6 +1000,10 @@ static ID3D11ShaderResourceView *get_icon_srv(const char *name) {
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s/%s.png", invui_asset_dir(), name);
     e->srv = load_png_srv(g_ui.dev, path);
+    if (!e->srv && !_strnicmp(name, "SHP_", 4)) {      /* pictures of the new world items, when those are on (Items/icon_*.png) */
+        const char *it = getenv("GT_ITEMS");
+        if (!it || strcmp(it, "0")) { snprintf(path, sizeof(path), "%s/icon_%s.png", it && *it ? it : "Items", name + 4); e->srv = load_png_srv(g_ui.dev, path); }
+    }
     if (!e->srv && !_strnicmp(name, "SHP_", 4)) e->srv = game_icon_srv(name + 4);   /* HD PNG wins; else the game's icon */
     if (!e->srv && !_strnicmp(name, "MENU:", 5)) {   /* the game's menu art (STATIC): "MENU:SCROLL_A" */
         static uint8_t *st_ob, *st_tx;
@@ -3023,7 +3055,8 @@ static struct {
     char lvname[40]; int lv_epoch; uint32_t lv_frame, lv_last;          /* level title (centre section), level load it belongs to */
     int menu, on_menus;      /* this frame is a 2D screen (select, name entry, stats); GT_HUDMENUS=0 hides the bar there */
     ID3D11ShaderResourceView *bar, *arc, *iron, *font;
-    ID3D11ShaderResourceView *g_panel, *g_potion, *g_key, *g_coin;   /* Gothic HUD art (<hud dir>/gothic); all four or the Classic panels stay */
+    ID3D11ShaderResourceView *g_panel, *g_potion, *g_key, *g_coin;   /* HUDs/Gothic V1; all four or the Classic panels stay */
+    ID3D11ShaderResourceView *v2_panel, *v2_pot[4], *v2_fx[4], *v2_key, *v2_coin;   /* HUDs/Gothic V2 (potions and their magic: fire, lightning, light, acid) */
     float adv[96];
     uint32_t seen[4];        /* frame id of the last game HUD blit per port */
     int own;                 /* our HUD replaces the game's in this frame. Always with bar.png; without it (the game
@@ -3042,64 +3075,87 @@ static const struct { uint32_t base, stride, n; } kHudBlits[] = {
     { 0xBCD8E0u, 16, 4 },   /* the game's own turbo meter (draw_power_meter): it lay under the HD panel until the panels moved to the screen edges */
 };
 
-/* The HUD art folder: GT_HDHUD, else "hud" next to the game, else the hud folder of the texture pack (GT_HDTEX's
- * first folder: <pack>/hud, or beside it as in the pack's zip: textures/ and hud/). The art comes with the texture
- * pack, not with the game: an install without it showed the game's own HUD and plain inventory text. */
-static const char *hud_dir(void) {
-    static char buf[MAX_PATH];
-    const char *d = getenv("GT_HDHUD");
-    if (d && d[0]) return d;
-    FILE *f = fopen("hud/bar.png", "rb");
-    if (f) { fclose(f); return "hud"; }
-    const char *t = getenv("GT_HDTEX");
+/* The HUD art: the folder HUDs next to the game, one folder in it per HUD ("Gothic V1", "Gothic V2", "Classic") and
+ * the lettering they share. Installs from before 0.2.21 have the older folder "hud" (gothic/ in it, everything else
+ * loose), and so does the texture pack, which brings the Classic bar: <pack>/hud, or beside it as in the pack's zip.
+ * GT_HDHUD names another folder, looked in first (0 = none). */
+static const struct { const char *now, *old; } kHudFile[] = {   /* the names in the older folder */
+    { "Gothic V1/", "gothic/" }, { "Classic/", "" }, { "", "" },
+};
+static FILE *hud_open(const char *name, char path[MAX_PATH]) {
+    const char *o = getenv("GT_HDHUD"), *t = getenv("GT_HDTEX");
+    if (o && !strcmp(o, "0")) return NULL;
+    char pack[MAX_PATH - 160] = "";
     if (!t || !t[0]) t = "textures";
-    if (!strcmp(t, "0")) return "hud";
-    char pack[MAX_PATH - 32];
     size_t n = strcspn(t, ";");
-    if (n >= sizeof pack) return "hud";
-    memcpy(pack, t, n); pack[n] = 0;
-    while (n && (pack[n - 1] == '/' || pack[n - 1] == '\\')) pack[--n] = 0;
-    static const char *const sub[2] = { "/hud", "/../hud" };
-    for (int i = 0; i < 2; i++) {
-        char probe[MAX_PATH];
-        snprintf(buf, sizeof buf, "%s%s", pack, sub[i]);
-        snprintf(probe, sizeof probe, "%s/bar.png", buf);
-        if ((f = fopen(probe, "rb"))) { fclose(f); return buf; }
+    if (strcmp(t, "0") && n < sizeof pack) {
+        memcpy(pack, t, n); pack[n] = 0;
+        while (n && (pack[n - 1] == '/' || pack[n - 1] == '\\')) pack[--n] = 0;
     }
-    return "hud";
+    int k = 0;
+    while (strncmp(name, kHudFile[k].now, strlen(kHudFile[k].now))) k++;
+    const char *old = name + strlen(kHudFile[k].now);
+    for (int i = 0; i < 8; i++) {
+        static const char *const sub[4] = { "HUDs", "hud", "../HUDs", "../hud" };
+        int older = i & 1;
+        if (i < 2) { if (!o || !o[0]) continue; snprintf(path, MAX_PATH, "%s/%s%s", o, older ? kHudFile[k].old : "", older ? old : name); }
+        else if (i < 4) snprintf(path, MAX_PATH, "%s/%s%s", sub[older], older ? kHudFile[k].old : "", older ? old : name);
+        else { if (!pack[0]) break; snprintf(path, MAX_PATH, "%s/%s/%s%s", pack, sub[i - 4], older ? kHudFile[k].old : "", older ? old : name); }
+        char host[MAX_PATH];
+#ifndef _WIN32
+        win32_host_path(path, host);
+#else
+        snprintf(host, sizeof host, "%s", path);
+#endif
+        FILE *f = fopen(host, "rb");
+        if (f) return f;
+    }
+    return NULL;
 }
-
-/* One picture of the HUD art: from the art folder, else from "hud" next to the game (the font and the Gothic art
- * come with the game; the Classic bar comes with the texture pack, whose folder may be elsewhere). */
-static ID3D11ShaderResourceView *hud_png(ID3D11Device *dev, const char *d, const char *name) {
+static ID3D11ShaderResourceView *hud_png(ID3D11Device *dev, const char *name) {
     char path[MAX_PATH];
-    snprintf(path, sizeof path, "%s/%s", d, name);
-    ID3D11ShaderResourceView *srv = load_png_srv(dev, path);
-    if (!srv && strcmp(d, "hud")) { snprintf(path, sizeof path, "hud/%s", name); srv = load_png_srv(dev, path); }
-    return srv;
+    FILE *f = hud_open(name, path);
+    if (!f) return NULL;
+    fclose(f);
+    return load_png_srv(dev, path);
+}
+static int goth_v1(void) { return g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin; }
+static int goth_v2(void) {
+    int ok = g_hud.v2_panel && g_hud.v2_key && g_hud.v2_coin;
+    for (int i = 0; i < 4; i++) ok = ok && g_hud.v2_pot[i] && g_hud.v2_fx[i];
+    return ok;
 }
 
 static void hud_init(ID3D11Device *dev) {
-    char path[MAX_PATH];
+    char path[MAX_PATH], name[64];
     g_hud.tried = 1;
-    const char *d = hud_dir();
     g_hud.log = getenv("GT_HUDLOG") && *getenv("GT_HUDLOG") == '1';
     g_hud.on_menus = !(getenv("GT_HUDMENUS") && *getenv("GT_HUDMENUS") == '0');
-    if (!strcmp(d, "0")) return;
-    snprintf(path, sizeof path, "%s/bar.png", d);      g_hud.bar  = load_png_srv(dev, path);
-    snprintf(path, sizeof path, "%s/bar_arc.png", d);  g_hud.arc  = load_png_srv(dev, path);
-    snprintf(path, sizeof path, "%s/bar_iron.png", d); g_hud.iron = load_png_srv(dev, path);
-    g_hud.font     = hud_png(dev, d, "font.png");
-    g_hud.g_panel  = hud_png(dev, d, "gothic/panel.png");
-    g_hud.g_potion = hud_png(dev, d, "gothic/potion.png");
-    g_hud.g_key    = hud_png(dev, d, "gothic/key.png");
-    g_hud.g_coin   = hud_png(dev, d, "gothic/coin.png");
-    LOG("[hud] Gothic HUD art %s\n", g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin ? "loaded" : "not found: Classic panels");
+    if (getenv("GT_HDHUD") && !strcmp(getenv("GT_HDHUD"), "0")) return;
+    g_hud.bar  = hud_png(dev, "Classic/bar.png");
+    g_hud.arc  = hud_png(dev, "Classic/bar_arc.png");
+    g_hud.iron = hud_png(dev, "Classic/bar_iron.png");
+    g_hud.font     = hud_png(dev, "font.png");
+    g_hud.g_panel  = hud_png(dev, "Gothic V1/panel.png");
+    g_hud.g_potion = hud_png(dev, "Gothic V1/potion.png");
+    g_hud.g_key    = hud_png(dev, "Gothic V1/key.png");
+    g_hud.g_coin   = hud_png(dev, "Gothic V1/coin.png");
+    g_png_mips = 1;
+    g_hud.v2_panel = hud_png(dev, "Gothic V2/panel.png");
+    g_hud.v2_key   = hud_png(dev, "Gothic V2/key.png");
+    g_hud.v2_coin  = hud_png(dev, "Gothic V2/coin.png");
+    for (int i = 0; i < 4; i++) {
+        static const char *const el[4] = { "fire", "lightning", "light", "acid" };
+        snprintf(name, sizeof name, "Gothic V2/potion_%s.png", el[i]); g_hud.v2_pot[i] = hud_png(dev, name);
+        snprintf(name, sizeof name, "Gothic V2/fx_%s.png", el[i]);     g_hud.v2_fx[i] = hud_png(dev, name);
+    }
+    g_png_mips = 0;
+    LOG("[hud] art: Gothic V1 %s, Gothic V2 %s, Classic %s\n", goth_v1() ? "yes" : "no", goth_v2() ? "yes" : "no", g_hud.bar ? "yes" : "no");
     for (int i = 0; i < 96; i++) g_hud.adv[i] = 0.6f;
-    snprintf(path, sizeof path, "%s/font.txt", d);
     long n = 0;
-    uint8_t *txt = invui_read_file(path, &n);
-    if (!txt) txt = invui_read_file("hud/font.txt", &n);
+    uint8_t *txt = NULL;
+    FILE *ff = hud_open("font.txt", path);
+    if (ff) { fclose(ff); txt = invui_read_file(path, &n); }
     if (txt) {
         char *z = (char *)malloc((size_t)n + 1);
         if (z) {
@@ -3111,13 +3167,13 @@ static void hud_init(ID3D11Device *dev) {
         }
         free(txt);
     }
-    g_hud.ready = g_hud.font && (g_hud.bar || (g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin));
+    g_hud.ready = g_hud.font && (g_hud.bar || goth_v1() || goth_v2());
     g_hud.own = g_hud.bar != NULL;
     if (g_hud.font && !(getenv("GT_UITHEME") && *getenv("GT_UITHEME") == '0')) {
         g_tfont = g_hud.font;
         memcpy(g_tfont_adv, g_hud.adv, sizeof g_tfont_adv);
     }
-    LOG("[hud] %s: %s\n", d, !g_hud.ready ? "art not found, game HUD stays" : g_hud.bar ? "HD HUD on" : "HD HUD on, Gothic panels only (no bar.png: the game's HUD on other screens)");
+    LOG("[hud] %s\n", !g_hud.ready ? "art not found, game HUD stays" : g_hud.bar ? "HD HUD on" : "HD HUD on, Gothic panels only (no bar.png: the game's HUD on other screens)");
 }
 
 /* MBDrawBlits (94490), before each visible blit: 1 = do not draw it (it belongs to a player's HUD). */
@@ -3637,22 +3693,23 @@ static void hud_level(const int active[4]) {
  * Layout numbers are panel units (430 x 170, at 1080 lines one unit = one pixel), the same as in the art script. */
 #define GOTH_W 430.0f
 #define GOTH_H 170.0f
+#define GOTH_PAD 8.0f   /* V2's picture is this much bigger on every side: thorns stick out (tools/make_hud_v2.py PAD) */
 static struct {
     int style, liquid, low, gen; float scale, alpha;
 } g_goth_cfg = { -1, 1, 1, 0, 1.0f, 1.0f };
-static struct { float hp, turbo, f_pot, f_key, f_lv, f_turbo, f_hurt; int pot, key, lv; float last_turbo, last_hp; int init; } g_goth_pl[4];
+static struct { float hp, turbo, f_pot, f_key, f_lv, f_turbo, f_hurt; int pot, key, lv, el, el_used; float last_turbo, last_hp; int init; } g_goth_pl[4];
 
 static void goth_cfg(void) {
     if (g_goth_cfg.style >= 0 && g_goth_cfg.gen == g_rs_gen) return;
     g_goth_cfg.gen = g_rs_gen;
-    const char *e = getenv("GT_HUDSTYLE"); g_goth_cfg.style = !(e && (*e == 'c' || *e == '0'));        /* default Gothic; "classic" */
+    const char *e = getenv("GT_HUDSTYLE"); g_goth_cfg.style = !e || !*e ? 2 : *e == 'c' || *e == '0' ? 0 : *e == 'v' && e[1] == '1' ? 1 : 2;   /* 0 "classic", 1 "v1", 2 Gothic V2 (default) */
     e = getenv("GT_HUDSCALE"); g_goth_cfg.scale = e && atoi(e) >= 50 && atoi(e) <= 200 ? (float)atoi(e) / 100.0f : 1.0f;
     e = getenv("GT_HUDALPHA"); g_goth_cfg.alpha = e && atoi(e) >= 20 && atoi(e) <= 100 ? (float)atoi(e) / 100.0f : 1.0f;
     e = getenv("GT_HUDLIQUID"); g_goth_cfg.liquid = !(e && *e == '0');
     e = getenv("GT_HUDLOW"); g_goth_cfg.low = !(e && *e == '0');
 }
 static int g_goth_menu;   /* draw_hud: this frame's Gothic panels are on a shop / menu screen (draw_hud_gothic places them) */
-static int goth_ready(void) { return g_hud.g_panel && g_hud.g_potion && g_hud.g_key && g_hud.g_coin; }
+static int goth_ready(void) { return goth_v1() || goth_v2(); }
 
 static void goth_tex(ID3D11ShaderResourceView *srv, float vx, float vy, float vw, float vh, int flip, float r, float g, float b, float a) {
     push_quad_px(srv, to_px_x(vx), to_px_y(vy), to_px_x(vx + vw), to_px_y(vy + vh), flip ? 1.f : 0.f, 0.f, flip ? 0.f : 1.f, 1.f, r, g, b, a, 0.f, 0.f, 0.f, 0.f);
@@ -3664,7 +3721,21 @@ static void goth_glow(float cx, float cy, float rad, float r, float g, float b, 
     push_quad_px(NULL, to_px_x(cx - rad), to_px_y(cy - rad), to_px_x(cx + rad), to_px_y(cy + rad), 0.f, 0.f, 1.f, 1.f, r, g, b, a, 8.f, 0.f, 0.f, 0.f);
 }
 
+/* Gothic V2: the magic around a potion (HUDs/Gothic V2/fx_*.png, added as light), frame t * fps of its 16 pictures. */
+static void goth_fx(int el, float vx, float vy, float vw, float vh, float t, float fps, float a) {
+    push_quad_px(g_hud.v2_fx[el], to_px_x(vx), to_px_y(vy), to_px_x(vx + vw), to_px_y(vy + vh), 0.f, 0.f, 1.f, 1.f, 1.f, 1.f, 1.f, a, 9.f, fmodf(t * fps, 16.0f), 0.f, 0.f);
+}
+/* The potion the player's next throw uses: 0 fire, 1 lightning, 2 light, 3 acid. The game keeps the kinds in the
+ * order they were picked up and takes the last (724xx); kind 0 = "any": start_magic (67740) then takes the next of
+ * the four from its own counter. */
+static int goth_next_potion(uint32_t pl, int n) {
+    uint32_t t = n > 0 ? RD32(pl + OFF_PL_POTIONTYPE + (uint32_t)((n > 9 ? 9 : n) - 1) * 4u) & 15u : 0;
+    if (!t) t = (RD32(0x136A68u) & 3u) + 1u;
+    return t > 4 ? 0 : (int)t - 1;
+}
+
 static void draw_hud_gothic(const int active[4]) {
+    const int v2 = goth_v2() && (g_goth_cfg.style == 2 || !goth_v1());
     static const float kBadge[4][3] = { { 0.62f, 0.09f, 0.09f }, { 0.74f, 0.56f, 0.06f }, { 0.11f, 0.27f, 0.68f }, { 0.12f, 0.50f, 0.15f } };
     static double t_last; static float t_anim;
     struct timespec ts; timespec_get(&ts, TIME_UTC);
@@ -3714,9 +3785,9 @@ static void draw_hud_gothic(const int active[4]) {
         float hmax = hud_max_health(pl);
         if (hptest >= 0) hp = hmax * (float)hptest / 100.0f;
         int gold = (int)RD32(pl + OFF_PL_GOLD), lv = (int)RD32(pl + OFF_PL_LV);
-        {   /* GT_HUDTESTITEMS=keys,potions (test aid): sets the counts every frame */
-            static int ti = -1, tk, tp; if (ti < 0) { const char *e = getenv("GT_HUDTESTITEMS"); ti = e && sscanf(e, "%d,%d", &tk, &tp) == 2; }
-            if (ti) { WR32(pl + OFF_PL_KEYS, (uint32_t)tk); WR32(pl + OFF_PL_NUMPOTIONS, (uint32_t)tp); }
+        {   /* GT_HUDTESTITEMS=keys,potions[,kind] (test aid): sets the counts every frame, and every potion's kind (0 = any) */
+            static int ti = -1, tk, tp, tt = -1; if (ti < 0) { const char *e = getenv("GT_HUDTESTITEMS"); ti = e && sscanf(e, "%d,%d,%d", &tk, &tp, &tt) >= 2; }
+            if (ti) { WR32(pl + OFF_PL_KEYS, (uint32_t)tk); WR32(pl + OFF_PL_NUMPOTIONS, (uint32_t)tp); for (uint32_t i = 0; i < 9 && tt >= 0; i++) WR32(pl + OFF_PL_POTIONTYPE + i * 4u, (uint32_t)tt); }
         }
         int pot = (int)RD32(pl + OFF_PL_NUMPOTIONS), key = (int)RD32(pl + OFF_PL_KEYS);
         uint32_t xp = RD32(pl + 0x3664u), xa = hud_exp_need(lv), xb = hud_exp_need(lv + 1);
@@ -3727,7 +3798,10 @@ static void draw_hud_gothic(const int active[4]) {
         float tfr = turbo * 0.01f; if (tfr < 0) tfr = 0; if (tfr > 1) tfr = 1;
         typeof(g_goth_pl[0]) *st = &g_goth_pl[port];
         if (!st->init) { st->init = 1; st->hp = hfr; st->turbo = tfr; st->pot = pot; st->key = key; st->lv = lv; st->last_turbo = turbo; st->last_hp = hp; st->f_pot = st->f_key = st->f_lv = st->f_turbo = st->f_hurt = 0; }
-        if (pot != st->pot) { st->f_pot = 1; st->pot = pot; }
+        int el = goth_next_potion(pl, pot);
+        { static int et = -2; if (et == -2) { const char *e = getenv("GT_HUDPOTTEST"); et = e ? atoi(e) : -1; } if (et >= 0) el = (et + port) & 3; }   /* test aid: kind shown */
+        if (pot != st->pot) { st->f_pot = 1; st->el_used = pot < st->pot ? st->el : el; st->pot = pot; }   /* the flash has the colour of the potion that was thrown */
+        st->el = el;
         if (key != st->key) { st->f_key = 1; st->key = key; }
         if (lv > st->lv) st->f_lv = 1;
         st->lv = lv;
@@ -3755,7 +3829,8 @@ static void draw_hud_gothic(const int active[4]) {
             for (int i = 0; i < 3; i++) { tc[i] += (kY[i] - tc[i]) * a; tc[i] += (kR[i] - tc[i]) * b; }
         }
         goth_orb(tx, ty, 27.5f * k, st->turbo, t_anim * 1.3f + 2.0f, 0.9f * st->f_turbo + (st->turbo > 0.995f ? 0.18f : 0.0f), tc[0], tc[1], tc[2], A);
-        goth_tex(g_hud.g_panel, mir ? x1 - GOTH_W * k : x0, y0, GOTH_W * k, GOTH_H * k, mir, 1.f, 1.f, 1.f, A);
+        if (v2) goth_tex(g_hud.v2_panel, (mir ? x1 - GOTH_W * k : x0) - GOTH_PAD * k, y0 - GOTH_PAD * k, (GOTH_W + 2 * GOTH_PAD) * k, (GOTH_H + 2 * GOTH_PAD) * k, mir, 1.f, 1.f, 1.f, A);
+        else goth_tex(g_hud.g_panel, mir ? x1 - GOTH_W * k : x0, y0, GOTH_W * k, GOTH_H * k, mir, 1.f, 1.f, 1.f, A);
         if (low) for (int e = -1; e <= 1; e += 2)                                            /* the skull's eyes light up */
             goth_glow(GX(74.0f + e * 5.2f), GY(147.4f), 5.5f * k, 1.0f, 0.15f, 0.08f, A * (0.55f + 0.45f * pulse));
 
@@ -3779,26 +3854,28 @@ static void draw_hud_gothic(const int active[4]) {
         hud_text(buf, bx + 13.5f * k, GY(38.0f) - 22.0f * k * 0.52f, 22.0f * k, 1, 1.00f, 0.97f, 0.90f, A);
         snprintf(buf, sizeof buf, "LV %02d", lv < 0 ? 0 : lv);
         float ls = 24.0f * k, lw = hud_text_w(buf, ls) * 0.80f;
-        hud_text(buf, GT(411.0f, a0, a1) - lw, GY(38.0f) - ls * 0.52f, ls, 0, 0.84f, 0.80f, 0.72f, A);
+        hud_text(buf, GT(402.0f, a0, a1) - lw, GY(38.0f) - ls * 0.52f, ls, 0, 0.84f, 0.80f, 0.72f, A);
         uint32_t ct = RD32(pl + OFF_PL_ALTTYPE); if (ct > 15) ct = RD32(pl + OFF_PL_TYPE); if (ct > 15) ct = 0;
         char pname[24];                                    /* the name the player chose; the class only while there is none */
         read_guest_cstr(pl + OFF_PL_NAME, pname, sizeof pname);
         if (!pname[0]) snprintf(pname, sizeof pname, "%s", kClassNames[ct]);
         for (char *q = pname + 1; *q; q++) *q = (char)tolower((unsigned char)*q);
-        float cs = 26.0f * k, cw = hud_text_w(pname, cs) * 0.80f, cmax = (411.0f - 216.0f) * k - lw - 6.0f * k;
+        float cs = 26.0f * k, cw = hud_text_w(pname, cs) * 0.80f, cmax = (402.0f - 216.0f) * k - lw - 6.0f * k;
         if (cw > cmax) { g_hud_xs = 0.80f * cmax / cw; }
         hud_text(pname, GT(216.0f, a0, a1), GY(38.0f) - cs * 0.52f, cs, 0, 0.95f, 0.91f, 0.80f, A);
         g_hud_xs = 0.80f;
         /* the game's own item pictures (SHP_GOLD / SHP_POTION / SHP_KEY of its inventory and select files); ours when one is missing */
         ID3D11ShaderResourceView *i_gold = get_icon_srv("GOLD"), *i_pot = get_icon_srv("POTION"), *i_key = get_icon_srv("KEY");
+        if (v2) { i_gold = g_hud.v2_coin; i_pot = g_hud.v2_pot[st->el]; i_key = g_hud.v2_key; }
         if (!i_gold) i_gold = g_hud.g_coin;
         if (!i_pot) i_pot = g_hud.g_potion;
         if (!i_key) i_key = g_hud.g_key;
-        goth_tex(i_gold, GT(183.0f, a0, a1), GY(56.0f), 20.0f * k, 20.0f * k, 0, 1.f, 1.f, 1.f, A);
+        const float gs = v2 ? 25.0f : 20.0f;   /* V2's pile of coins is wider than V1's one coin */
+        goth_tex(i_gold, GT(193.0f - gs * 0.5f, a0, a1), GY(66.0f - gs * 0.5f), gs * k, gs * k, 0, 1.f, 1.f, 1.f, A);
         snprintf(buf, sizeof buf, "%d", gold < 0 ? 0 : gold);
         hud_text(buf, GT(206.0f, a0, a1), GY(66.0f) - 27.0f * k * 0.52f, 27.0f * k, 0, 1.00f, 0.97f, 0.90f, A);
         snprintf(buf, sizeof buf, "%d%%", (int)(xfr * 100.0f + 0.001f));
-        float ps = 24.0f * k, pw = hud_text_w(buf, ps) * 0.80f, xr = GT(411.0f, a0, a1);
+        float ps = 24.0f * k, pw = hud_text_w(buf, ps) * 0.80f, xr = GT(402.0f, a0, a1);
         hud_text(buf, xr - pw, GY(66.0f) - ps * 0.52f, ps, 0, 1.00f, 0.97f, 0.90f, A);
         hud_text("XP", xr - pw - 5.0f * k - hud_text_w("XP", ps) * 0.80f, GY(66.0f) - ps * 0.52f, ps, 0, 0.98f, 0.76f, 0.26f, A);
         g_hud_xs = 1.0f;
@@ -3813,12 +3890,35 @@ static void draw_hud_gothic(const int active[4]) {
         const float i0 = 186.0f, i1 = 340.0f;
         for (int it = 0; it < 2; it++) {
             int n = it ? key : pot; float fl = it ? st->f_key : st->f_pot;
-            float c = (n > 0 ? 1.0f : 0.42f) + 0.9f * fl, ix = GT(it ? 264.0f : 190.0f, i0, i1), isz = 27.0f * k * (1.0f + 0.18f * fl);
-            if (fl > 0) goth_glow(ix + 13.5f * k, GY(122.0f), 26.0f * k, it ? 1.0f : 0.35f, it ? 0.80f : 0.70f, it ? 0.25f : 1.0f, A * 0.6f * fl);
-            goth_tex(it ? i_key : i_pot, ix + (27.0f * k - isz) * 0.5f, GY(122.0f) - isz * 0.5f, isz, isz, 0, c, c, c, A * (n > 0 ? 1.0f : 0.75f));
+            float tx0 = 31.0f;
+            float c = (n > 0 ? 1.0f : 0.42f) + 0.9f * fl, ix = GT(it ? 264.0f : 190.0f, i0, i1), isz = (v2 ? 33.0f : 27.0f) * k * (1.0f + 0.18f * fl);
+            if (v2 && !it) {
+                /* V2: the flask of the potion that is thrown next, its magic alive around and inside it */
+                static const float kEl[4][3] = { { 1.00f, 0.36f, 0.08f }, { 0.25f, 0.55f, 1.00f }, { 1.00f, 0.82f, 0.28f }, { 0.35f, 1.00f, 0.18f } };
+                static const float kFps[4] = { 14.0f, 16.0f, 10.0f, 11.0f };
+                const float *q = kEl[st->el], *u = kEl[st->el_used], t = t_anim + 1.7f * (float)port;
+                float cx = ix + 13.0f * k, cy = GY(121.0f), sz = 40.0f * k * (1.0f + 0.12f * fl);
+                if (n > 0) {
+                    goth_glow(cx, cy + 2.0f * k, (31.0f + 3.0f * sinf(t * 2.6f)) * k, q[0], q[1], q[2], A * (0.60f + 0.14f * sinf(t * 3.7f)));
+                    /* fire and acid rise from the foot of the flask, lightning and light are around its belly */
+                    float w = (st->el == 0 ? 64.0f : st->el == 3 ? 62.0f : st->el == 1 ? 54.0f : 66.0f) * k * (1.0f + 0.35f * fl);
+                    float y = st->el == 0 ? cy + 22.0f * k - w : st->el == 3 ? cy + 20.0f * k - w : cy + 3.0f * k - w * 0.5f;
+                    goth_fx(st->el, cx - w * 0.5f, y, w, w, t, kFps[st->el], A);
+                }
+                if (fl > 0) goth_glow(cx, cy, (30.0f + 14.0f * (1.0f - fl)) * k, u[0], u[1], u[2], A * 0.9f * fl);
+                goth_tex(i_pot, cx - sz * 0.5f, cy - sz * 0.5f, sz, sz, 0, c, c, c, A * (n > 0 ? 1.0f : 0.75f));
+                if (n > 0) {   /* the liquid: the same magic, small, over the belly of the flask */
+                    float w = 24.0f * k;
+                    goth_fx(st->el, cx - w * 0.5f, cy + 14.5f * k - w, w, w, t + 0.43f, kFps[st->el] * 0.8f, A * 0.55f);
+                }
+                tx0 = 33.0f;
+            } else {
+                if (fl > 0) goth_glow(ix + 13.5f * k, GY(122.0f), 26.0f * k, it ? 1.0f : 0.35f, it ? 0.80f : 0.70f, it ? 0.25f : 1.0f, A * 0.6f * fl);
+                goth_tex(it ? i_key : i_pot, ix + (27.0f * k - isz) * 0.5f, GY(122.0f) - isz * 0.5f, isz, isz, 0, c, c, c, A * (n > 0 ? 1.0f : 0.75f));
+            }
             snprintf(buf, sizeof buf, "%d", n < 0 ? 0 : n);
             g_hud_xs = 0.82f;
-            hud_text(buf, ix + 31.0f * k, GY(122.0f) - 34.0f * k * 0.52f, 34.0f * k, 0, 1.00f, 0.97f, 0.90f, A * (n > 0 ? 1.0f : 0.70f));
+            hud_text(buf, ix + tx0 * k, GY(122.0f) - 34.0f * k * 0.52f, 34.0f * k, 0, 1.00f, 0.97f, 0.90f, A * (n > 0 ? 1.0f : 0.70f));
             g_hud_xs = 1.0f;
         }
         #undef GX
@@ -4163,7 +4263,7 @@ static const RsRow kRsGraphics[] = {
 };
 static const RsRow kRsGameplay[] = {
     { "Radar", "GT_RADAR", "A small radar in the middle of the HUD bar", 2, { "Off", "On" }, { "", "1" }, 0 },
-    { "HUD style", "GT_HUDSTYLE", "The player panels during play: Gothic corner panels with orbs, or the Classic bar", 2, { "Gothic", "Classic" }, { "", "classic" }, 0 },
+    { "HUD style", "GT_HUDSTYLE", "The player panels during play: Gothic corner panels with orbs, or the Classic bar", 3, { "Gothic V2", "Gothic V1", "Classic" }, { "", "v1", "classic" }, 0 },
     NUMROW("HUD size", "GT_HUDSCALE", "Size of the Gothic player panels", 70, 130, 100, "%", NULL),
     NUMROW("HUD opacity", "GT_HUDALPHA", "How solid the Gothic player panels are", 50, 100, 100, "%", NULL),
     NUMROW("Item wheel size", "GT_WHEELSIZE", "Size of the item wheel", 80, 130, 100, "%", NULL),
@@ -4188,6 +4288,7 @@ static const RsRow kRsHd[] = {
     { "HD textures", "GT_HDTEX", "The HD texture pack (its folder is set in the launcher)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART, RS_HDTEX },
     { "HD movies", "GT_HDMOVIES", "The HD movies (their folder is set in the launcher; default: movies next to the game)", 2, { "Off", "On" }, { "0", "" }, 1, 0, RS_HDMOV },
     { "HD characters", "GT_HDMODEL", "The HD characters (their folder is set in the launcher; default: models next to the game)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART, RS_HDMOV },
+    { "World items", "GT_ITEMS", "New 3D barrels, chests, gold, keys, power-ups and living potions (the folder Items next to the game)", 2, { "Off", "On" }, { "0", "" }, 1, RS_RESTART },
 };
 /* Volume mixer: dsound.c dsound_volumes reads these (rs_set tells it). */
 static const RsRow kRsAudio[] = {
@@ -4347,7 +4448,7 @@ static int rs_index(const RsRow *r) {   /* the choice the current value matches 
     if (r->type == RS_HDTEX || r->type == RS_HDMOV) return strcmp(v, "0") ? 1 : 0;
     for (int i = 0; i < r->n; i++) if (!strcmp(v, r->vals[i])) return i;
     if (!v[0]) return r->def;
-    for (int i = 0; i < r->n; i++) if (r->vals[i][0] && atoi(v) == atoi(r->vals[i])) return i;   /* "3" vs "03" */
+    for (int i = 0; i < r->n; i++) if (isdigit((unsigned char)r->vals[i][0]) && isdigit((unsigned char)v[0]) && atoi(v) == atoi(r->vals[i])) return i;   /* "3" vs "03" */
     return r->def;
 }
 
@@ -4431,6 +4532,7 @@ static void rs_change_impl(const RsRow *r, int step) {
     if (!strcmp(r->key, "GT_SHARDS")) rs_set("GT_RUNES", i ? "FFFF" : "");   /* the launcher's cheat sets both */
 }
 
+int invui_rs_is_open(void) { return g_rs.open != 0; }
 void invui_rs_toggle(int port) {
     g_rs.open = !g_rs.open;
     g_rs.menu = -1; g_rs.sel = g_rs.top = 0;
@@ -4873,10 +4975,10 @@ static void set_selection(uint32_t pl_va, uint32_t mi_va, int slot) {
     WR32(mi_va + 0x24u, RD32(VA_MINI_INV_ITEMS + (count - 1u) * 12u + 8u));
 }
 
-static int prev_lb[4], prev_rb[4], prev_r3[4];
+static int prev_lb[4], prev_rb[4], prev_r3[4], wheel_was[4];   /* wheel_was: it was open at the last look */
 void invui_rb_vars(void) {   /* rollback (rb.c): what the game can feel; the rest of this file only draws */
 #define V(x) rb_var(&x, sizeof x)
-    V(prev_lb); V(prev_rb); V(prev_r3); V(g_shop); V(g_fav); V(g_fav_n); V(g_fav_gen); V(g_level_file); V(g_level_epoch);
+    V(prev_lb); V(prev_rb); V(prev_r3); V(wheel_was); V(g_shop); V(g_fav); V(g_fav_n); V(g_fav_gen); V(g_level_file); V(g_level_epoch);
 #undef V
 }
 int invui_wheel_input(int port, int16_t rx, int16_t ry, int lb, int rb, int r3) {
@@ -4886,12 +4988,15 @@ int invui_wheel_input(int port, int16_t rx, int16_t ry, int lb, int rb, int r3) 
     int state = (int)RD32(mi_va + 0x04u);
     int lb_edge = lb && !prev_lb[port], rb_edge = rb && !prev_rb[port], r3_edge = r3 && !prev_r3[port];
     prev_lb[port] = lb; prev_rb[port] = rb; prev_r3[port] = r3;
+    { static int ls[4]; static int lg = -1; if (lg < 0) lg = getenv("GT_WHEELLOG") != NULL; if (lg && (ls[port] != state || rb_edge || lb_edge)) LOG("[wheel] P%d state %d (was %d) rb %d lb %d paused %u sel %u\n", port + 1, state, ls[port], rb_edge, lb_edge, RD32(VA_PAUSED), RD32(mi_va)); ls[port] = state; }
+    int opened = (state == 1 || state == 2) && !wheel_was[port]; wheel_was[port] = state == 1 || state == 2;
     if (RD32(VA_PAUSED) || (state != 1 && state != 2)) return state != 0;   /* closing: still swallow */
 
     int slots[32], sel = (int)RD32(mi_va), sel_pos = 0;
     int n = wheel_order(pl_va, sel, slots, &sel_pos);
     if (sel_pos < 0) sel_pos = 0;
     if (n == 0) return 1;
+    if (opened) { set_selection(pl_va, mi_va, slots[0]); return 1; }      /* the game opens on the newest item, which is on the last page */
     if (r3_edge && sel >= 0 && sel < INVUI_SLOTS) {   /* mark / unmark the selected item; it stays selected */
         uint32_t p = pl_va + OFF_PL_POWERUPS + (uint32_t)sel * 0x10u;
         fav_toggle(RD32(p + 4u), RD32(p + 0xCu));

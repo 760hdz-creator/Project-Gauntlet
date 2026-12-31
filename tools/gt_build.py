@@ -188,18 +188,45 @@ def group_rollback(rt):
         group_vars(os.path.join(rt, name + ".o"), tail)
 
 
+def copy_items(root):
+    """The world items (assets/Items, only on the PC that makes the HD World Items pack; players download it) -> <game>/Items."""
+    src = os.path.join(KIT, "assets", "Items")
+    if not os.path.isdir(src) or not any(f.endswith(".gtm") for f in os.listdir(src)):   # a fresh clone has only the list: without the models it would hide things
+        return
+    dst = os.path.join(root, "Items")
+    os.makedirs(dst, exist_ok=True)
+    for f in os.listdir(src):
+        if f.lower().endswith((".png", ".txt", ".gtm", ".gta")):
+            shutil.copy2(os.path.join(src, f), os.path.join(dst, f))
+
+
 def copy_hud(root):
-    """Our own HUD art (assets/hud: the HUD font and the Gothic panels) -> <game>/hud. Files of the texture pack that
-    are already there (bar*.png) stay."""
-    src = os.path.join(KIT, "assets", "hud")
+    """Our own HUD art (assets/HUDs: the lettering and one folder per HUD) -> <game>/HUDs. The Classic bar of the texture
+    pack stays. Installs from before 0.2.21 had it all in <game>/hud: the bar moves over, our old copies go."""
+    src = os.path.join(KIT, "assets", "HUDs")
     if not os.path.isdir(src):
         return
+    dst = os.path.join(root, "HUDs")
     for d, _, files in os.walk(src):
-        out = os.path.normpath(os.path.join(root, "hud", os.path.relpath(d, src)))
+        out = os.path.normpath(os.path.join(dst, os.path.relpath(d, src)))
         os.makedirs(out, exist_ok=True)
         for f in files:
             if f.lower().endswith((".png", ".txt")):
                 shutil.copy2(os.path.join(d, f), os.path.join(out, f))
+    old = os.path.join(root, "hud")
+    if not os.path.isdir(old):
+        return
+    os.makedirs(os.path.join(dst, "Classic"), exist_ok=True)
+    for f in ("bar.png", "bar_arc.png", "bar_iron.png"):
+        a, b = os.path.join(old, f), os.path.join(dst, "Classic", f)
+        if os.path.exists(a) and not os.path.exists(b):
+            shutil.move(a, b)
+    for f in ("ABOUT.txt", "font.png", "font.txt", "gothic/panel.png", "gothic/potion.png", "gothic/key.png", "gothic/coin.png"):
+        if os.path.exists(os.path.join(old, f)):
+            os.remove(os.path.join(old, f))
+    for d in (os.path.join(old, "gothic"), old):      # only when nothing of the player's own is left in them
+        if os.path.isdir(d) and not os.listdir(d):
+            os.rmdir(d)
 
 
 def build_linux(root, build, lifted, jobs):
@@ -220,6 +247,7 @@ def build_linux(root, build, lifted, jobs):
     shutil.copytree(os.path.join(rt, "lib"), lib)
     shutil.copy2(os.path.join(rt, "gamecontrollerdb.txt"), root)   # controller mappings (pad_sdl.c)
     copy_hud(root)
+    copy_items(root)
     libs = [os.path.join(lib, f) for f in sorted(os.listdir(lib)) if ".so" in f]
     exe = os.path.join(root, "gauntlet")
     code, out = run([cc, "-o", exe + ".new"] + [it[1] for it in items] + [os.path.join(rt, "libgtrt.a")] + libs +
@@ -359,6 +387,7 @@ def main():
     if os.path.exists(src):
         retry("Could not replace amd_fidelityfx_vk.dll", lambda: shutil.copy2(src, os.path.join(root, "amd_fidelityfx_vk.dll")))
     copy_hud(root)
+    copy_items(root)
     with open(os.path.join(root, "build", "version.txt"), "w") as f:
         f.write(a.version + "\n")
     step("Done")

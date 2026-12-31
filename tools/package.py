@@ -29,7 +29,7 @@ FSR_SHA = "a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78"
 SHIP = ["VERSION", "README.md", "recomp/lift.py", "recomp/hle.txt", "recomp/hooks.txt", "recomp/seeds_extra.txt",
         "recomp/include/*", "runtime/src/*", "tools/gt_build.py", "tools/extract_xiso.py", "tools/gt_lang.py", "tools/match_pdb.py",
         "tools/pdb2.py", "tools/xbedis.py", "tools/gt_android.py", "tools/gt_hdget.py", "tools/gt_nvget.py", "tools/bootstrap.py",
-        "assets/hud/*"]   # our own HUD art (Gothic panels, HUD font): gt_build.py copies it to <game>/hud
+        "assets/HUDs/*"]   # our own HUD art (Gothic panels, HUD font): gt_build.py copies it to <game>/HUDs
 # Android kit (tools/build_android.sh in WSL: android-kit/ = libgtrt.a, include/, template.apk, licenses/; no game code)
 ANDROID_KIT = Path(__import__("os").environ.get("GT_ANDROID_KIT", Path(__file__).resolve().parent.parent / "dist" / "_cache" / "android-kit"))
 FORBIDDEN = ["*.xbe", "*.iso", "*.pdb", "*.xbx", "*.wmv", "game/*", "*/lifted/*", "*pdb_match*", "*.ps2", "*.wad",
@@ -40,7 +40,7 @@ def main():
     out = ROOT / "dist" / "payload"
     if out.exists():
         shutil.rmtree(out)
-    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()   # names with spaces: assets/HUDs
     files = [f for f in tracked if any(fnmatch.fnmatch(f, p) for p in SHIP)]
     for f in files:
         (out / f).parent.mkdir(parents=True, exist_ok=True)

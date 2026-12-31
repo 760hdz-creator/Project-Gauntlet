@@ -1,6 +1,6 @@
 """Draws the art of the Gothic HUD (our own, made by this script; nothing copied).
 
-usage: python -I tools/make_gothic_hud.py [out_dir]        (default out/hud/gothic)
+usage: python -I tools/make_gothic_hud.py [out_dir]        (default assets/HUDs/Gothic V1)
 
 Files (RGBA, straight alpha):
   panel.png   1720 x 680  one player's panel as it sits in a LEFT corner (the game mirrors it for the right side):
@@ -276,7 +276,7 @@ def icon_coin(path):
 
 if __name__ == '__main__':
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, 'out', 'hud', 'gothic')
+    out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, 'assets', 'HUDs', 'Gothic V1')
     os.makedirs(out_dir, exist_ok=True)
     panel(os.path.join(out_dir, 'panel.png'))
     icon_potion(os.path.join(out_dir, 'potion.png'))

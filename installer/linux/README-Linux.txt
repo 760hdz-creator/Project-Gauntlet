@@ -21,7 +21,7 @@ Install
 
 Play
   Keyboard: arrows = D-pad, Enter = START, Backspace = BACK, Z/X/C/V = A/B/X/Y, F/G = Black/White,
-  Q/E = LT/RT, WASD = left stick. F11 or Alt+Enter = fullscreen, Esc = quit.
+  Q/E = LT/RT, WASD = left stick. F11 or Alt+Enter = fullscreen, Esc = pause.
   Controllers: up to 4 (GT_PADS in settings.ini), in connection order. Xbox, PlayStation 3/4/5, Switch Pro and
   Joy-Con, Steam Controller / Steam Deck, 8BitDo and other USB or Bluetooth pads work through SDL3; buttons go by
   position (the bottom face button is A). A pad SDL does not know gets a generic layout; rearrange its buttons
@@ -31,6 +31,9 @@ Play
   Steam Deck: add gauntlet.sh to Steam as a non-Steam game so the built-in controls act as a gamepad.
   Settings: <folder>/settings.ini (the same GT_* keys as the Windows launcher). Log: <folder>/out/gauntlet.log.
   Saves: <folder>/out.
+
+HD packs:  optional. Get the zips in a browser (README.md, "HD pack") and unpack them into <folder>. The world items
+           (ProjectGauntlet-HD-World-Items.zip) go into <folder>/Items; without them the game shows its original items.
 
 Update:    the game checks for a new version at start, or run a newer package's setup.sh --update --dir <folder>.
 Uninstall: the menu entry's "Uninstall" action, or <folder>/kit/setup.sh --uninstall --dir <folder> (keeps out/).

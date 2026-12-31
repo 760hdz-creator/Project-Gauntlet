@@ -97,6 +97,10 @@ static int g_cur_off; static POINT g_cur_at;
  * window is minimised. The request ends with this thread. */
 static void keep_awake(int on) { SetThreadExecutionState(on ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS); }
 
+/* Esc = START of player 1 (hle.c fill_state). A short tap counts for at least 60 ms, so that the game cannot miss it. */
+static volatile LONG g_esc_down; static volatile DWORD g_esc_t;
+int gpu_esc(void) { return g_esc_down || (g_esc_t && GetTickCount() - g_esc_t < 60); }
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_CREATE: keep_awake(1); SetTimer(h, 1, 2000, NULL); GetCursorPos(&g_cur_at); break;
@@ -130,9 +134,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_APP + 78: if (w) DestroyWindow((HWND)w); return 0;   /* p2_close */
     case WM_KEYDOWN:
-        if (w == VK_ESCAPE) { LOG("[gpu] escape\n"); ExitProcess(0); }
+        if (w == VK_ESCAPE) { if (!g_esc_down) g_esc_t = GetTickCount(); g_esc_down = 1; return 0; }   /* pauses; Alt+F4 and the X close the game */
         if (w == VK_F11) { toggle_fullscreen(h); return 0; }
         break;
+    case WM_KEYUP: if (w == VK_ESCAPE) { g_esc_down = 0; return 0; } break;
+    case WM_KILLFOCUS: g_esc_down = 0; break;
     case WM_SYSKEYDOWN:
         if (w == VK_RETURN && (l & (1 << 29))) { toggle_fullscreen(h); return 0; }
         break;
@@ -2992,7 +2998,8 @@ static int gore_on_draw(uint32_t nv) {
         /* Flames, sparks and glows (added light, no depth) come last: the stains go in before the first of them, or they would
          * cover the fire that stands in a pool. Should the world go on after it (seen in no level yet), the stains would be
          * painted over: from then on that level gets them at the end of the frame (flip_impl). */
-        {   extern int g_level_epoch; int zw = (KREG(K_DEPTH_TEST_EN) & 1) && (KREG(K_DEPTH_MASK) & 1);
+        extern int g_item_draw;      /* hditems.h: a world item and its glint come anywhere among the solid things: they say nothing about the order */
+        if (!g_item_draw) {   extern int g_level_epoch; int zw = (KREG(K_DEPTH_TEST_EN) & 1) && (KREG(K_DEPTH_MASK) & 1);
             if (g_st.done == 2 && zw) g_st.no_early = g_level_epoch + 1;
             if (!g_st.done && cur_zs && !zw && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1 && g_st.no_early != g_level_epoch + 1 &&
                 g_st.persp >= 8 && g_st.best_nv && cur_rt == g_st.rt) {
@@ -5302,12 +5309,22 @@ uint8_t gpu_view_need(void) {
     while (z < 15 && g_view_zooms[z] < g_view_zoom - 0.0005f) z++;
     return (uint8_t)(w << 4 | z);
 }
+/* The blade that points at a menu's line (show_optmenu 5E830) is a 3D object about 0.67 in front of the camera, sent in camera space. It
+ * belongs to the page, so it is not zoomed: at zoom 130 it slid to the right, under the line's first letters. */
+static int g_page_draw;
+static int page_draw(const KVertex *v, uint32_t nv) {
+    if ((g_zoom == 1.0f && g_pan[0] == 0 && g_pan[1] == 0) || !nv || !RD32(0x136978u)) return 0;   /* 136978: a menu of the game is open */
+    if (kf(K_COMPOSITE + 48) != 0.0f || kf(K_COMPOSITE + 52) != 0.0f || kf(K_COMPOSITE + 60) != 0.0f) return 0;
+    float w = v[0].a[0][2] * kf(K_COMPOSITE + 56);
+    return w > 0.3f && w < 1.2f;
+}
 static void comp_load(void) {
     float *M = g_comp;
     for (int i = 0; i < 16; i++) M[i] = kf(K_COMPOSITE + i * 4);
     if ((g_zoom == 1.0f && g_pan[0] == 0 && g_pan[1] == 0) || !cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return;
     float s2 = M[12] * M[12] + M[13] * M[13] + M[14] * M[14];
     if (s2 < 1e-12f) return;
+    if (g_page_draw) return;
     float bx = (M[0] * M[12] + M[1] * M[13] + M[2] * M[14]) / s2, by = (M[4] * M[12] + M[5] * M[13] + M[6] * M[14]) / s2;
     float k = 1.0f / g_zoom;
     for (int j = 0; j < 4; j++) {   /* screen x' = centre + (x - centre) / zoom */
@@ -5352,6 +5369,7 @@ static int again_on(void) {   /* the test settings that look at single draws nee
 
 static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
     st_draws++; st_verts += nv;
+    int pg = page_draw(v, nv); if (pg != g_page_draw) { g_page_draw = pg; dc_gen++; }
     if (again.ok && again.gen == g_kreg_gen && again.frame == frame_no && again.dgen == dc_gen && dc.gen == dc_gen && again.rs == g_rs_gen && topo == KTOPO_TRIS && ni && !bug_rec) {
         ip_mv0 = -1;
         scene_cnt++;

@@ -250,7 +250,8 @@ ID3D11ShaderResourceView *hdtex_load_file(ID3D11Device *dev, const char *path, i
     for (size_t i = 0, n = (size_t)w * h; i < n; i += 7) { s[0] += px[i] & 255; s[1] += px[i] >> 8 & 255; s[2] += px[i] >> 16 & 255; }
     size_t cnt = ((size_t)w * h + 6) / 7;
     if (mean) *mean = (uint32_t)(s[0] / cnt) << 16 | (uint32_t)(s[1] / cnt) << 8 | (uint32_t)(s[2] / cnt);
-    for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] |= 0xFF000000u;   /* a model's base colour is solid */
+    if (!strstr(path, "/fx_"))              /* the effect sheets of the world items keep their alpha */
+        for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] |= 0xFF000000u;   /* a model's base colour is solid */
     uint32_t bytes;
     int dbg = g_debug; g_debug = 0;
     ID3D11ShaderResourceView *srv = upload(px, w, h, &bytes);

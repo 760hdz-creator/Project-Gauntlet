@@ -1,3 +1,28 @@
+## 0.2.24
+
+**New**
+
+- **HD world items.** New 3D barrels, chests, gold, keys, food, crystals, power-ups, levers and traps. A small download of its own (72 MB): Recomp Settings > HD Content > Download.
+- **New effects.** Potions, explosions and poison gas have new animated effects. Part of the same pack.
+- **Gothic V2.** A sharper HUD. Its potion shows the magic you throw next. Gothic V1 and Classic are still there, under Graphics > HUD style.
+- **French and German.** Voices and texts from your own European disc: drop its .iso on the launcher.
+- **Launcher in three languages.** English, French or German: the Language button on the front page. Recomp Settings in the game follows it.
+
+**Changed**
+
+- **Esc pauses the game** and goes one step back in menus. It no longer closes the game.
+- Sliders move in steps of 1. Hold to go faster.
+- The item wheel always opens on page one.
+
+**Fixed**
+
+- The picture froze when motion blur was turned on.
+- Dark bands, dots and ghosts with Recomp frame generation.
+- Mist near lamps was far too bright.
+- Poison gas vanished early when enemies stood in it.
+- The blade beside the menu choice was cut off when the camera was zoomed out.
+- Ash smoke ended in a hard line at rock walls.
+
 ## 0.2.23
 
 **New**

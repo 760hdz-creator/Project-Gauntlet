@@ -1,0 +1,34 @@
+World items of Project Gauntlet: new models for barrels, chests, jars, gold, keys, potions, food, crystals, power-ups,
+levers, floor buttons, targets and traps.
+No game files and nothing of the HD texture pack. The game loads this folder (Items, next to the game) by itself.
+It is a pack of its own (ProjectGauntlet-HD-World-Items.zip); version.txt is its version.
+Off: launcher, HD Content, or in the game Recomp Settings, HD textures, World items (or GT_ITEMS=0). The next start uses the change.
+
+items.txt       which object of the game gets which model or effect. The first line that fits counts, "*" fits any end.
+                  model OBJECT NAME                               NAME.gtm and NAME_0.png in place of the object
+                  anim OBJECT NAME                                the same, with NAME.gta: what moves or breaks. The number at the
+                                                                  end of the object's name is the picture of the movement
+                  move OBJECT NAME FPS Y X Z                      the same, but it runs by itself and faces the camera
+                  fx OBJECT SHEET SIZE HEIGHT SPEED               an animated light in place of the object
+                  add OBJECT SHEET SIZE HEIGHT SPEED X Z          an animated light on top of a model
+                  burst OBJECT SHEET SIZE HEIGHT FROM TO R G B    a whole effect of the game (potion, explosion, gas) as a film of
+                                                                  8 x 8 pictures; R G B = the light it throws into the room
+                  hide OBJECT                                     nothing is drawn
+                  tone OBJECT 0..1                                brightness of the model, or of the game's own drawing
+                OBJECT@DG = only in the worlds D and G
+*.gtm, *_0.png  the models, made in Blender by tools/items/bl_items.py, bl_more.py and bl_traps.py. Surfaces and emblems are paintings
+                of an image generator (ChatGPT); shapes and light are our own.
+fx_fire, fx_lightning, fx_light, fx_acid.png   the potion magic of the HUD "Gothic V2", 16 pictures each.
+fx_explosion, fx_fire_burst.png                         fire and smoke simulated in Blender (tools/items/bl_fx.py, fx_tone.py).
+fx_gas, fx_acid_burst.png                                the green clouds, drawn by tools/items/make_cloud.py.
+fx_dust.png                                                 the dust of broken generators and chests, by make_cloud.py too.
+icon_*.png      pictures of the item wheel and the shop, drawn from the models by tools/items/make_icons.py;
+                strength, armour, magic, health, pumpkin and egg are painted (ChatGPT), cut out by cut_icons.py.
+fx_lightning_burst, fx_light_burst.png                   drawn by tools/items/make_burst.py. Colours are multiplied by the alpha.
+fx_glow.png     the soft light of these effects.
+fx_glint.png    the sparkle on keys and charms, made by tools/items/make_glint.py.
+
+*.gta           a place for every piece in every picture of a movement, worked out by the same scripts.
+
+Still the game's own: gargoyle pieces, boss and quest items, runestones, shards, coins of the secret levels, gates,
+trap walls that belong to a level, and what a hero wears.

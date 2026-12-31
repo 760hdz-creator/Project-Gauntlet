@@ -269,7 +269,8 @@ static void end_primitive(void) {
     }
     if (ki_n) {
         int topo = k_prim <= 1 ? KTOPO_POINTS : k_prim <= 4 ? KTOPO_LINES : KTOPO_TRIS;
-        if (g_hdm_tag) hdm_pb_draw(topo, kv, kv_n);   /* a body part an HD model replaces (hdmesh.c) */
+        if (g_hdm_tag == 3) for (uint32_t i = 0; i < kv_n; i++) for (int k = 0; k < 3; k++) kv[i].a[3][k] *= g_hdm_tone;   /* hditems.h, tone */
+        if (g_hdm_tag && g_hdm_tag != 3) hdm_pb_draw(topo, kv, kv_n);   /* a body part an HD model replaces (hdmesh.c) */
         else gpu_draw(topo, kv, kv_n, ki, ki_n);
     }
     kv_n = ki_n = 0;

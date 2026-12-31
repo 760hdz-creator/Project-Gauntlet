@@ -23,3 +23,10 @@ installer/setup.res
 # HD character work: derived from the game's art, stays local (tools are in tools/hdchar)
 /Gauntlet_HD/
 installer/version.rc
+
+# HD World Items pack: the files are the download (tools/items/pack.py), only its texts are here
+assets/Items/*.gtm
+assets/Items/*.gta
+assets/Items/*.png
+/settings.ini
+/docs/gemini/

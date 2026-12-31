@@ -25,6 +25,10 @@ https://github.com/user-attachments/assets/d2f7fe60-79e7-4eda-be32-1c2e189957b8
 
 ![Weather off on the left, on on the right: rain, snow and volcanic ash](docs/images/weather.jpg)
 
+**HD world items:** new chests, barrels, gold, crystals and potions
+
+![New chests, barrels, gold, crystals and a lightning potion](docs/images/world_items.jpg)
+
 **HD characters:** original on top, our HD pack below
 
 ![Eight character portraits: original on top, our HD pack below](docs/images/portraits.jpg)
@@ -32,7 +36,7 @@ https://github.com/user-attachments/assets/d2f7fe60-79e7-4eda-be32-1c2e189957b8
 [![Download the latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
 <a href="https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest"><img src="https://git.8gramlabs.com/badge/8gramlabs/Project-Gauntlet/downloads.svg" alt="Downloads"></a>
 
-[![HD pack (optional)](https://img.shields.io/badge/HD%20pack-characters%20%2B%20textures%20%2B%20movies%20%2B%20audio-1e88e5?style=for-the-badge&logo=googledrive&logoColor=white)](#hd-pack)
+[![HD pack (optional)](https://img.shields.io/badge/HD%20pack-characters%20%2B%20textures%20%2B%20movies%20%2B%20audio%20%2B%20items-1e88e5?style=for-the-badge&logo=googledrive&logoColor=white)](#hd-pack)
 
 [![Windows](https://img.shields.io/badge/Windows-supported-0078D6?logo=windows&logoColor=white)](#install)
 [![Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=black)](#linux)
@@ -79,6 +83,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [Lighting and effects](#lighting-and-effects)
 - [Frame generation and HDR](#frame-generation-and-hdr)
 - [HUD](#hud)
+- [World items](#world-items)
 - [Achievements](#achievements)
 - [What works](#what-works)
 - [Reporting a bug](#reporting-a-bug)
@@ -88,7 +93,19 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 ## Features
 
-**New in 0.2.23**
+**New in 0.2.24**
+
+- **HD world items.** New 3D barrels, chests, gold, keys, food, crystals, power-ups, levers and traps. Only 72 MB, no need to download the other HD packs again. [See them](#world-items)
+- **New effects** for potions, explosions and poison gas, in the same pack.
+- **Gothic V2 HUD.** Sharper, and its potion shows the magic you throw next. [More](#hud)
+- **French and German** voices and texts from your own European disc. [How](#french-and-german)
+- **Launcher and Recomp Settings** in English, French or German.
+- **Esc pauses the game** instead of closing it.
+- **Sliders** move in steps of 1.
+- **Fixed:** a frozen picture when motion blur was turned on, dark bands and ghosts with Recomp frame generation, mist that was too bright near lamps, and poison gas that vanished early.
+
+<details>
+<summary><b>New in 0.2.23</b></summary>
 
 - **Living fog.** Banks of mist drift and swell, and part around heroes and monsters. [See it](#fog-and-weather)
 - **Weather.** Rain, storms, snow and volcanic ash, each in the levels it suits. [See it](#fog-and-weather)
@@ -97,6 +114,8 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - **Patch notes** on the front of the launcher.
 - **Levels as for 4 players** no longer blocks achievements.
 - **Fixed:** ice levels that were far too bright, pale squares around items, a mouse pointer that stayed on the screen, monitors that went to sleep during play, and a very loud intro.
+
+</details>
 
 <details>
 <summary><b>New in 0.2.22</b></summary>
@@ -124,7 +143,7 @@ All versions: [PATCHNOTES.md](PATCHNOTES.md)
 
 **Optional extras**
 
-- [HD pack](#hd-pack): characters, textures, portraits, movies and audio.
+- [HD pack](#hd-pack): characters, textures, portraits, movies, audio and world items.
 - [Better lighting](#lighting-and-effects), ray tracing, living fog, weather, reflections and motion blur.
 - [Frame generation and HDR](#frame-generation-and-hdr).
 - AMD FSR and NVIDIA DLSS upscaling.
@@ -238,13 +257,16 @@ Free and optional, 8.1 GB together:
 - **HD characters:** 56 new 3D models, all 14 characters in all four colours.
 - **HD movies:** 36 movies, 4 times sharper.
 - **HD audio:** remastered sounds and music.
+- **HD world items:** new barrels, chests, gold, potions, traps and effects. Only 72 MB, see [World items](#world-items).
+
+The packs are separate downloads. An update of one never makes you download the others again.
 
 **To get it:** in the launcher, open **Recomp Settings > HD Content** and click **No pack yet? Download it**. If the
-download stops, click it again and it goes on.
+download stops, click it again and it goes on. The world items also have their own **Download** button there.
 
 **By hand:** Google Drive limits downloads per day. If the button says so, get the files from the
 [Google Drive folder](https://drive.google.com/drive/folders/1q3f0pVic4VZOTImO_WFyXlvV0hsxBvI6) in your browser. Unpack
-the three zips into the game's folder and put `hdaudio.pak` there too.
+the four zips into the game's folder and put `hdaudio.pak` there too.
 
 The **HD Content** page shows what is on and working. Turn HD audio on or off in the game under **Recomp Settings > Audio**.
 
@@ -281,6 +303,7 @@ Recomp Settings page and needs no disc.
 | Black / White | F / G |
 | LT / RT | Q / E |
 | START / BACK | Enter / Backspace |
+| | Esc: pause, or one step back in a menu |
 | | F1: Recomp Settings |
 | | F11: fullscreen |
 | | F12: save a [bug report](#reporting-a-bug) |
@@ -361,7 +384,7 @@ others say "next start".
 | Effects | Lighting, materials, reflections, fog, weather, motion blur, colours |
 | Gameplay | HUD, item wheel, gore, achievements, French and German voices and texts (launcher) |
 | Audio (in the game) | HD audio and all volume sliders, with one for the intro |
-| HD Content | HD textures, characters, movies and audio |
+| HD Content | HD textures, characters, movies, audio and world items |
 | Controls | Buttons and keys |
 | Cheats | God mode, max level, max gold, all gates, all shards and runes, all characters, normal item timers in boss fights, levels filled as for 4 players |
 
@@ -435,7 +458,24 @@ Each player gets a panel in their own corner. You can change its size, style and
 
 - **Red orb:** health.
 - **Small orb:** turbo. Red means full.
-- **Plates:** name, level, gold, XP, potions and keys.
+- **Plates:** name, level, gold, XP, potions and keys. The potion shows the magic you throw next: fire, lightning,
+  light or acid.
+- **Styles:** Gothic V2 (default), Gothic V1 and Classic. Each has its own folder in `HUDs`.
+
+## World items
+
+Barrels, chests, gold, keys, food, crystals and the power-ups are new 3D models. The desert has its own painted chests and
+jars, and barrels and jars burst into new pieces. Poisoned food looks rotten. Potions burn, spark, shine and bubble.
+Levers, floor buttons, targets, spikes, saws and fire traps are new models too; red still means not used, green used. Using a potion, a burst poison barrel and every explosion have new
+animated effects too.
+
+They are a small download of their own (72 MB), apart from the HD textures: in the launcher, **Recomp Settings > HD Content >
+Use the HD world items > Download**. They go into the folder `Items`. Without them, the game shows its original items. Turn
+them off on the same page, or with **World items** in the game's Recomp Settings.
+
+New traps: a force field between iron-tipped posts, and bloody spikes.
+
+![Force field posts on the left, bloody spikes on the right](docs/images/traps.jpg)
 
 ## Achievements
 

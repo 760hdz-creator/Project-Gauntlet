@@ -1,0 +1,321 @@
+# World items of Project Gauntlet: what is drawn in place of which object of the game (see ABOUT.txt).
+# model <object> <model>      fx <object> <sheet> <size> <height> <pictures a second>      hide <object>
+# tone <object> <0..1>: brightness
+# anim <object> <model>: like model, the number at the end of the object's name is the picture of its movement (<model>.gta)
+model POT_REDGROUP1 potion_fire
+model POT_BLUGROUP2 potion_lightning
+model POT_BLUGROUP7 potion_lightning
+model POT_YELGROUP1 potion_light
+model POT_GREGROUP1 potion_acid
+hide POT_REDFF_NECK
+hide POT_BLUFF_NECK*
+hide POT_YELFF_NECK
+hide POT_GREFF_NECK
+hide POT_GREGROUP7
+hide POT_GREGROUP8
+hide POT_GREGROUP9
+fx POT_REDCFXP_FIR fx_fire 4.0 0.35 14
+fx POT_BLUXP_ARC* fx_lightning 4.0 0.8 16
+fx POT_YELCFXP_GLO fx_light 4.0 0.1 10
+fx POT_GREXP_GLOW fx_acid 4.2 0.6 12
+model KEYNEW_KEY key
+model KEYRINGKEY1 ring_key1
+model KEYRINGKEY2 ring_key2
+model KEYRINGKEY3 ring_key3
+model KEYRINGKEYRING key_ring
+model TREAS_GOLDL1 gold
+model TREAS_SILVERL1 silver
+model TREAS_GOLDGEMTR gold_gems
+model TREAS_GOLDSILTR gold_silver
+model TREAS_GEMSGEM_P gems
+model TREAS_BAR1LOW_T gold_tub
+model TREAS_BAR2HIGH gold_barrel
+model CHESTCHST_BOTM chest_gold
+model CHESTEXPCHST_BO chest_gold
+model CHESTLID chest_gold_lid
+model CHESTEXPLID chest_gold_lid
+model CHESTG0LID chest_gold_lid
+model CHESTG0CHST_BOT chest_gold_junk
+model CHESTG1LID chest_gold_lid
+model CHESTG1CHST_BOT chest_gold_silver
+model CHESTG2LID chest_gold_lid
+model CHESTG2CHST_BOT chest_gold_mix
+model CHESTG3LID chest_gold_lid
+model CHESTG3CHST_BOT chest_gold_gold
+model CHESTG4LID chest_gold_lid
+model CHESTG4CHST_BOT chest_gold_goldgems
+model CHESTG5LID chest_gold_lid
+model CHESTG5CHST_BOT chest_gold_gems
+hide CHESTG0GROUP*
+model CHESTSCHST_BOTM chest_silver
+model CHESTSLID chest_silver_lid
+model CHESTSGCHST_BOT chest_silver_gold
+model CHESTSGLID chest_silver_lid
+model BAROBJIDLE* barrel
+model BAREXPIDLE* barrel_explosive
+model BARPOIIDLE* barrel_poison
+model FIREICONFFACE0 medal_fire
+model ELECICONFFACE0 medal_lightning
+model LIGHTICONFFACE0 medal_light
+model ACIDICONFFACE0 medal_acid
+model DEATH_ICONFFACE medal_death
+model BREATHEF_ICONFF medal_breath_fire
+model BREATHEE_ICONFF medal_breath_lightning
+model BREATHEA_ICONFF medal_breath_acid
+model MAGICHEALTHC* medal_heart
+add KEYNEW_KEY fx_glint 2.2 0.1 8
+add KEYRINGKEYRING fx_glint 1.8 -0.1 8
+add BAREXPIDLE* fx_fire 1.3 3.05 14 -0.37 0.09
+add BARPOIIDLE* fx_acid 1.9 3.1 10
+# food
+model APPLEAPPLE food_apple
+model GAPPLEAPPLE food_apple_poison
+model GAPPLECROSSBONE bones_side
+model BANANNAGROUP2 food_banana
+model CHERRYGROUP2 food_cherry
+model CHICKENGROUP2 food_chicken
+model BADMEATGROUP3 food_chicken_bad
+model BADMEATCROSSBON bones_front
+hide BADMEATGROUP2
+model HAMGROUP3 food_ham
+model MELLONMELON food_melon
+model PINEAPPLEPIN#0 food_pineapple
+hide PINEAPPLEPIN#1
+model STEAKSTEAK food_steak
+model RIBSRIBS food_ribs
+hide RIBSGROUP4
+hide RIBSGROUP5
+model FOODPLATEGROUP6 food_plate
+hide FOODPLATEGROUP8
+hide FOODPLATEDINNER
+hide APPLECF_HILITE
+hide GAPPLECF_HILITE
+hide CHERRYCF_HILITE
+# junk
+model TREAS_JUNKTREAS junk
+hide TREAS_JUNKGR*
+# special power-ups
+model HAMMER_ICONL1 hammer
+hide HAMMER_ICONN*
+model HALOICONHALO#1 halo
+model HANDOFDEATHPUPH hand_death
+model HEALTHVAMPPUPHA heart_amulet
+model GASMASKMASK gas_mask
+model TIMEICONSTOP_TI hourglass
+model BOOSTICONSPEED boot_wings
+model LEVITICONGROUP1 wing_a
+model LEVITICONGROUP2 wing_b
+model XRAYICONGROUP1 xray_glasses
+hide XRAYICONNS_LENS
+model REFLECTICONREF arrow_reflect
+model L_SHLD_ICONL#0 shield_light
+hide L_SHLD_ICONL#1
+hide L_SHLD_ICONGROU
+model FW_SHLD_ICONPCY shield_fire
+model RF_SHLD_ICONWOO shield_mirror
+hide RF_SHLD_ICON__C
+model MULTIICON_3WAYL arrows_three
+model MULTI5ICON_5#0 arrows_five
+move RAPIDFIRENST#0 rapid_fire 60 0.02 -0.03 0.35
+hide RAPIDFIRENST*
+hide RAPIDFIRETFG*
+hide RAPIDFIRECFB*
+model INVULGICONGOLD invul_gold
+model INVULICONSILVER invul_silver
+model INVISICONGEM crystal_blue
+model GROWPOTGROUP1 potion_grow
+hide GROWPOTGROWTH
+model SHRINKPOTSHR#0 potion_shrink
+hide SHRINKPOTSHR#1
+model XBOWICONUNNAMED crossbow
+hide XBOWICONXSGROUP
+model TURBOPUPRED turbo_red
+model TURBOPUPYELLOW turbo_yellow
+model TURBOPUPNS_TRBO turbo_green
+model SCROLLSCROLL scroll
+anim PHOENIX_ICO2F* phoenix
+model GEMBLACKXP* gem_black
+hide GEMBLACKXSNS*
+model GEMBLUEXP* gem_blue
+hide GEMBLUEXSNS*
+model GEMGREENXP* gem_green
+hide GEMGREENXSNS*
+model GEMORANGEXP* gem_orange
+hide GEMORANGEXSNS*
+model GEMPURPLEXP* gem_purple
+hide GEMPURPLEXSNS*
+model GEMREDXP* gem_red
+hide GEMREDXSNS*
+model GEMWHITEXP* gem_white
+hide GEMWHITEXSNS*
+model GEMYELLOWXP* gem_yellow
+hide GEMYELLOWXSNS*
+# what breaks: barrels (realm I has names of its own), then the desert's chests and jars
+anim BAROBJACTI* break_barrel
+anim BAROBJDONE* break_barrel
+anim BAREXPACTI* break_barrel_red
+anim BAREXPDONE* break_barrel_red
+anim BARPOIACTI* break_barrel_green
+anim BARPOIDONE* break_barrel_green
+model BAR_BROKE15* barrel
+anim BAR_BROKE* break_barrel
+model RED_BAR_EX18* barrel_explosive
+anim RED_BAR_EX* break_barrel_red
+model GREEN_BAR_21* barrel_poison
+anim GREEN_BAR_2* break_barrel_green
+model CHESTGEXP0 wreck_gold
+model CHESTSEXP0 wreck_silver
+model CHESTDESCHESTBO chest_desert
+model CHESTDESCHESTLI chest_desert_lid
+model CHESTEXPDESC#0 chest_desert
+model CHESTEXPDESC#1 chest_desert_blast_lid
+model CHESTSDESCHESTB chest_desert_silver
+model CHESTSDESCHESTL chest_desert_silver_lid
+model CHESTSGDESCH#0 chest_desert_silver_gold
+model CHESTSGDESCH#1 chest_desert_silver_lid
+model CHESTG0DESCH#0 chest_desert_junk
+model CHESTG0DESCH#1 chest_desert_lid
+model CHESTG1DESCH#0 chest_desert_silver
+model CHESTG1DESCH#1 chest_desert_lid
+model CHESTG2DESCH#0 chest_desert_mix
+model CHESTG2DESCH#1 chest_desert_lid
+model CHESTG3DESCH#0 chest_desert_gold
+model CHESTG3DESCH#1 chest_desert_lid
+model CHESTG4DESCH#0 chest_desert_goldgems
+model CHESTG4DESCH#1 chest_desert_lid
+model CHESTG5DESCH#0 chest_desert_gems
+model CHESTG5DESCH#1 chest_desert_lid
+model PYR_BARREL11* jar_clay
+anim PYR_BARREL* break_jar_clay
+model PYR_RED_BA14* jar_red
+anim PYR_RED_BA* break_jar_red
+model PYR_GREEN_17* jar_green
+anim PYR_GREEN_* break_jar_green
+add HALOICONHALO#1 fx_light 2.6 0.0 10
+add HAMMER_ICONL1 fx_lightning 2.4 2.6 16
+add GAPPLEAPPLE fx_acid 2.0 0.9 10
+add BADMEATGROUP3 fx_acid 2.0 0.6 10
+add HEALTHVAMPPUPHA fx_glint 2.0 1.6 8 -1.7 0.2
+add INVULGICONGOLD fx_glint 2.8 1.6 8
+add INVULICONSILVER fx_glint 1.8 0.0 8
+add INVISICONGEM fx_glint 2.6 2.4 8
+add PHOENIX_ICO2F* fx_fire 2.4 1.0 14
+burst MP_FIRE* fx_fire_burst 21 0.1 0 56 1.0 0.45 0.12
+burst MP_ELEC* fx_lightning_burst 21 0.1 0 63 0.45 0.65 1.0
+burst MP_E02ARC* fx_lightning_burst 21 0.1 0 63 0.45 0.65 1.0
+burst MP_LIGHT* fx_light_burst 21 0.1 0 63 1.0 0.88 0.5
+burst MP_ACID* fx_acid_burst 13 0.1 0 63 0.25 1.0 0.1
+burst EXPLOSIONCFXC_F fx_explosion 7 1.4 0 63 1.0 0.55 0.2
+burst EXPSMALLCFXC_FB fx_explosion 3 0 0 63 1.0 0.55 0.2
+burst POISONEXP1XC_GA fx_gas 3.1 0.15 0 26 0.15 0.7 0.1
+burst POISONEXP2XC_GA fx_gas 3.1 0.15 26 44 0.1 0.45 0.05
+burst POISONEXP3XC_GA fx_gas 3.1 0.15 44 63 0.05 0.25 0.02
+# deaths by an element, the ring of a chest, broken generators and chests
+burst FIREDIEFFXONODE fx_explosion 3 1 0 63 0.7 0.35 0.1
+burst ELECDIE1F* fx_lightning_burst 4.5 0.5 0 63 0.2 0.3 0.6
+burst LIGHTDIEFFXL fx_light_burst 4.5 0.5 0 63 0.6 0.5 0.25
+burst ACIDDIEL1ROOT fx_acid_burst 3.5 1 0 63 0.1 0.45 0.05
+burst EXPRINGNSRING fx_light_burst 6 0.3 0 63 0.6 0.5 0.25
+burst GENDESTXNGEN_DE fx_dust 4.5 1 0 63 0 0 0
+burst CHESTDESTXNG* fx_dust 3 0.6 0 63 0 0 0
+# brightness (tone OBJECT 0..1, after the object's own line): loose treasure, and the game's own potion shields
+tone TREAS_GOLDL1 0.66
+tone TREAS_SILVERL1 0.6
+tone TREAS_GOLDGEMTR 0.66
+tone TREAS_GOLDSILTR 0.64
+tone TREAS_GEMSGEM_P 0.75
+tone TREAS_BAR1LOW_T 0.72
+tone TREAS_BAR2HIGH 0.72
+tone MS_FIRE* 0.6
+tone MS_ELEC* 0.6
+tone MS_LIGHT* 0.8
+tone MS_ACID* 0.85
+# levers, floor buttons and targets: red = not used yet, green = used
+anim LEVE* lever
+anim ICEL* lever_ice
+anim DRML* lever_dream
+anim WALL0* lever_wall
+anim WALL1* lever_wall
+anim ICEW* lever_wall_ice
+anim DRMW* lever_wall_dream
+anim DSRT* lever_wall_desert
+model TRIGGER3SLOT@I lever_base_ice
+model TRIGGER3SLOT lever_base_dream
+model TRIGGER3SLOT#0 lever_base
+hide TRIGGER3SLOT#1
+hide TRIGGER3ARRO*
+model TRIGGER2SWTCH lever_block
+model TRIGGER3GROUP1 obelisk
+model TRIGGER3ARMRED desert_arm_red
+model TRIGGER3ARMGREE desert_arm_green
+model TRIGGER3NSPYR desert_gem_red
+model TRIGGER3NSPYR_G desert_gem_green
+model TRIG00F0 button_red
+model TRIG01F0 button_red
+model TRIG02F1 button_green
+model TRIG03F1 button_green
+model TRIGGERSGROUP1 target_red
+model TRIGGERSGROUP2 target_green
+model TRIGGERSGROUP3 target_block
+model TRIGGERSGROUP4 target_beam
+model TRANSL1ROOT plate_crimson
+model SECRET_ICONNODE@HI hatch_star_low
+model SECRET_ICONNODE hatch_star
+model SECRET_ICONPOJO hatch_star
+# spikes and saws; the forest (D) has a swinging log and a swinging axe
+model SPIKESFFACE01 spike_tall
+model SPIKESFFACE10 spike_tall
+model SPIKESFFACE11 spike_tall
+model SPIKESFFACE* spike
+model SPIKESFF_SPK01 spike_dark
+model SPIKESFF_SPK010 spike_dark
+model SPIKESFF_SPK011 spike_dark
+model SPIKESFF_SPK07 spike_dark
+model SPIKESFF_SPK08 spike_dark
+model SPIKESFF_SPK09 spike_dark
+model SPIKESFF_SPK* spike_bone
+model SPIKESL1 spike_grate
+model SPIKESNODE spike_grate_vine
+model SPIKESSPIKES spike_thorns
+model SPIKES_DGROUP3 spike_broken
+model SPIKESROPELO#0 forest_log_a
+model SPIKESROPELO#1 forest_log_b
+model SPIKES_DROPE#0 forest_log_loose_a
+model SPIKES_DROPE#1 forest_log_loose_b
+model SPIKESSKIN forest_slot_log
+model SPIKES_DUNNAMED forest_slot_log
+model SAWBLADESKIN forest_slot_axe
+model SAWBLADENODE#0 forest_axe
+model SAWBLADENODE#1 forest_rope
+model SAWBLADEREVOLVE forest_knot
+model SAWBLADE_DNODE forest_axe_loose
+model SAWBLADENS_N* saw
+model SAWBLADENODE saw_slot
+model SAWBLADE_DGROUP saw_slot_broken
+model SAWBLADE_DXL2 saw_loose
+model SAWBLADE_DXL3 saw_loose
+# fire traps
+model FLAMEHL1 fire_head
+model FLAMEH_DGROUP1 crater_wall
+model FLAMEVL1 vent_lava
+model FLAMEVUNNAMED@CJ vent_blue
+model FLAMEVUNNAMED@DG fire_plant
+hide FLAMEVNODE@DG
+model FLAMEV_DGROUP1 crater
+model FLAMEHHORIZWPIP pipe_wall
+model FLAMEH_DHORIZWP pipe_wall_torn
+model FLAMEVGROUP01 grate_floor
+model FLAMEV_DSTUN_HP pipe_floor_torn
+model FLAMEHSWNGSPKS2 spike_post
+model FLAMEH_DSWNGSPK spike_post_loose
+tone FLAMEVUNNAMED@CJ 0.7
+# wall trap: the posts of the force field, whole and broken (three widths); the field itself stays the game's own
+model FORCEF_SNODE field_post_s
+model FORCEFNODE field_post
+model FORCEF_LNODE field_post_l
+model FORCEF_DGROUP1 field_post_broken
+model FORCEF_S_DGR#0 field_post_broken
+model FORCEF_L_DGR#0 field_post_broken
+model FORCEF_S_DGR#1 field_post_broken2_s
+model FORCEF_DGROUP2 field_post_broken2
+model FORCEF_L_DGR#1 field_post_broken2_l

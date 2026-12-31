@@ -1,0 +1,16 @@
+HUD art that comes with Project Gauntlet (no game files, no art of the texture pack). One folder per HUD.
+
+Gothic V1/panel.png, potion.png, key.png, coin.png
+    Drawn by tools/make_gothic_hud.py (our own code). panel.png is 1720 x 680 for a left corner, orb insides
+    see-through; the icons are 128 x 128.
+Gothic V2/panel.png, potion_*.png, key.png, coin.png, fx_*.png
+    The same layout, painted with an image generator (ChatGPT) after the V1 panel and cut out by tools/make_hud_v2.py.
+    panel.png has a margin of 8 units (32 pixels) for the thorns. fx_*.png: the magic around each potion, 16 pictures
+    of 128 x 128 on black, added as light. fire, lightning, light and acid are the game's four kinds of potion magic.
+Classic/bar.png, bar_arc.png, bar_iron.png
+    The Classic bar. Not here: it comes with the HD texture pack, which puts it into this folder.
+font.png, font.txt
+    The HUD lettering: glyphs of the font "New Rocker" (Pablo Impallari, Brenda Gallo; SIL Open Font License 1.1,
+    https://openfontlicense.org) drawn into 16 x 6 cells, ASCII 32..127, with 96 advance widths.
+
+The build copies these to <game>/HUDs. Installs from before 0.2.21 had them in <game>/hud: the game still finds them there.

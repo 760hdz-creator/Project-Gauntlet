@@ -1,3 +1,28 @@
+## 0.2.24
+
+**Nouveau**
+
+- **Objets HD.** Nouveaux tonneaux, coffres, or, clés, nourriture, cristaux, bonus, leviers et pièges en 3D. Un petit téléchargement à part (72 Mo) : Options Recomp > Contenu HD > Télécharger.
+- **Nouveaux effets.** Les potions, les explosions et le gaz empoisonné ont de nouveaux effets animés. Dans le même pack.
+- **Gothic V2.** Une interface plus nette. Sa potion montre la magie que vous lancerez. Gothic V1 et Classic restent disponibles dans Graphismes.
+- **Français et allemand.** Les voix et les textes viennent de votre disque européen : déposez son .iso sur le lanceur.
+- **Le lanceur en trois langues.** Anglais, français ou allemand : le bouton de langue sur la première page. Les Options Recomp du jeu suivent.
+
+**Modifié**
+
+- **Échap met le jeu en pause** et revient d'un pas dans les menus. Le jeu ne se ferme plus.
+- Les curseurs avancent de 1 en 1. Maintenez pour aller plus vite.
+- La roue d'objets s'ouvre toujours à la première page.
+
+**Corrigé**
+
+- L'image se figeait quand on activait le flou de mouvement.
+- Des bandes sombres, des points et des images fantômes avec la génération d'images Recomp.
+- La brume près des lampes était beaucoup trop claire.
+- Le gaz empoisonné disparaissait trop tôt quand des ennemis s'y trouvaient.
+- La lame à côté du choix de menu était coupée quand la caméra était éloignée.
+- La fumée de cendres s'arrêtait net contre les parois rocheuses.
+
 ## 0.2.23
 
 **Nouveau**

@@ -1,18 +1,19 @@
 """Download the HD texture pack, the HD movies, the HD audio and the HD characters into an installed game (what the launcher's "Download the
 HD pack" button runs).
 
-usage: python -I tools/gt_hdget.py --root <install dir> [--textures] [--movies] [--audio] [--models]
-       python -I tools/gt_hdget.py --root <install dir> --zip <pack zip> --as textures|movies|models
-  --textures -> <root>/textures (the folder the game's HD texture loader reads by default) and <root>/hud (the HD HUD
-                art of the texture pack: bar*.png, font.png, font.txt)
+usage: python -I tools/gt_hdget.py --root <install dir> [--textures] [--movies] [--audio] [--models] [--items]
+       python -I tools/gt_hdget.py --root <install dir> --zip <pack zip> --as textures|movies|models|items
+  --textures -> <root>/textures (the folder the game's HD texture loader reads by default) and <root>/HUDs/Classic (the
+                Classic bar of the texture pack: bar*.png)
   --movies   -> <root>/movies   (the folder the game's HD movie loader reads by default)
   --audio    -> <root>/hdaudio.pak (one file, not a zip: checked, then put next to the game, replacing an older one)
   --models   -> <root>/models/players/<class> (the HD characters: .gtm models and their .png pictures)
+  --items    -> <root>/Items (the HD world items: .gtm models, .gta movements, .png pictures and items.txt)
   --zip      -> a pack zip the player already has (the launcher's "Zip..." buttons), unpacked the same way. --as says
                 which pack the player picked it for: a zip of the other kind, or of neither, is refused before a file
                 of it is written, so the packs cannot end up in each other's folder.
 Each part is one zip in a shared Google Drive folder (FOLDER). A broken download goes on where it stopped. The zip is
-checked against its size and SHA-256 below before a file of it is unpacked, and only .png / .gtm files of its own
+checked against its size and SHA-256 below before a file of it is unpacked, and only the file kinds of its own
 folder (and the attribution text) are taken out of it. The zip is deleted afterwards.
 Progress lines start with "## ", a failure with "ERROR: ", success ends with "DONE: <part> <files>" per part (the
 launcher shows them). A new pack upload needs its id, size and SHA-256 here.
@@ -43,9 +44,14 @@ PARTS = {
     # id "" = not uploaded yet: the download says so (a zip from the disk works)
     "models": ("1lt8A2TPgYF-hgjlIqEgF4tz22NwTXJOG", "ProjectGauntlet-HD-Characters.zip", 1499959431,
                "4e233e1d408212c26967abffdf3b07a8e1f549372c5f66fd9dc10f00dee565bc", ".gtm"),
+    # made by tools/items/pack.py, which prints the size and the SHA-256
+    "items": ("1k59ESJnzkSqkUFS5uDiC7JW5MjKQoP6I", "ProjectGauntlet-HD-World-Items.zip", 72256245,
+              "221c9ce2a97d8b5157f269977ce6782409492091fadcfddfdd3f86df8445218e",
+              (".gtm", ".gta", ".png", ".txt")),
 }
+FOLDERS = {"items": "Items"}      # the folder of a pack, in its zip and next to the game, where it is not the pack's key
 URL = "https://drive.usercontent.google.com/download?id=%s&export=download&confirm=t"
-TITLE = {"textures": "textures", "movies": "movies", "audio": "audio", "models": "characters"}   # as the launcher calls them
+TITLE = {"textures": "textures", "movies": "movies", "audio": "audio", "models": "characters", "items": "world items"}   # as the launcher calls them
 BY_HAND = "Get %s in a browser from " + FOLDER + " and unpack it into the game's folder."
 
 
@@ -59,7 +65,7 @@ def fail(msg):
 
 
 def gb(n):
-    return "%.1f GB" % (n / 1e9)
+    return "%.1f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % (n / 1e6)
 
 
 def download(part, file_id, name, size, path):
@@ -123,18 +129,20 @@ MODEL_FILE = re.compile(r"models/players/([a-z]{3})/([a-z0-9]{1,12}(?:\.gtm|_\d(
 
 def zip_kind(path):
     """What a pack zip holds: the number of textures/*.png, of movies/*.gtm and of character models in it."""
-    n = {"textures": 0, "movies": 0, "models": 0}
+    n = {"textures": 0, "movies": 0, "models": 0, "items": 0}
     with zipfile.ZipFile(path) as z:
         for m in z.namelist():
             low = m.lower()
             n["textures"] += low.startswith("textures/") and low.endswith(".png")
             n["movies"] += low.startswith("movies/") and low.endswith(".gtm")
             n["models"] += bool(MODEL_FILE.fullmatch(m)) and m.endswith(".gtm")
+            n["items"] += low.startswith("items/") and low.endswith(".gtm")
     return n
 
 
 def unpack(part, path, root, ext):
-    out = os.path.join(root, part)
+    folder = FOLDERS.get(part, part)
+    out = os.path.join(root, folder)
     os.makedirs(out, exist_ok=True)
     n = 0
     last = 0.0
@@ -142,15 +150,17 @@ def unpack(part, path, root, ext):
         names = z.namelist()
         for i, m in enumerate(names):
             base = m.rsplit("/", 1)[-1]
-            keep = m == part + "/" + base and base.lower().endswith(ext) and base not in ("", ".", "..") and "\\" not in base and ":" not in base
+            keep = m == folder + "/" + base and base.lower().endswith(ext) and base not in ("", ".", "..") and "\\" not in base and ":" not in base
             if m == "ATTRIBUTION.md":
                 keep, base = True, "ATTRIBUTION.md"
-            if part == "textures" and m == "hud/" + base and base in HUD_FILES:      # the HD HUD art: <root>/hud
-                os.makedirs(os.path.join(root, "hud"), exist_ok=True)
-                tmp = os.path.join(root, "hud", base + ".part")
+            if part == "textures" and m == "hud/" + base and base in HUD_FILES:      # the Classic bar: <root>/HUDs/Classic
+                if not base.startswith("bar"):      # the lettering comes with the game (HUDs)
+                    continue
+                os.makedirs(os.path.join(root, "HUDs", "Classic"), exist_ok=True)
+                tmp = os.path.join(root, "HUDs", "Classic", base + ".part")
                 with z.open(m) as s, open(tmp, "wb") as d:
                     shutil.copyfileobj(s, d, 1 << 20)
-                os.replace(tmp, os.path.join(root, "hud", base))
+                os.replace(tmp, os.path.join(root, "HUDs", "Classic", base))
                 continue
             into = out
             if part == "models" and (k := MODEL_FILE.fullmatch(m)):      # <root>/models/players/<class>
@@ -176,13 +186,14 @@ def main():
     ap.add_argument("--movies", action="store_true")
     ap.add_argument("--audio", action="store_true")
     ap.add_argument("--models", action="store_true")
+    ap.add_argument("--items", action="store_true")
     ap.add_argument("--zip")
-    ap.add_argument("--as", dest="kind", choices=("textures", "movies", "models"))
+    ap.add_argument("--as", dest="kind", choices=("textures", "movies", "models", "items"))
     a = ap.parse_args()
     root = os.path.abspath(a.root)
     if a.zip:
         if not a.kind:
-            fail("--zip needs --as textures, movies or models.")
+            fail("--zip needs --as textures, movies, models or items.")
         name = os.path.basename(a.zip)
         try:
             have = zip_kind(a.zip)
@@ -193,31 +204,31 @@ def main():
                 if n:
                     fail("%s holds the HD %s, not the HD %s. Pick it in the HD %s row." % (name, TITLE[other], TITLE[a.kind], TITLE[other]))
             fail("%s is not a Project Gauntlet HD %s pack (no %s folder with %s files in it)."
-                 % (name, TITLE[a.kind], a.kind, PARTS[a.kind][4]))
+                 % (name, TITLE[a.kind], FOLDERS.get(a.kind, a.kind), ".gtm" if a.kind == "items" else PARTS[a.kind][4]))
         with zipfile.ZipFile(a.zip) as z:
             need = sum(i.file_size for i in z.infolist()) + (1 << 28)
         if shutil.disk_usage(root).free < need:
             fail("Not enough room on the disk for the HD %s: %s free, %s needed."
-                 % (a.kind, gb(shutil.disk_usage(root).free), gb(need)))
+                 % (TITLE[a.kind], gb(shutil.disk_usage(root).free), gb(need)))
         step("%s: unpacking %s" % (a.kind, name))
         n = unpack(a.kind, a.zip, root, PARTS[a.kind][4])
         print("DONE: %s %d" % (a.kind, n), flush=True)
         return
-    want = [p for p in ("textures", "movies", "audio", "models") if getattr(a, p)]
+    want = [p for p in ("textures", "movies", "audio", "models", "items") if getattr(a, p)]
     if not want:
-        fail("Nothing chosen (--textures, --movies, --audio, --models).")
+        fail("Nothing chosen (--textures, --movies, --audio, --models, --items).")
     work = os.path.join(root, "build", "hdget")
     os.makedirs(work, exist_ok=True)
     for part in want:
         file_id, name, size, digest, ext = PARTS[part]
         if not file_id:
-            fail("The HD %s are not on the download page yet. The other packs you chose are in place." % TITLE[part])
+            fail("The HD %s are not on the download page yet." % TITLE[part] + (" The other packs you chose are in place." if len(want) > 1 else ""))
         path = os.path.join(work, name)
         have = os.path.getsize(path) if os.path.exists(path) else 0
         free = shutil.disk_usage(root).free
         need = (size - have) + (0 if part == "audio" else size) + (1 << 28)   # the rest of the zip, its files unpacked, a little room
         if free < need:
-            fail("Not enough room on the disk for the HD %s: %s free, %s needed." % (part, gb(free), gb(need)))
+            fail("Not enough room on the disk for the HD %s: %s free, %s needed." % (TITLE[part], gb(free), gb(need)))
         step("%s: starting the download (%s)" % (part, gb(size)))
         download(part, file_id, name, size, path)
         if sha256(part, path, size) != digest:

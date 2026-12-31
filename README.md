@@ -1,5 +1,30 @@
 <div align="center">
 
+<img src="docs/images/icon.png" width="160" alt="Project Gauntlet icon">
+
+# Project Gauntlet
+
+**Gauntlet: Dark Legacy (Xbox) rebuilt as a native game for Windows, Linux and Android.**
+
+[![Download the latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
+<a href="https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest"><img src="https://git.8gramlabs.com/badge/8gramlabs/Project-Gauntlet/downloads.svg" alt="Downloads"></a>
+
+<a href="https://recomplauncher.com/game/project-gauntlet"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
+[![HD pack (optional)](https://img.shields.io/badge/HD%20pack-characters%20%2B%20textures%20%2B%20movies%20%2B%20audio%20%2B%20items-1e88e5?style=for-the-badge&logo=googledrive&logoColor=white)](#hd-pack)
+
+[![Windows](https://img.shields.io/badge/Windows-supported-0078D6?logo=windows&logoColor=white)](#install)
+[![Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=black)](#linux)
+[![Android](https://img.shields.io/badge/Android-supported-3DDC84?logo=android&logoColor=white)](#android)
+[![Latest release](https://img.shields.io/gitea/v/release/8gramlabs/Project-Gauntlet?gitea_url=https%3A%2F%2Fgit.8gramlabs.com&color=8A2BE2&label=latest)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
+[![60 fps](https://img.shields.io/badge/60_fps-default-success)](#features)
+[![Multiplayer](https://img.shields.io/badge/multiplayer-local_4_players-blue)](#features)
+[![Netplay](https://img.shields.io/badge/online_netplay-beta-orange)](#online-play-beta)
+
+This project is free, and it stays free. Tips are welcome, but they don't unlock anything.
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/8gram_labs)
+
 <!-- Trailer. First line: GitLab and the forge. The bare link: GitHub, which only plays a video uploaded to GitHub, alone on its line. noscript hides that link on the forge. -->
 <video src="https://gitlab.com/-/project/88982713/uploads/a7ded195a7c0a960a5ed2e57dd2d7814/Project_Gauntlet_Trailer.mp4" controls width="100%"><img src="https://gitlab.com/-/project/88982713/uploads/a7ded195a7c0a960a5ed2e57dd2d7814/Project_Gauntlet_Trailer.mp4" alt="Project Gauntlet trailer" width="100%"></video>
 
@@ -8,12 +33,6 @@
 https://github.com/user-attachments/assets/d2f7fe60-79e7-4eda-be32-1c2e189957b8
 
 </noscript>
-
-<img src="docs/images/icon.png" width="160" alt="Project Gauntlet icon">
-
-# Project Gauntlet
-
-**Gauntlet: Dark Legacy (Xbox) rebuilt as a native game for Windows, Linux and Android.**
 
 <a id="fog-and-weather"></a>
 
@@ -33,23 +52,6 @@ https://github.com/user-attachments/assets/d2f7fe60-79e7-4eda-be32-1c2e189957b8
 
 ![Eight character portraits: original on top, our HD pack below](docs/images/portraits.jpg)
 
-[![Download the latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
-<a href="https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest"><img src="https://git.8gramlabs.com/badge/8gramlabs/Project-Gauntlet/downloads.svg" alt="Downloads"></a>
-
-[![HD pack (optional)](https://img.shields.io/badge/HD%20pack-characters%20%2B%20textures%20%2B%20movies%20%2B%20audio%20%2B%20items-1e88e5?style=for-the-badge&logo=googledrive&logoColor=white)](#hd-pack)
-
-[![Windows](https://img.shields.io/badge/Windows-supported-0078D6?logo=windows&logoColor=white)](#install)
-[![Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=black)](#linux)
-[![Android](https://img.shields.io/badge/Android-supported-3DDC84?logo=android&logoColor=white)](#android)
-[![Latest release](https://img.shields.io/gitea/v/release/8gramlabs/Project-Gauntlet?gitea_url=https%3A%2F%2Fgit.8gramlabs.com&color=8A2BE2&label=latest)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
-[![60 fps](https://img.shields.io/badge/60_fps-default-success)](#features)
-[![Multiplayer](https://img.shields.io/badge/multiplayer-local_4_players-blue)](#features)
-[![Netplay](https://img.shields.io/badge/online_netplay-beta-orange)](#online-play-beta)
-
-This project is free, and it stays free. Tips are welcome, but they don't unlock anything.
-
-[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/8gram_labs)
-
 **Play Gauntlet: Dark Legacy on your PC or phone, in HD, at 60 fps, with up to 4 players.**
 
 You need your own Xbox copy of the game (a disc image). The installer turns it into a normal PC game. No emulator, and no game files included.
@@ -66,7 +68,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 >   your antivirus off.
 > - Only download from the official [Forge](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases),
 >   [GitLab](https://gitlab.com/octagram-labs-group/Project-Gauntlet/-/releases) or [GitHub](https://github.com/760hdz-creator/Project-Gauntlet/releases) release pages,
->   or from recomp launcher sites like [RecompLauncher](https://recomplauncher.com) or [Quiver](https://github.com/tgeorgiadis/quiver). All of the source
+>   or from recomp launcher sites like [RecompLauncher](https://recomplauncher.com/game/project-gauntlet) or [Quiver](https://github.com/tgeorgiadis/quiver). All of the source
 >   code is right here, so you're always welcome to [build it yourself](#for-developers).
 
 ## Contents

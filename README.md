@@ -19,7 +19,7 @@
 [![Latest release](https://img.shields.io/gitea/v/release/8gramlabs/Project-Gauntlet?gitea_url=https%3A%2F%2Fgit.8gramlabs.com&color=8A2BE2&label=latest)](https://git.8gramlabs.com/8gramlabs/Project-Gauntlet/releases/latest)
 [![60 fps](https://img.shields.io/badge/60_fps-default-success)](#features)
 [![Multiplayer](https://img.shields.io/badge/multiplayer-local_4_players-blue)](#features)
-[![Netplay](https://img.shields.io/badge/online_netplay-beta-orange)](#online-play-beta)
+[![Netplay](https://img.shields.io/badge/online_netplay-4_players-blue)](#online-play)
 
 This project is free, and it stays free. Tips are welcome, but they don't unlock anything.
 
@@ -80,7 +80,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - [French and German](#french-and-german)
 - [Controls](#controls)
 - [Items and shop](#items-and-shop)
-- [Online play (beta)](#online-play-beta)
+- [Online play](#online-play)
 - [Settings](#settings)
 - [Lighting and effects](#lighting-and-effects)
 - [Frame generation and HDR](#frame-generation-and-hdr)
@@ -111,7 +111,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 - **Living fog.** Banks of mist drift and swell, and part around heroes and monsters. [See it](#fog-and-weather)
 - **Weather.** Rain, storms, snow and volcanic ash, each in the levels it suits. [See it](#fog-and-weather)
-- **Smoother online play.** Your own hero reacts at once, also with some lag. [More](#online-play-beta)
+- **Smoother online play.** Your own hero reacts at once, also with some lag. [More](#online-play)
 - **Faster.** Busy places like the Tower run much smoother.
 - **Patch notes** on the front of the launcher.
 - **Levels as for 4 players** no longer blocks achievements.
@@ -138,7 +138,7 @@ All versions: [PATCHNOTES.md](PATCHNOTES.md)
 **The game**
 
 - 60 fps, widescreen and a sharp picture on Windows, Linux and Android.
-- Up to 4 players on one screen, or [online](#online-play-beta) (beta).
+- Up to 4 players on one screen, or [online](#online-play).
 - A new [HUD](#hud), an [item wheel and a better shop](#items-and-shop).
 - 23 [achievements](#achievements).
 - The launcher updates the game for you.
@@ -351,7 +351,7 @@ Want the old menus back? Turn on **Classic inventory** in the launcher (Sumner's
 
 <a id="online-play-beta"></a>
 
-## Online play (beta)
+## Online play
 
 Up to 4 players on Windows and Linux together. No account and no server.
 
@@ -490,7 +490,7 @@ Settings > Achievements**. With a cheat on, nothing unlocks until you restart th
 ## What works
 
 **You can play the whole game from start to finish:** all 8 heroes, every realm and boss, the secret levels and the ending.
-Online play is in beta.
+Online play works for up to 4 players on Windows and Linux.
 
 Known issues:
 

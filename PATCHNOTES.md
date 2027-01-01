@@ -2,7 +2,7 @@
 
 **New**
 
-- **Much faster with HD items.** Levels full of barrels, chests and gold run far smoother. The slowest place we know, the ship deck in the Sky realm, went from about 8 fps to 57 on our PC.
+- **Much faster with HD items.** Levels full of barrels, chests and gold run far smoother. The slowest place we know, the ship deck in the Sky realm, went from about 8 fps to about 50 on our PC.
 - **Recomp frame generation** now works in those places too. There it made no extra pictures before.
 - **Maps and pick-up banners in French and German**, and the middle of the HUD as well.
 - **HDR peak brightness.** For TVs that report more than they can show. Under Graphics.

@@ -2,7 +2,7 @@
 
 **Neu**
 
-- **Viel schneller mit HD-Objekten.** Level voller Fässer, Truhen und Gold laufen deutlich flüssiger. Die langsamste Stelle, die wir kennen, das Schiffsdeck im Himmelsreich, stieg auf unserem PC von etwa 8 auf 57 Bilder pro Sekunde.
+- **Viel schneller mit HD-Objekten.** Level voller Fässer, Truhen und Gold laufen deutlich flüssiger. Die langsamste Stelle, die wir kennen, das Schiffsdeck im Himmelsreich, stieg auf unserem PC von etwa 8 auf etwa 50 Bilder pro Sekunde.
 - **Die Recomp-Bilderzeugung** funktioniert jetzt auch an solchen Stellen. Vorher entstanden dort keine zusätzlichen Bilder.
 - **Karten und Banner für Gegenstände auf Französisch und Deutsch**, dazu die Mitte der Anzeige.
 - **HDR-Spitzenhelligkeit.** Für Fernseher, die mehr melden, als sie zeigen können. Unter Grafik.

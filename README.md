@@ -97,7 +97,7 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 **New in 0.2.25**
 
-- **Much faster with HD items.** The slowest place we know, a ship deck with 490 HD items, went from about 8 fps to 57 on our PC (RTX 4080 SUPER, 3440x1440).
+- **Much faster with HD items.** The slowest place we know, a ship deck with 490 HD items, went from about 8 fps to about 50 on our PC (RTX 4080 SUPER, 3440x1440).
 - **Recomp frame generation** now works in those busy places too. [More](#frame-generation-and-hdr)
 - **Realm maps, pick-up banners and the middle of the HUD** in French and German. [How](#french-and-german)
 - **HDR peak brightness** setting, for TVs that report more than they can show.

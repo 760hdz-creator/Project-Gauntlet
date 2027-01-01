@@ -2,7 +2,7 @@
 
 **Nouveau**
 
-- **Beaucoup plus rapide avec les objets HD.** Les niveaux remplis de tonneaux, de coffres et d'or sont bien plus fluides. L'endroit le plus lent connu, le pont du navire du royaume du ciel, est passé d'environ 8 à 57 images par seconde sur notre PC.
+- **Beaucoup plus rapide avec les objets HD.** Les niveaux remplis de tonneaux, de coffres et d'or sont bien plus fluides. L'endroit le plus lent connu, le pont du navire du royaume du ciel, est passé d'environ 8 à environ 50 images par seconde sur notre PC.
 - **La génération d'images Recomp** fonctionne maintenant aussi à ces endroits. Avant, elle n'y créait aucune image.
 - **Cartes et bannières d'objets en français et en allemand**, ainsi que le centre de l'interface.
 - **Luminosité maximale HDR.** Pour les téléviseurs qui annoncent plus qu'ils ne peuvent afficher. Dans Graphismes.

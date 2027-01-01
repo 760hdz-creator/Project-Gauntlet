@@ -27,7 +27,7 @@ GCDB_URL = f"https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/{GCDB
 FSR_URL = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/v1.1.4/PrebuiltSignedDLL/amd_fidelityfx_vk.dll"
 FSR_SHA = "a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78"
 SHIP = ["VERSION", "README.md", "recomp/lift.py", "recomp/hle.txt", "recomp/hooks.txt", "recomp/seeds_extra.txt",
-        "recomp/include/*", "runtime/src/*", "tools/gt_build.py", "tools/extract_xiso.py", "tools/gt_lang.py", "tools/match_pdb.py",
+        "recomp/include/*", "runtime/src/*", "tools/gt_build.py", "tools/gauntlet.profdata", "tools/extract_xiso.py", "tools/gt_lang.py", "tools/match_pdb.py",
         "tools/pdb2.py", "tools/xbedis.py", "tools/gt_android.py", "tools/gt_hdget.py", "tools/gt_nvget.py", "tools/bootstrap.py",
         "assets/HUDs/*"]   # our own HUD art (Gothic panels, HUD font): gt_build.py copies it to <game>/HUDs
 # Android kit (tools/build_android.sh in WSL: android-kit/ = libgtrt.a, include/, template.apk, licenses/; no game code)

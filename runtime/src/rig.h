@@ -17,13 +17,14 @@ typedef struct {
     float col[4], den[3], A[3], C[3], l[3], top, tone; int lit;
     float rl[4];                    /* slot 12: the light as the normal map shader wants it */
     const float *mean;              /* middle of the piece's vertices, in the model */
+    float edge;                     /* its longest edge, in the game's units */
     const KVertex *tmpl;
     void (*fill)(void *, int, int); void *fill_arg;      /* rigid_part, should something need the vertices after all */
 } RigDraw;
 extern const RigDraw *g_rig;        /* the item being drawn this way, or NULL */
 int gpu_rig_ok(const uint32_t *kreg);   /* can an item with these registers be drawn this way in this frame? */
 int gt_opt(int bit);                /* test aid, GT_OPT / GT_AB (gpu_d3d11.c): 1 = this speed-up is used */
-enum { OPT_RIG = 1, OPT_MEAN = 2 };
+enum { OPT_RIG = 1, OPT_MEAN = 2, OPT_SMOOTH = 4 };
 
 /* What is left to do for one draw. */
 typedef struct { float p[4], c[4], uv[4]; } RigV;
@@ -38,4 +39,5 @@ typedef struct {
 extern RigJob *g_rig_job;           /* the job of the item being drawn (with g_rig) */
 void rt_vk_rig(const RigRt *r, const RigV *v, uint32_t nv, const uint32_t *idx, uint32_t ni);
 void mv_rig(const RigMv *r, const RigV *v, uint32_t nv, const uint32_t *idx, uint32_t ni);
-void rig_light(const float *col, const float *den, const float *A, const float *C, int lit, float top, float tone, float out[258][4]);
+typedef struct { const float *col, *den, *A, *C; int lit; float top, tone; } RigLight;
+void rig_light(const RigLight *r, int i, float out[4]);      /* an item's colour where the sine of its light is i / 256 */

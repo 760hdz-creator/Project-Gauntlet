@@ -66,7 +66,7 @@ unsigned gt_frame_no(void);
 #include "rig.h"           /* HVert */
 typedef struct { char name[16], obj[24]; float t[3]; int32_t parent; } HBone;
 typedef struct { uint32_t v0, nv, i0, ni, tex; } HSub;   /* a piece with its own picture: body, tunic, hair ... */
-typedef struct { uint32_t nv, ni, nsub; HSub sub[MAXSUB]; HVert *v; uint32_t *idx; uint8_t *sway, *swt; float (*tan)[4]; void *gpu; float (*mid)[3]; struct { float l[3], k; } lm[64]; } HLod;   /* swt: place along the hair, made at load */   /* idx: counted from the piece's v0 */
+typedef struct { uint32_t nv, ni, nsub; HSub sub[MAXSUB]; HVert *v; uint32_t *idx; uint8_t *sway, *swt; float (*tan)[4]; void *gpu; float (*mid)[4]; struct { float l[3], k; } lm[64]; } HLod;   /* swt: place along the hair, made at load */   /* idx: counted from the piece's v0 */
 typedef struct Mesh {
     char key[64]; const char *dir;   /* dir: the folder of its files */
     volatile LONG state;       /* 0 loading, 1 ready, -1 none */
@@ -866,21 +866,24 @@ static void skin_part(void *a, int part, int parts) {
 
 /* The same as skin_part for a world item of one rigid piece (nearly all of them). */
 static float rig_col[258][4]; static float rig_l[4];
-void rig_light(const float *col, const float *den, const float *A, const float *C, int lit, float top, float tone, float out[258][4]) {
-    const float knee = top * 0.6f;
-    for (int i = 0; i <= 256; i++) {
-        float d = (float)i / 256, c[3];
-        for (int k = 0; k < 3; k++) c[k] = lit ? col[k] * (den[k] ? (A[k] + C[k] * d) / den[k] : 1.0f) : col[k];
-        float mx = c[0] > c[1] ? c[0] : c[1]; if (c[2] > mx) mx = c[2];
-        float g = mx > knee ? (knee + (top - knee) * (1 - expf(-(mx - knee) / (top - knee)))) / mx : 1;
-        for (int k = 0; k < 3; k++) { float x = c[k] * g * tone; out[i][k] = x < 0 ? 0 : x > 1 ? 1 : x; }
-        out[i][3] = col[3] < 0 ? 0 : col[3] > 1 ? 1 : col[3];
-    }
-    memcpy(out[257], out[256], sizeof out[0]);
+void rig_light(const RigLight *r, int i, float out[4]) {
+    const float top = r->top, knee = top * 0.6f, *col = r->col, *den = r->den, d = (float)i / 256; float c[3];
+    for (int k = 0; k < 3; k++) c[k] = r->lit ? col[k] * (den[k] ? (r->A[k] + r->C[k] * d) / den[k] : 1.0f) : col[k];
+    float mx = c[0] > c[1] ? c[0] : c[1]; if (c[2] > mx) mx = c[2];
+    float g = mx > knee ? (knee + (top - knee) * (1 - expf(-(mx - knee) / (top - knee)))) / mx : 1;
+    for (int k = 0; k < 3; k++) { float x = c[k] * g * r->tone; out[k] = x < 0 ? 0 : x > 1 ? 1 : x; }
+    out[3] = col[3] < 0 ? 0 : col[3] > 1 ? 1 : col[3];
 }
-static void rigid_light(const SkinJob *j) {
+static void rigid_light(const SkinJob *j, int firsts) {      /* firsts: only what the first vertex of every piece needs */
     const HP *h = j->h; const float *A = h->A[0], *C = h->C[0];
-    rig_light(j->col[0], j->den[0], A, C, h->lit[0], j->top, j->e->it->tone, rig_col);
+    const RigLight r = { j->col[0], j->den[0], A, C, h->lit[0], j->top, j->e->it->tone };
+    if (firsts) for (uint32_t k = 0; k < j->L->nsub; k++) {
+        const float *n = j->L->v[j->L->sub[k].v0].n, *l = h->L[0]; float d = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) * 256; int i = (int)(d > 0 ? d < 256 ? d : 256 : 0);
+        rig_light(&r, i, rig_col[i]); rig_light(&r, i < 256 ? i + 1 : 256, rig_col[i + 1]);
+    } else {
+        for (int i = 0; i <= 256; i++) rig_light(&r, i, rig_col[i]);
+        memcpy(rig_col[257], rig_col[256], sizeof rig_col[0]);
+    }
     memset(rig_l, 0, sizeof rig_l);
     float am = 0, la = 0.299f * A[0] + 0.587f * A[1] + 0.114f * A[2], lc = 0.299f * C[0] + 0.587f * C[1] + 0.114f * C[2];
     if (h->lit[0] && lc >= 1e-3f) { memcpy(rig_l, h->L[0], 12); am = la / lc; }
@@ -1033,7 +1036,7 @@ static void flush(Event *e) {
     }
     float bias = h->bias, sd[SW_N][3];
     int sway = L->sway && sway_step(h, m, M[m->sway_bone < 0 ? 0 : m->sway_bone], blkv[e->blk], sd);
-    RigDraw rig; int rigged = 0; static SkinJob rig_arg;
+    RigDraw rig; float rig_size = 1; int rigged = 0; static SkinJob rig_arg;
     {
         static float top = -1; if (top < 0) { const char *q = getenv("GT_ITEMLIGHT"); top = q && *q ? (float)atof(q) / 100 : 0.40f; }
         SkinJob j = { e, h, L, M, col, den, sd, out_n, bias, top, sway };
@@ -1041,8 +1044,8 @@ static void flush(Event *e) {
         if (e->pl == NPL && m->nb == 1 && !sway) {        /* one rigid piece: its light only depends on n . l, so 257 steps of it are worked out first */
             static int chk = -1; if (chk < 0) { const char *q = getenv("GT_ITEMFAST"); chk = !(q && *q == '0'); }
             if (chk) {
-                rigid_light(&j); fn = rigid_part;
                 rigged = gt_opt(OPT_RIG) && h->have[0] && !h->have[1] && L->nv >= 64 && gpu_rig_ok(h->snap[0]);
+                rigid_light(&j, rigged); fn = rigid_part;
             }
         }
         if (rigged) {      /* rig.h */
@@ -1054,11 +1057,17 @@ static void flush(Event *e) {
                     double c[3] = {0, 0, 0}; const HSub *u = &L->sub[k];
                     for (uint32_t i = u->v0; i < u->v0 + u->nv; i++) for (int x = 0; x < 3; x++) c[x] += L->v[i].p[x];
                     for (int x = 0; x < 3; x++) L->mid[k][x] = u->nv ? (float)(c[x] / u->nv) : 0;
+                    for (uint32_t i = 0; i < u->ni; i++) {      /* [3]: the longest edge */
+                        const float *a = L->v[u->v0 + L->idx[u->i0 + i]].p, *b = L->v[u->v0 + L->idx[u->i0 + (i % 3 == 2 ? i - 2 : i + 1)]].p;
+                        float d = (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]); if (d > L->mid[k][3]) L->mid[k][3] = d;
+                    }
+                    L->mid[k][3] = sqrtf(L->mid[k][3]);
                 }
             }
             rig = (RigDraw){ .v = L->v, .tan = (const float (*)[4])L->tan, .idx = L->idx, .nv = L->nv, .ni = L->ni, .gpu = &L->gpu,
                              .m = { { q[0], q[1], q[2], q[3] }, { q[4], q[5], q[6], q[7] }, { -q[8], -q[9], -q[10], -(q[11] - bias) } },
                              .top = top, .tone = e->it->tone, .lit = h->lit[0], .tmpl = &h->tmpl, .fill = rigid_part, .fill_arg = &rig_arg };
+            rig_size = 0; for (int x = 0; x < 3; x++) { float d = sqrtf(q[x] * q[x] + q[4 + x] * q[4 + x] + q[8 + x] * q[8 + x]); if (d > rig_size) rig_size = d; }
             memcpy(rig.col, col[0], 16); memcpy(rig.den, den[0], 12); memcpy(rig.A, h->A[0], 12); memcpy(rig.C, h->C[0], 12); memcpy(rig.l, h->L[0], 12); memcpy(rig.rl, rig_l, 16);
             for (uint32_t k = 0; k < L->nsub; k++) {      /* the draw looks at the first vertex of a piece */
                 SkinJob one = j; HLod L1 = *L; L1.v += L->sub[k].v0; L1.nv = 1; if (L1.tan) L1.tan += L->sub[k].v0;
@@ -1104,7 +1113,7 @@ static void flush(Event *e) {
         for (uint32_t k = 0; k < L->nsub; k++) {
             const HSub *s = &L->sub[k];
             g_hdm_vn = (const float (*)[3])out_n + s->v0;
-            if (rigged) { rig.v0 = s->v0; rig.i0 = s->i0; rig.mean = L->mid[k]; g_rig = &rig; }
+            if (rigged) { rig.v0 = s->v0; rig.i0 = s->i0; rig.mean = L->mid[k]; rig.edge = L->mid[k][3] * rig_size; g_rig = &rig; }
             gpu_hdm_draw(h->snap[pass], m->tex[s->tex], pass ? NULL : m->nrm[s->tex], pass ? NULL : m->orm[s->tex], out_v + s->v0, s->nv, L->idx + s->i0, s->ni);
             g_hdm_vn = NULL; g_rig = NULL;
         }

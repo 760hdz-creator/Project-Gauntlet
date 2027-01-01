@@ -1223,6 +1223,7 @@ static struct {
     struct { int q0, q1, t0, t1; } run[2048]; int nrun;   /* HD models: vertices q0..q1 and triangles t0..t1 need no joining; a run that did not fit is found by its vn */
 } g_sm;
 
+static int rig_smooth_add(uint32_t ni);
 typedef struct { const KVertex *v; const uint32_t *idx; uint32_t nv, nt; } SmAdd;
 static void sm_add_part(void *a, int k, int m) {
     const SmAdd *j = a; const uint32_t b = (uint32_t)g_sm.nq;
@@ -1244,6 +1245,7 @@ static void fx_sm_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *
     if (g_sm.nq + (int)nv > g_sm.capq) { g_sm.capq = (g_sm.nq + (int)nv) * 2 + 4096; g_sm.q = realloc(g_sm.q, (size_t)g_sm.capq * sizeof *g_sm.q); g_sm.vn = realloc(g_sm.vn, (size_t)g_sm.capq * sizeof *g_sm.vn); }
     if (g_sm.nt + (int)(ni / 3) > g_sm.capt) { g_sm.capt = (g_sm.nt + (int)(ni / 3)) * 2 + 4096; g_sm.tri = realloc(g_sm.tri, (size_t)g_sm.capt * 12); }
     if (!g_sm.nq) g_sm.nrun = 0;
+    if (g_rig_job && rig_smooth_add(ni)) return;
     if (g_hdm_vn && nv >= 64) {     /* an HD model: its indices were checked when it was loaded */
         SmAdd j = { v, idx, nv, ni / 3 };
         if (g_rig_job) { g_rig_job->sm = 1; g_rig_job->sm_q = (uint32_t)g_sm.nq; g_rig_job->sm_t = (uint32_t)g_sm.nt; }
@@ -1315,7 +1317,7 @@ static void rig_part(void *a, int part, int parts) {
     const RigJob *j = &g_rg.job[part]; const float *l = j->l; float col[258][4];
     if (!j->sm && !j->rt.on && !j->mv.on) return;
     if (j->nv > t.cap) { free(t.v); free(t.n); t.cap = j->nv + 4096; t.v = malloc(t.cap * sizeof *t.v); t.n = malloc(t.cap * sizeof *t.n); }
-    rig_light(j->col, j->den, j->A, j->C, j->lit, j->top, j->tone, col);
+    const RigLight rl = { j->col, j->den, j->A, j->C, j->lit, j->top, j->tone }; uint8_t have[258] = {0};      /* worked out where a vertex needs it */
     for (uint32_t i = 0; i < j->nv; i++) {      /* as rigid_part (hdmesh.c) */
         const float *p = j->v[i].p, *n = j->v[i].n; RigV *o = &t.v[i];
         for (int k = 0; k < 3; k++) {
@@ -1325,6 +1327,8 @@ static void rig_part(void *a, int part, int parts) {
         o->p[3] = 1;
         float d = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) * 256; d = d > 0 ? d < 256 ? d : 256 : 0;
         int k = (int)d; float f = d - (float)k; const float *c = col[k];
+        if (!have[k]) { have[k] = 1; rig_light(&rl, k, col[k]); }
+        if (!have[k + 1]) { have[k + 1] = 1; rig_light(&rl, k < 256 ? k + 1 : 256, col[k + 1]); }
         for (int x = 0; x < 4; x++) o->c[x] = c[x] + (c[4 + x] - c[x]) * f;
         o->uv[0] = j->v[i].uv[0]; o->uv[1] = j->v[i].uv[1]; o->uv[2] = 0; o->uv[3] = 1;
     }
@@ -1422,6 +1426,81 @@ static int fx_sm_init(void) {
     D3D11_RASTERIZER_DESC rd = {0}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
     ID3D11Device_CreateRasterizerState(dev, &rd, &g_sm.rs);
     return 1;
+}
+
+/* Smooth shading for the items the card places (rig.h): equal ones in one draw. The normal comes with the model; the side of it
+ * that faces the camera is taken, as sm_corners does. Only models whose triangles are all small (not "the level", alpha 1). */
+typedef struct { void **gpu; uint32_t v0, i0, ni; float m[3][4]; } RigSm;
+static struct { int state, n, cap; ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11InputLayout *il; ID3D11Buffer *cb, *vb; RigSm d[4096]; } g_rs_sm;
+static int rig_smooth_init(void) {
+    if (g_rs_sm.state) return g_rs_sm.state > 0;
+    g_rs_sm.state = -1;
+    static const char *v =
+        "cbuffer V : register(b0) { float4 M[4]; float4 vp; float4 zs; float4 D[3]; };\n"
+        "struct VO { float4 pos:SV_Position; float4 n:NORMAL; float w:DEPTH; float3 P:VIEW; };\n"
+        "VO main(float3 q:P, float3 n:N, float4 R0:R0, float4 R1:R1, float4 R2:R2) {\n"
+        "  float4 m = float4(q, 1), p = float4(dot(R0, m), dot(R1, m), dot(R2, m), 1);\n"
+        "  float4 c = float4(dot(M[0], p), dot(M[1], p), dot(M[2], p), dot(M[3], p));\n"
+        "  float sx = c.x + vp.x * c.w, sy = c.y + vp.y * c.w; VO o;\n"
+        "  float3 k = float3(dot(R0.xyz, n), dot(R1.xyz, n), dot(R2.xyz, n));\n"
+        "  o.pos = float4((sx * vp.z - c.w) * zs.y, c.w - sy * vp.w, c.z * zs.x, c.w); o.w = c.w;\n"
+        "  o.n = float4(dot(D[0].xyz, k), dot(D[1].xyz, k), dot(D[2].xyz, k), 1); o.P = float3(dot(D[0], p), dot(D[1], p), dot(D[2], p)); return o; }\n";
+    char ms[24] = "", src[2600]; const char *cut = "  return float4(normalize(n.xyz)", *a = strstr(sm_ps_src, "float w:DEPTH)"), *b = strstr(sm_ps_src, cut);
+    if (!a || !b) return 0;
+    a += strlen("float w:DEPTH"); if (g_msaa > 1) snprintf(ms, sizeof ms, "#define MS %d\n", g_msaa);
+    snprintf(src, sizeof src, "%s%.*s, float3 P:VIEW%.*s  float3 f = cross(ddx(P), ddy(P)); if (dot(f, P) > 0) f = -f; if (dot(n.xyz, f) < 0) n.xyz = -n.xyz;\n%s",
+             ms, (int)(a - sm_ps_src), sm_ps_src, (int)(b - a), a, b);
+    ID3DBlob *vb = compile(v, "vs_5_0"), *pb = compile(src, "ps_5_0");
+    static const D3D11_INPUT_ELEMENT_DESC el[5] = {
+        { "P", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 }, { "N", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "R", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1 }, { "R", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+        { "R", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1 } };
+    g_rs_sm.cb = make_buffer(144, D3D11_BIND_CONSTANT_BUFFER); g_rs_sm.vb = make_buffer(4096 * 48, D3D11_BIND_VERTEX_BUFFER);
+    if (!vb || !pb || !g_rs_sm.cb || !g_rs_sm.vb || FAILED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(vb), ID3D10Blob_GetBufferSize(vb), NULL, &g_rs_sm.vs)) ||
+        FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(pb), ID3D10Blob_GetBufferSize(pb), NULL, &g_rs_sm.ps)) ||
+        FAILED(ID3D11Device_CreateInputLayout(dev, el, 5, ID3D10Blob_GetBufferPointer(vb), ID3D10Blob_GetBufferSize(vb), &g_rs_sm.il))) {
+        LOG("[fx] smooth shading of items on the card: not possible\n"); return 0;
+    }
+    ID3D10Blob_Release(vb); ID3D10Blob_Release(pb);
+    return g_rs_sm.state = 1;
+}
+static int rig_smooth_add(uint32_t ni) {
+    if (!gt_opt(OPT_SMOOTH) || g_rs_sm.n == 4096 || g_rig->edge * g_rig->edge >= g_sm.tri2 * 0.98f || !rig_smooth_init()) return 0;
+    RigSm *d = &g_rs_sm.d[g_rs_sm.n++];
+    d->gpu = g_rig->gpu; d->v0 = g_rig->v0; d->i0 = g_rig->i0; d->ni = ni; memcpy(d->m, g_rig->m, sizeof d->m);
+    return 1;
+}
+static int rig_sm_cmp(const void *a, const void *b) {
+    const RigSm *x = a, *y = b;
+    if (x->gpu != y->gpu) return x->gpu < y->gpu ? -1 : 1;
+    return x->i0 < y->i0 ? -1 : x->i0 > y->i0;
+}
+/* Into the targets fx_smooth has set. vc: M, vp and zs of its vertices; D: a direction of the vertices' space to that of P. */
+static void rig_smooth_draw(const float *vc, const float *D, float ox, float oy) {
+    if (!g_rs_sm.n) return;
+    qsort(g_rs_sm.d, (size_t)g_rs_sm.n, sizeof g_rs_sm.d[0], rig_sm_cmp);
+    D3D11_MAPPED_SUBRESOURCE m; const float *M = vc;
+    if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_rs_sm.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    float c[36]; memcpy(c, vc, 96);
+    for (int k = 0; k < 3; k++) memcpy(c + 24 + k * 4, D + k * 3, 12);
+    c[27] = (M[3] + ox * M[15]) / g_fx.cam[0]; c[31] = (M[7] + oy * M[15]) / g_fx.cam[1]; c[35] = M[15];
+    memcpy(m.pData, c, sizeof c); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_rs_sm.cb, 0);
+    if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_rs_sm.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    for (int i = 0; i < g_rs_sm.n; i++) memcpy((char *)m.pData + i * 48, g_rs_sm.d[i].m, 48);
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_rs_sm.vb, 0);
+    ID3D11DeviceContext_IASetInputLayout(ctx, g_rs_sm.il);
+    ID3D11DeviceContext_VSSetShader(ctx, g_rs_sm.vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &g_rs_sm.cb);
+    ID3D11DeviceContext_PSSetShader(ctx, g_rs_sm.ps, NULL, 0);
+    for (int i = 0, e; i < g_rs_sm.n; i = e) {
+        for (e = i + 1; e < g_rs_sm.n && !rig_sm_cmp(&g_rs_sm.d[i], &g_rs_sm.d[e]); e++) {}
+        const RigSm *d = &g_rs_sm.d[i]; const RigGpu *g = *d->gpu;
+        if (!g || !g->vb || !g->ib) continue;
+        ID3D11Buffer *b[2] = { g->vb, g_rs_sm.vb }; UINT st[2] = { 48, 48 }, off[2] = { 0, 0 };
+        ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 2, b, st, off);
+        ID3D11DeviceContext_IASetIndexBuffer(ctx, g->ib, DXGI_FORMAT_R32_UINT, 0);
+        ID3D11DeviceContext_DrawIndexedInstanced(ctx, d->ni, (UINT)(e - i), d->i0, (INT)d->v0, (UINT)i);
+    }
 }
 
 /* The parts of fx_smooth. All read and write g_sm's arrays; the caller has made them large enough. */
@@ -1598,6 +1677,7 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
     ID3D11DeviceContext_OMSetDepthStencilState(ctx, g_sm.ds, 0);
     ID3D11DeviceContext_RSSetState(ctx, g_sm.rs);
     ID3D11DeviceContext_Draw(ctx, (UINT)nt * 3, 0);
+    rig_smooth_draw(vc, j.D, j.ox, j.oy);
     ID3D11ShaderResourceView *none = NULL;
     ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &none);
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
@@ -3426,7 +3506,7 @@ static void fx_on_flip(Surface *s) {
         LOG("[fx] f%u: w of the sampled vertices %.2f to %.2f\n", frame_no, g_fx.wmin, g_fx.wmax);
     }
     g_fx.late_n = g_fx.add_n = 0; g_fx.wmin = g_fx.wmax = 0; g_fx.nl = 0;
-    g_sm.nq = g_sm.nt = g_sm.have = g_sm.skipped = 0;
+    g_sm.nq = g_sm.nt = g_sm.have = g_sm.skipped = g_rs_sm.n = 0;
     g_wt.nq = g_wt.nt = g_wt.have = 0;
     if (g_fx.late_fog) { ID3D11ShaderResourceView *none = NULL; ID3D11DeviceContext_PSSetShaderResources(ctx, 7, 1, &none); g_fx.late_fog = 0; }
     g_fx.persp = g_fx.ortho = g_fx.applied = g_fx.best_nv = g_fx.have_cam = 0;

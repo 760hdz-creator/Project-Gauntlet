@@ -5874,3 +5874,11 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - GT_POWERUPS=7 (test): Invulnerable, switched on.
 - OPEN, older than this: with Invulnerable on, the Wizard has a plain square beside his hand (his glow card gets the chrome texture), also without HD models; HD heroes do not show the chrome at all.
 - His other parts looked at: drawing on its own thread (gpu_thread.c; not beside our gt_verts / gt_strip path), camera modes (branch `cameras`), hotgeom.c (not needed: ours is gt_verts / gt_strip).
+
+## HD items on the graphics card (branch `speed`, 2027-01-01)
+- Same K1 spot as above (490 HD items, 520,000 vertices a frame, 3440x1440, the reporter's settings). Measured on / off inside one run (GT_AB): 35 -> 21.5 ms (items placed by a vertex shader, lists for ray tracing / motion vectors filled for all items at once: rig.h, rig_part, rig_drain), 21 -> 17.2 ms (smooth shading of items, equal ones in one draw: rig_smooth_*). With GT_FG=3: 45 -> 21.3 ms.
+- GT_FG=3 made NO in-between pictures there before: the vertices did not fit IP_BYTES (96 MB). Now an item is one matrix (IpRig, mv_rig_prev): 903 made in 300 frames, none left out. Normal maps are bound in the in-between pictures too (IpOp.x).
+- Only world items of one piece. Heroes, pieces that move (Item.mot), added light, hit flash, F12 reports and GT_FXLOG keep the old path (gpu_rig_ok, flush).
+- make_buffer makes DYNAMIC buffers: Map them; UpdateSubresource is ignored without an error (the items were invisible).
+- Test aids: GT_AB=<mask> (log "[ab]", on / off every 60 frames), GT_OPT=<mask>; 1 items, 2 light sums, 4 smooth shading. out/rig_cmp.py <tag> <tag> compares GT_DET=1 pictures; two runs of one exe already differ in up to 2 % of the pixels (fog noise, flames).
+- Not tested: a real play session, FSR 3 upscaling with it, AMD's own frame generation, other cards than NVIDIA, Linux beyond compiling.

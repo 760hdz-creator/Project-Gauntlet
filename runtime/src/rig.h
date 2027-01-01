@@ -38,6 +38,7 @@ typedef struct {
 } RigJob;
 extern RigJob *g_rig_job;           /* the job of the item being drawn (with g_rig) */
 void rt_vk_rig(const RigRt *r, const RigV *v, uint32_t nv, const uint32_t *idx, uint32_t ni);
+int mv_last(void); int mv_rig_prev(int rec, float m[3][4]);
 void mv_rig(const RigMv *r, const RigV *v, uint32_t nv, const uint32_t *idx, uint32_t ni);
 typedef struct { const float *col, *den, *A, *C; int lit; float top, tone; } RigLight;
 void rig_light(const RigLight *r, int i, float out[4]);      /* an item's colour where the sine of its light is i / 256 */

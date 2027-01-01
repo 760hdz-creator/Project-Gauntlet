@@ -1356,6 +1356,7 @@ static void rig_end(void) {
     if (!g_rig_job->sm && !g_rig_job->rt.on && !g_rig_job->mv.on) g_rg.n--;
     g_rig_job = NULL;
 }
+static void ip_rec_rig(const RigDraw *r, const RigConst *c, uint32_t ni);
 static void rig_draw(uint32_t ni) {
     const RigDraw *r = g_rig; RigGpu *g = *r->gpu;
     if (!g) {
@@ -1382,6 +1383,7 @@ static void rig_draw(uint32_t ni) {
     DC_RAW(IASetVertexBuffers, 0, 1, &g->vb, &stride, &zero);
     DC_RAW(IASetIndexBuffer, g->ib, DXGI_FORMAT_R32_UINT, 0);
     ID3D11DeviceContext_DrawIndexed(ctx, ni, r->i0, (INT)r->v0);
+    ip_rec_rig(r, &c, ni);
 }
 
 static const char *sm_vs_src =
@@ -6777,11 +6779,15 @@ typedef struct {
     UINT first; INT base; uint32_t ni, nv;
     ID3D11PixelShader *ps; ID3D11ShaderResourceView *srv[4]; ID3D11SamplerState *smp[4];
     void *bs, *ds, *rs; uint32_t blend_color; UINT sref; int vc, pc;
+    ID3D11ShaderResourceView *x[2]; int rig;                   /* normal and roughness map of an HD model; rig: an item (g_ip.rig) + 1 */
     uint32_t own;                                              /* srv[k] this draw holds a reference of (bits) */
     uint32_t flags, ccol, ch, cv, cz, zfmt;                    /* a clear: the registers it read */
 } IpOp;                                                        /* draws of one state in a row are one */
 typedef struct { Surface *rt; int persp, mv0; INT base; uint32_t nv; } IpStrip;   /* the vertices of each of the game's draws, for ip_prev */
+typedef struct { RigConst c; float pm[3][4]; void **gpu; uint32_t v0, i0; int rec; Surface *rt; } IpRig;   /* an item: its matrix here (c.M) and in the last frame */
+#define IP_MAX_RIG 4096
 static struct {
+    IpRig rig[IP_MAX_RIG]; uint32_t nrig;
     int rec, over, failed, frames, made, skipped, cuts, multi, same, shown;
     ID3D11Buffer *vb, *ib, *pb; IpStrip *st; uint32_t nst; ID3D11VertexShader *vs; ID3D11InputLayout *il;
     UINT src0, dst0, isrc0, idst0;                             /* the ring from src0 to vbuf_pos goes to dst0; the same for the indices */
@@ -6886,13 +6892,15 @@ static void ip_rec_core(Surface *rt, int topo, const KVertex *v, uint32_t nv, ui
     if (!g_ip.nvc || memcmp(&g_ip.vc[g_ip.nvc - 1], vc, sizeof *vc)) g_ip.vc[g_ip.nvc++] = *vc;
     if (!g_ip.npc || memcmp(&g_ip.pc[g_ip.npc - 1], pc, sizeof *pc)) g_ip.pc[g_ip.npc++] = *pc;
     IpOp *o = g_ip.n ? &g_ip.op[g_ip.n - 1] : NULL;
-    if (o && !o->clear && o->rt == rt && o->has_z == has_z && o->has_mat == has_mat && o->topo == topo && o->ps == ps && o->bs == bs && o->ds == ds && o->rs == rs &&
+    ID3D11ShaderResourceView *x[2] = { hdm_tex && hdm_nrm ? hdm_nrm->srv : NULL, hdm_tex && hdm_orm ? hdm_orm->srv : NULL };
+    if (o && !o->clear && !o->rig && o->x[0] == x[0] && o->x[1] == x[1] && o->rt == rt && o->has_z == has_z && o->has_mat == has_mat && o->topo == topo && o->ps == ps && o->bs == bs && o->ds == ds && o->rs == rs &&
         o->blend_color == blend_color && o->sref == sref && o->vc == (int)g_ip.nvc - 1 && o->pc == (int)g_ip.npc - 1 && o->base == delta && o->first + o->ni == first + (UINT)id &&
         !memcmp(o->srv, srv, sizeof o->srv) && !memcmp(o->smp, smp, sizeof o->smp)) { o->ni += ni; o->nv += nv; return; }
     o = &g_ip.op[g_ip.n++];
     o->rt = rt; o->clear = 0; o->has_z = has_z; o->has_mat = has_mat; o->topo = topo;
     o->first = first + (UINT)id; o->base = delta; o->ni = ni; o->nv = nv;
     o->ps = ps; o->bs = bs; o->ds = ds; o->rs = rs; o->blend_color = blend_color; o->sref = sref;
+    o->x[0] = x[0]; o->x[1] = x[1]; o->rig = 0;
     static ID3D11ShaderResourceView *held[4];                 /* a reference for each run of draws with the same texture, not for each draw */
     if (g_ip.n == 1 || !g_ip.nref) { memset(held, 0, sizeof held); g_ip.nref = 1; }
     o->own = 0;
@@ -6906,6 +6914,17 @@ static void ip_rec_draw(int topo, const KVertex *v, uint32_t nv, uint32_t ni, UI
     if (!g_ip.rec) return;
     ip_rec_core(cur_rt, topo, v, nv, ni, first, base, mv0, dc.dsv != NULL, dc.rt[1] != NULL, dc.ps, dc.srv, dc.smp, dc.bs, dc.blend_color,
                 dc.ds, dc.sref, dc.rs, &dc.vc, &dc.pc);
+}
+static void ip_rec_rig(const RigDraw *r, const RigConst *c, uint32_t ni) {
+    if (!g_ip.rec || g_ip.over || cur_rt->w != 640 || cur_rt->h != 480) return;
+    if (g_ip.nrig == IP_MAX_RIG) { g_ip.over = 1; return; }
+    uint32_t n = g_ip.n; if (n) g_ip.op[n - 1].rig |= 1 << 30;      /* ip_rec_core: never with the draw before it */
+    ip_rec_core(cur_rt, KTOPO_TRIS, NULL, 0, ni, 0, (INT)(vbuf_pos / sizeof(KVertex)), -1, dc.dsv != NULL, dc.rt[1] != NULL, dc.ps, dc.srv, dc.smp, dc.bs, dc.blend_color, dc.ds, dc.sref, dc.rs, &dc.vc, &dc.pc);
+    if (n) g_ip.op[n - 1].rig &= ~(1 << 30);
+    if (g_ip.over || g_ip.n == n) return;
+    IpRig *q = &g_ip.rig[g_ip.nrig++];
+    q->c = *c; q->gpu = r->gpu; q->v0 = r->v0; q->i0 = r->i0; q->rec = ip_mv0 >= 0 ? mv_last() : -1; q->rt = cur_rt;
+    g_ip.op[g_ip.n - 1].rig = (int)g_ip.nrig;
 }
 static void ip_rec_stain(Surface *rt, const KVertex *v, uint32_t nv, uint32_t ni, UINT first, INT base, const VSConst *vc,
                          ID3D11PixelShader *ps, void *bs, void *ds, void *rs) {
@@ -6985,6 +7004,12 @@ static int ip_prev(Surface *s) {
         if (lg < 0) lg = getenv("GT_IPLOG") != NULL;
         if (lg && same) LOG("[ip] f%u: the real frame again (last frame %d, %u of %u vertices matched, camera move %.2f turn %.2f)\n", frame_no, hist, nm, nv,
                             g_mv.st.cam_move, g_mv.st.cam_turn);
+    }
+    for (uint32_t i = 0; i < g_ip.nrig; i++) {
+        IpRig *q = &g_ip.rig[i]; const float *A = j.A;
+        if (same) memcpy(q->pm, q->c.M, sizeof q->pm);
+        else if (!mv_rig_prev(q->rec, q->pm)) for (int k = 0; k < 3; k++) for (int c = 0; c < 4; c++)
+            q->pm[k][c] = A[k * 3] * q->c.M[0][c] + A[k * 3 + 1] * q->c.M[1][c] + A[k * 3 + 2] * q->c.M[2][c] + (c == 3 ? j.b[k] : 0);
     }
     if (!top) return 0;
     if (same && g_ip.multi && !same_env) return 1;             /* ip_on_flip shows the real frame itself */
@@ -7144,6 +7169,21 @@ static int ip_draw_frame(Surface *s, float t, ID3D11RenderTargetView *out) {
         }
         if (!last || last->ds != o->ds || last->sref != o->sref) ID3D11DeviceContext_OMSetDepthStencilState(ctx, (ID3D11DepthStencilState *)o->ds, o->sref);
         if (!last || last->rs != o->rs) ID3D11DeviceContext_RSSetState(ctx, (ID3D11RasterizerState *)o->rs);
+        if (o->x[0]) ID3D11DeviceContext_PSSetShaderResources(ctx, 11, 2, (ID3D11ShaderResourceView *const *)o->x);
+        if (o->rig) {
+            const IpRig *q = &g_ip.rig[o->rig - 1]; const RigGpu *g = *q->gpu; RigConst c = q->c; D3D11_MAPPED_SUBRESOURCE m; UINT stride = 48, zero = 0;
+            last = o; bound = 0;
+            for (int k = 0; k < 3; k++) for (int e = 0; e < 4; e++) c.M[k][e] = q->pm[k][e] + tc[0] * (q->c.M[k][e] - q->pm[k][e]);
+            if (!g || !g->vb || !g->ib || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_rg.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) continue;
+            memcpy(m.pData, &c, sizeof c); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_rg.cb, 0);
+            ID3D11DeviceContext_IASetInputLayout(ctx, g_rg.il);
+            ID3D11DeviceContext_VSSetShader(ctx, g_rg.vs, NULL, 0);
+            ID3D11DeviceContext_VSSetConstantBuffers(ctx, 1, 1, &g_rg.cb);
+            ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 1, &g->vb, &stride, &zero);
+            ID3D11DeviceContext_IASetIndexBuffer(ctx, g->ib, DXGI_FORMAT_R32_UINT, 0);
+            ID3D11DeviceContext_DrawIndexed(ctx, o->ni, q->i0, (INT)q->v0);
+            continue;
+        }
         int st = o->ps == stain_ps && has_z;                  /* smoke reads the depth: ours, not the real frame's */
         if (st) { ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &g_ip.s.rtv, g_ip.z.dsv_ro); ID3D11DeviceContext_PSSetShaderResources(ctx, 1, 1, &g_ip.z.srv); }
         ID3D11DeviceContext_DrawIndexed(ctx, o->ni, o->first, o->base);
@@ -7247,7 +7287,7 @@ static void ip_on_flip(Surface *s) {
         }
     }
     /* the next frame */
-    g_ip.n = g_ip.nvc = g_ip.npc = 0; g_ip.over = 0; g_ip.ready = g_ip.nref = 0; g_ip.nst = 0; g_ip.dst0 = g_ip.idst0 = 0; g_ip.src0 = vbuf_pos; g_ip.isrc0 = ibuf_pos;
+    g_ip.n = g_ip.nvc = g_ip.npc = 0; g_ip.over = 0; g_ip.ready = g_ip.nref = 0; g_ip.nrig = 0, g_ip.nst = 0; g_ip.dst0 = g_ip.idst0 = 0; g_ip.src0 = vbuf_pos; g_ip.isrc0 = ibuf_pos;
     {   /* GT_FG=3 needs a screen faster than 72 Hz: at 60 every picture would be ours, a frame late */
         static int hz, tick;
         if (tick++ % 120 == 0) hz = display_hz();
@@ -7852,7 +7892,7 @@ static void hdm_draw_impl(const uint32_t *kreg, void *tex, void *nrm, void *orm,
 }
 int gpu_rig_ok(const uint32_t *k) {
     const float *c = (const float *)&k[K_COMPOSITE >> 2];
-    return !g_ip.rec && !bug_rec && !g_mv.hud_on && !g_fx.applied && !g_fx.log && rig_init() && (k[K_DEPTH_TEST_EN >> 2] & 1) && (k[K_DEPTH_MASK >> 2] & 1) &&
+    return !bug_rec && !g_mv.hud_on && !g_fx.applied && !g_fx.log && rig_init() && (k[K_DEPTH_TEST_EN >> 2] & 1) && (k[K_DEPTH_MASK >> 2] & 1) &&
            (k[K_COLOR_MASK >> 2] & 0x010101) == 0x010101 && !((k[K_BLEND_EN >> 2] & 1) && k[K_BLEND_DFACTOR >> 2] == 1) && c[12] * c[12] + c[13] * c[13] + c[14] * c[14] > 1e-12f;
 }
 void gpu_par_locked(void (*fn)(void *, int, int), void *arg, int parts) {     /* for hdmesh.c */

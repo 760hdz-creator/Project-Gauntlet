@@ -20,7 +20,8 @@
 #define MAX_I (1u << 20)
 #define MAX_D (1u << 15)
 #define HASH (1u << 15)
-typedef struct { uint64_t key; uint32_t v0, nv, i0, ni; float mean[3]; int next, used, zwrite; ID3D11ShaderResourceView *cut; } Rec;
+typedef struct { uint64_t key; uint32_t v0, nv, i0, ni; float mean[3]; int next, used, zwrite; ID3D11ShaderResourceView *cut;
+    int rig; float m[3][4], pm[3][4]; } Rec;      /* rig: an item of rig.h, its matrix here and in the last frame (1 its partner's, 2 the camera move only) */
 typedef struct { float h[4], p[3], uv[2]; } Vtx;           /* position (x * w, y * w, z, w) in guest pixels, last frame's (x * w, y * w, w) */
 typedef struct {
     Rec *r; float (*q)[3]; float (*h)[4]; float (*uv)[2]; float (*pq)[4]; uint32_t *idx;
@@ -54,7 +55,9 @@ static uint64_t mix(uint64_t h, uint32_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ul
 int mv_add(const MvDraw *d) {
     Frame *f = &F[cur];
     if (failed || !frame_init(f)) return -1;
-    if (f->n == MAX_D || f->nv + d->nv > MAX_V || f->ni + d->ni > MAX_I || !d->nv) { f->dropped++; return -1; }
+    /* for our in-between frames an item is its matrix; of its vertices only the first is kept, for the search */
+    const int few = g_rig_job && light; const uint32_t keep = few ? 1 : d->nv, keep_i = few ? 0 : d->ni;
+    if (f->n == MAX_D || f->nv + keep > MAX_V || f->ni + keep_i > MAX_I || !d->nv) { f->dropped++; return -1; }
     Rec *r = &f->r[f->n];
     const float *M = d->M;
     const float x0 = M[0] + d->ox * M[12], x1 = M[1] + d->ox * M[13], x2 = M[2] + d->ox * M[14], x3 = M[3] + d->ox * M[15];
@@ -67,8 +70,11 @@ int mv_add(const MvDraw *d) {
         const HVert *hv = g_rig->v + g_rig->v0; const float *c = g_rig->mean;
         for (uint32_t i = 0; i < d->nv; i += step) { uint32_t a, b; memcpy(&a, &hv[i].uv[0], 4); memcpy(&b, &hv[i].uv[1], 4); key = mix(mix(key, a), b); }
         for (int k = 0; k < 3; k++) { const float *t = g_rig->m[k]; m[k] = (t[0] * c[0] + t[1] * c[1] + t[2] * c[2] + t[3]) * (float)d->nv; }
+        if (few) { rig = NULL; memcpy(f->q[f->nv], d->pos, 12); }
+        else {
         rig->on = 1; rig->q = f->q + f->nv; rig->h = light ? NULL : f->h + f->nv; rig->uv = f->uv + f->nv; rig->idx = f->idx + f->ni; memcpy(rig->T, d->T, sizeof rig->T);
         const float mm[4][4] = { { x0, x1, x2, x3 }, { y0, y1, y2, y3 }, { M[8], M[9], M[10], M[11] }, { M[12], M[13], M[14], M[15] } }; memcpy(rig->m, mm, sizeof mm);
+        }
     } else for (uint32_t i = 0; i < d->nv; i++) {
         const float *q = (const float *)((const char *)d->pos + (size_t)i * d->stride), *t = (const float *)((const char *)d->uv + (size_t)i * d->stride);
         float *h = f->h[f->nv + i], *o = f->q[f->nv + i], *u = f->uv[f->nv + i];
@@ -83,14 +89,15 @@ int mv_add(const MvDraw *d) {
         u[1] = d->T[4] * t[0] + d->T[5] * t[1] + d->T[6] * t[2] + d->T[7] * t[3];
     }
     for (int k = 0; k < 3; k++) r->mean[k] = m[k] / d->nv;
+    r->rig = g_rig_job != NULL; if (r->rig) memcpy(r->m, g_rig->m, sizeof r->m);
     if (!light && !rig) memcpy(f->idx + f->ni, d->idx, (size_t)d->ni * 4);
-    r->key = key; r->v0 = f->nv; r->nv = d->nv; r->i0 = f->ni; r->ni = d->ni; r->used = 0; r->zwrite = d->zwrite;
+    r->key = key; r->v0 = f->nv; r->nv = keep; r->i0 = f->ni; r->ni = keep_i; r->used = 0; r->zwrite = d->zwrite;
     r->cut = light ? NULL : d->cut;
     if (r->cut) ID3D11ShaderResourceView_AddRef(r->cut);
     uint32_t b = (uint32_t)(key & (HASH - 1));
     r->next = f->head[b]; f->head[b] = (int)f->n;
     if (d->zwrite && d->nv > f->best) { f->best = d->nv; memcpy(f->M, M, sizeof f->M); f->ox = d->ox; f->oy = d->oy; }
-    f->n++; f->nv += d->nv; f->ni += d->ni;
+    f->n++; f->nv += keep; f->ni += keep_i;
     return (int)r->v0;
 }
 
@@ -104,6 +111,14 @@ void mv_rig(const RigMv *r, const RigV *v, uint32_t nv, const uint32_t *idx, uin
         for (int k = 0; k < 2; k++) r->uv[i][k] = r->T[k * 4] * t[0] + r->T[k * 4 + 1] * t[1] + r->T[k * 4 + 2] * t[2] + r->T[k * 4 + 3] * t[3];
     }
     if (r->h) memcpy(r->idx, idx, (size_t)ni * 4);
+}
+
+int mv_last(void) { return (int)F[cur].n - 1; }
+/* After mv_match: the item's matrix in the last frame. rec: mv_last after its mv_add. */
+int mv_rig_prev(int rec, float m[3][4]) {
+    const Frame *f = &F[cur];
+    if (!f->hist || rec < 0 || (uint32_t)rec >= f->n || !f->r[rec].rig) return 0;
+    memcpy(m, f->r[rec].pm, 48); return 1;
 }
 
 static const char *vs_src =
@@ -250,6 +265,10 @@ int mv_match(ID3D11Device *dev, ID3D11DeviceContext *ctx, const MvView *v, ID3DB
                 if (best && bd > far2 && !(follow < o->n && best == &o->r[follow])) best = NULL;
             }
             follow = best ? (uint32_t)(best - o->r) + 1 : follow + 1;
+            if (r->rig) {
+                if (best && best->rig) { memcpy(r->pm, best->m, sizeof r->pm); r->rig = 1; }
+                else { r->rig = 2; for (int k = 0; k < 3; k++) for (int c = 0; c < 4; c++) r->pm[k][c] = A[k * 3] * r->m[0][c] + A[k * 3 + 1] * r->m[1][c] + A[k * 3 + 2] * r->m[2][c] + (c == 3 ? b[k] : 0); }
+            }
             if (best) { best->used = 1; st->matched++; if (bd < 1e-4f) st->agree++; }
             {   /* GT_MVHIST=1: how far the partners of moving strips are from where the camera move puts them (world units), every 600 frames */
                 static int on = -1; static uint32_t hb[9], calls; static const float lim[8] = {0.05f, 0.1f, 0.25f, 0.5f, 1, 1.5f, 2, 3};

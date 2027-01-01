@@ -2880,7 +2880,9 @@ static void wx_draw(GoreBatch *b) {
     if (lg && frame_no % 300 == 11) LOG("[weather] f%u: %d drawn of kind %d, flash %.2f\n", frame_no, n, weather_kind(), fl);
 }
 
-static void gore_draw_stains(void) {
+/* what: 1 = the blood on the floor, 2 = what is in the air (drops, weather), 3 = both. The floor goes in before the first flame,
+ * the air after the last 3D draw: monsters drawn after the flame would cover the rain in front of them. */
+static void gore_draw_stains(int what) {
     stain_epoch_check();
     gore_cap_end();
     if ((!gore_any() && !weather_kind()) || !g_st.rt || !g_st.zs_s || stain_failed) return;
@@ -2918,15 +2920,15 @@ static void gore_draw_stains(void) {
     gore_camera(R, T);
     static KVertex v[GORE_MAXV + (DROP_MAX + WX_MAX + 1) * 4]; static uint32_t idx[(GORE_MAXV + (DROP_MAX + WX_MAX + 1) * 4) * 3 / 2];
     GoreBatch gb = { v, idx, 0, 0, R, T };
-    for (int i = 0; i < g_stain_n; i++) {   /* a pool: there at once, then it spreads slowly */
+    if (what & 1) for (int i = 0; i < g_stain_n; i++) {   /* a pool: there at once, then it spreads slowly */
         float age = (float)(g_gore_t - g_stain[i].t0), k = age < 0.25f ? age / 0.25f : 1, g = age < 4 ? 1 - age / 4 : 0;
         gore_mark(&gb, &g_stain[i], g_fit_p[i], g_stain[i].size * (0.35f + 0.65f * (1 - g * g * g)), k, 0, 0.11f);
     }
-    for (int i = 0; i < g_spot_n; i++) {
+    if (what & 1) for (int i = 0; i < g_spot_n; i++) {
         double left = SPOT_LIFE - (g_gore_t - g_spot[i].t0);
         if (left > 0) gore_mark(&gb, &g_spot[i], g_fit_s[i], g_spot[i].size, left < 6 ? (float)(left / 6) : 1, 1, 0.14f);
     }
-    for (int i = 0; i < DROP_MAX; i++) {    /* in the air: a quad that faces the camera, stretched along the flight */
+    if (what & 2) for (int i = 0; i < DROP_MAX; i++) {    /* in the air: a quad that faces the camera, stretched along the flight */
         if (!g_drop[i].land) continue;
         float t = (float)(g_gore_t - g_drop[i].t0), w[3], u[3], c[3], d[3], q[4][3];
         for (int k = 0; k < 3; k++) { w[k] = g_drop[i].p[k] + g_drop[i].v[k] * t - T[k]; u[k] = g_drop[i].v[k]; }
@@ -2940,7 +2942,7 @@ static void gore_draw_stains(void) {
         }
         gore_quad(&gb, g_drop[i].fluid, 1, 1, g_drop[i].seed, 2, NULL, q, 1, 0);
     }
-    wx_draw(&gb);
+    if (what & 2) wx_draw(&gb);
     uint32_t nv = gb.nv, ni = gb.ni;
     if (!ni) return;
     VSConst vc; memset(&vc, 0, sizeof vc);
@@ -2988,7 +2990,19 @@ static void stain_test(void) {
 
 /* per draw (before the effects pass hook): keep the projection of the frame's biggest depth-writing 3D draw; at the first 2D draw after the 3D
  * scene, draw the stains. Returns 1 when the render targets were changed (the caller binds its own again). */
-static int gore_on_draw(uint32_t nv) {
+/* Is this draw a piece of the level? Heroes, monsters, things and sprites are small; 12 units is twice a troll. */
+static float g_gore_ext[3];      /* its size, for the log */
+static int gore_level_draw(const KVertex *v, uint32_t nv) {
+    if (g_hdm_vn) return 0;
+    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    for (uint32_t i = 0; i < nv; i++) for (int k = 0; k < 3; k++) { float x = v[i].a[0][k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
+    for (int k = 0; k < 3; k++) g_gore_ext[k] = hi[k] - lo[k];
+    { static int lg = -1; static float big; if (lg < 0) lg = getenv("GT_GORELOG") != NULL;   /* how near the small things come to the limit */
+      float m = fmaxf(g_gore_ext[0], fmaxf(g_gore_ext[1], g_gore_ext[2]));
+      if (lg && m <= 12 && m > big + 0.25f) { big = m; LOG("[gore] f%u biggest small draw after the flames: %.1f %.1f %.1f, %u vertices\n", frame_no, g_gore_ext[0], g_gore_ext[1], g_gore_ext[2], nv); } }
+    return hi[0] - lo[0] > 12 || hi[1] - lo[1] > 12 || hi[2] - lo[2] > 12;
+}
+static int gore_on_draw(const KVertex *v, uint32_t nv) {
     if (!gore_any() && !weather_kind()) return 0;
     if (g_st.frame != frame_no) { g_st.frame = frame_no; g_st.persp = 0; g_st.done = 0; g_st.best_nv = 0; }
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480) return 0;
@@ -3000,11 +3014,17 @@ static int gore_on_draw(uint32_t nv) {
          * painted over: from then on that level gets them at the end of the frame (flip_impl). */
         extern int g_item_draw;      /* hditems.h: a world item and its glint come anywhere among the solid things: they say nothing about the order */
         if (!g_item_draw) {   extern int g_level_epoch; int zw = (KREG(K_DEPTH_TEST_EN) & 1) && (KREG(K_DEPTH_MASK) & 1);
+            /* Only the level itself paints over the stains. Monsters and sprites come after the first flame in every level: any of them
+             * used to put the blood at the end for the rest of the level, over the fire (GitHub #23). GT_STAINLATE=1: as it was. */
+            static int old = -1; if (old < 0) old = getenv("GT_STAINLATE") != NULL;
+            if (zw && g_st.done == 2 && g_st.no_early != g_level_epoch + 1 && !old && !gore_level_draw(v, nv)) zw = 0;
+            if (g_st.done == 2 && zw && getenv("GT_GORELOG") && g_st.no_early != g_level_epoch + 1)
+                LOG("[gore] f%u LATE from now on: draw %d after the stains (at %d) writes depth, size %.1f %.1f %.1f, %u vertices, blend %X %X/%X, picture %08X\n", frame_no, g_st.persp, g_st.at, g_gore_ext[0], g_gore_ext[1], g_gore_ext[2], nv, KREG(K_BLEND_EN), KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), KREG(K_TEX_OFFSET(0)));
             if (g_st.done == 2 && zw) g_st.no_early = g_level_epoch + 1;
             if (!g_st.done && cur_zs && !zw && (KREG(K_BLEND_EN) & 1) && KREG(K_BLEND_DFACTOR) == 1 && g_st.no_early != g_level_epoch + 1 &&
                 g_st.persp >= 8 && g_st.best_nv && cur_rt == g_st.rt) {
                 g_st.done = 2; g_st.at = g_st.persp; g_st.nv2d = 0;
-                gore_draw_stains();
+                gore_draw_stains(1);
                 g_st.persp++;
                 return 1;
             }
@@ -3036,14 +3056,15 @@ static int gore_on_draw(uint32_t nv) {
     { static int lg = -1; if (lg < 0) lg = getenv("GT_GORELOG") != NULL;
       if (lg && frame_no % 300 == 7 && !g_st.done) LOG("[gore] f%u 2D draw: persp %d best %d rt %p/%p %dx%d lit %d applied %d\n", frame_no, g_st.persp, g_st.best_nv,
                                                      (void *)cur_rt, (void *)g_st.rt, cur_rt ? cur_rt->w : 0, cur_rt ? cur_rt->h : 0, g_fx.lit, g_fx.applied); }
-    if (g_st.done || g_st.persp < 8 || !g_st.best_nv || cur_rt != g_st.rt) return 0;
+    if (g_st.done == 1 || g_st.persp < 8 || !g_st.best_nv || cur_rt != g_st.rt) return 0;
+    int what = g_st.done == 2 ? 2 : 3;       /* 2: the floor's blood is in already */
     g_st.done = 1; g_st.at = g_st.persp; g_st.nv2d = nv;
     { static int lg2 = -1; static float lm[4]; static uint32_t nl; if (lg2 < 0) lg2 = getenv("GT_GORELOG") != NULL;
       float m4[4] = { g_st.M[0], g_st.M[5], g_st.M[10], g_st.M[11] };
       if (lg2 && nl < 4000 && memcmp(lm, m4, sizeof m4)) { nl++; memcpy(lm, m4, sizeof m4);
           LOG("[gore] f%u stains drawn after %d 3D draws, biggest %d, M %.4g %.4g %.6g %.6g / %.4g %.4g, z first row %.4g %.4g\n", frame_no, g_st.persp, g_st.best_nv,
               m4[0], m4[1], m4[2], m4[3], g_st.M[14], g_st.M[15], g_st.M[8], g_st.M[9]); } }
-    gore_draw_stains();
+    gore_draw_stains(what);
     return 1;
 }
 
@@ -5373,7 +5394,7 @@ static void draw_impl(int topo, const KVertex *v, uint32_t nv, const uint32_t *i
     if (again.ok && again.gen == g_kreg_gen && again.frame == frame_no && again.dgen == dc_gen && dc.gen == dc_gen && again.rs == g_rs_gen && topo == KTOPO_TRIS && ni && !bug_rec) {
         ip_mv0 = -1;
         scene_cnt++;
-        int ch = up_before(0) | gore_on_draw(nv) | fx_on_draw(v, nv) | up_before(1) | mv_on_draw();
+        int ch = up_before(0) | gore_on_draw(v, nv) | fx_on_draw(v, nv) | up_before(1) | mv_on_draw();
         if (!ch && again.dgen == dc_gen) {
             TexEntry *t = again.t; UINT first; INT base;
             st_again++;
@@ -5493,7 +5514,7 @@ static void draw_state(int topo, const KVertex *v, uint32_t nv, const uint32_t *
     if (hooks > 1) { dc_gen++; bind_targets(); }
     if (!hooks) {
         if (up_before(0)) { dc_gen++; bind_targets(); }
-        if (gore_on_draw(nv)) { dc_gen++; bind_targets(); }
+        if (gore_on_draw(v, nv)) { dc_gen++; bind_targets(); }
         if (fx_on_draw(v, nv)) { dc_gen++; bind_targets(); }
         if (up_before(1)) { dc_gen++; bind_targets(); }
         if (mv_on_draw()) { dc_gen++; bind_targets(); }
@@ -7297,7 +7318,7 @@ static void flip_impl(uint32_t addr) {
     { static int lg3 = -1; if (lg3 < 0) lg3 = getenv("GT_GORELOG") != NULL;
       if (lg3 && frame_no % 10 == 0 && gore_any()) LOG("[gore] f%u: %d stains, %d spots, %d drops, done %d after %d of %d 3D draws (2D draw of %u vertices), biggest %d, same target %d, eye %.1f %.1f %.1f\n", frame_no, g_stain_n, g_spot_n, g_drop_live,
           g_st.done, g_st.at, g_st.persp, g_st.nv2d, g_st.best_nv, scene == g_st.rt, stain_f32(0xBEB614u), stain_f32(0xBEB618u), stain_f32(0xBEB61Cu)); }
-    if ((gore_any() || weather_kind()) && !g_st.done && g_st.frame + 1 == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { g_st.done = 1; gore_draw_stains(); }
+    if ((gore_any() || weather_kind()) && g_st.done != 1 && g_st.frame + 1 == frame_no && g_st.persp >= 8 && g_st.best_nv && scene == g_st.rt) { int what = g_st.done == 2 ? 2 : 3; g_st.done = 1; gore_draw_stains(what); }
     fx_on_flip(scene);
     up_on_flip();
     mv_on_flip(s);

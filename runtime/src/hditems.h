@@ -266,6 +266,13 @@ static int item_end(void) {
             e->mv[r * 4 + 3] = RDF32(V + r * 16) * p[0] + RDF32(V + r * 16 + 4) * (p[1] + g_it_now->y * k) + RDF32(V + r * 16 + 8) * p[2] + RDF32(V + r * 16 + 12);
         }
         d = d > 0.01f ? 1 - (RDF32(s + 0x68u) - RDF32(0xBEB258u)) / d : 0;
+        if (g_it_log) {      /* how far each effect came before its slot went to another one or ended */
+            static struct { const Item *it; float age, life; unsigned f, f0; } sl[64]; unsigned f = gt_frame_no();
+            for (int i = 0; i < 64; i++) if (sl[i].it && (f > sl[i].f + 2 || (i == g_it_slot && (sl[i].it != g_it_now || d < sl[i].age - 0.05f)))) {
+                LOG("[burst] f%u %s slot %d ended at age %.2f of 1 (life %.2f s, shown %u frames)\n", f, sl[i].it->obj, i, sl[i].age, sl[i].life, sl[i].f - sl[i].f0 + 1); sl[i].it = NULL; }
+            if (g_it_slot >= 0 && g_it_slot < 64) { if (!sl[g_it_slot].it) { sl[g_it_slot].f0 = f; LOG("[burst] f%u %s slot %d begins, %u slots in use\n", f, g_it_now->obj, g_it_slot, RD32(0xBAE838u)); }
+                sl[g_it_slot].it = g_it_now; sl[g_it_slot].age = d; sl[g_it_slot].life = RDF32(s + 0x6Cu); sl[g_it_slot].f = f; }
+        }
         e->gait = d < 0 ? 0 : d > 1 ? 1 : d; e->tag = 1u << 31 | (uint32_t)g_it_slot << 20 | (gt_frame_no() & 0xFFFFFu);
     }
     if (g_it_now->anim == 2) {      /* only its place counts, not how the game turns it; the light is turned back the same way */

@@ -52,6 +52,7 @@
 #include "kelvin.h"
 #include "hdmesh.h"
 #include "hdstatus.h"
+unsigned gt_frame_no(void);
 
 #define MAXB 64            /* bones in a mesh */
 #define MAXOBJ 96          /* objects in a body bank */
@@ -481,10 +482,11 @@ static void gp_map(GP *p, int n) {
 }
 
 /* FLUSH: every bone's matrix. A bone the traversal did not reach takes its parent's (rigid to it). */
-static void post_flush(int n) {
+static void post_flush(int n, int why) {
     GP *p = &gp[n];
     Event *e = post(EV_FLUSH);
     if (!e) return;
+    e->tag = (uint32_t)why << 24 | (uint32_t)(p->parts & 255) << 8 | (uint32_t)(p->nparts & 255);
     e->pl = (uint8_t)n; e->m = p->m; e->blk = (uint8_t)(blk_n++ % PN); e->gait = p->gait * g_gait;
     for (int i = 0; i < 12; i++) blkv[e->blk][i] = RDF32(0xB885A0u + i * 4);
     for (int b = 0; b < p->m->nb; b++) {
@@ -502,6 +504,7 @@ void hdm_traverse(int on) {
     if (g_rb_fast || !enabled()) return;
     if (on) {
         g_trav = 1; g_any = 0; g_travs++;
+        { static int tt = -1; if (tt < 0) tt = getenv("GT_TRAILTEST") != NULL; if (tt && RD32(0xBB4F60u + 0xE8u)) WR32(0xBB4F60u + 0x968u, 1); }   /* test aid: the weapon's trail on every attack */
         for (int n = 0; n < NPL; n++) {
             GP *p = &gp[n];
             uint32_t midx = RD32(0xBB4F60u + (uint32_t)n * 0x6140u + 0x958u);
@@ -526,7 +529,12 @@ void hdm_traverse(int on) {
     }
     g_trav = 0;
     if (!g_any) return;
-    for (int n = 0; n < NPL; n++) if (gp[n].m && gp[n].mapped && gp[n].seen && !gp[n].done) post_flush(n);
+    /* A mesh that went before the last part (a weapon's trail, a spell): the parts after it must not stay for the next frame, their state
+     * names the other one of the game's two pictures and the body was drawn into that one, unseen. And had the first parts no draws (culled), it goes now. */
+    for (int n = 0; n < NPL; n++) if (gp[n].m && gp[n].mapped && gp[n].seen && gp[n].done) post_flush(n, 'L');
+    if (g_log) for (int n = 0; n < NPL; n++) if (gp[n].m && gp[n].mapped) { static int pw[NPL]; GP *p = &gp[n]; int k = (p->parts << 1) | !p->seen;
+        if (k != pw[n] && (p->parts != p->nparts)) { static int said; if (said++ < 1500) LOG("[hdmparts] f%u p%d parts %d (before %d), bones placed %d, done %d\n", gt_frame_no(), n, p->parts, p->nparts, __builtin_popcountll(p->seen), p->done); } pw[n] = k; }
+    for (int n = 0; n < NPL; n++) if (gp[n].m && gp[n].mapped && gp[n].seen && !gp[n].done) post_flush(n, 'e');
 }
 
 void hdm_node(uint32_t node) {
@@ -576,7 +584,7 @@ void hdm_anim(uint32_t atree) {
             const char *q = (const char *)g_mem + tab + (uint32_t)i * 0x30u;
             /* at full stick the game goes over to RUN after the first step, so it counts most; milder there, it is still a run */
             if (!strcmp(q, "WALK1") || !strcmp(q, "WALK2")) w = 1; else if (!strcmp(q, "RUN1") || !strcmp(q, "RUN2")) w = 0.7f;
-            if (g_log && i != p->seq) { LOG("[hdmodel] p%d: sequence %.31s%s\n", n, q, w > 0 ? ", softer legs" : ""); p->seq = i; }
+            if (g_log && i != p->seq) { LOG("[hdmodel] f%u p%d: sequence %.31s%s\n", gt_frame_no(), n, q, w > 0 ? ", softer legs" : ""); p->seq = i; }
         }
         p->walk = w;
         return;
@@ -611,11 +619,11 @@ void hdm_part_begin(X86Context *c) {
         for (int k = 0; k < NPL; k++) {
             GP *p = &gp[k];
             if (!p->m || !p->mapped || !p->parts || p->done || (p->parts < p->nparts && (!see || p->fade)) || in_tree(p, node)) continue;
-            post_flush(k); p->done = 1;
+            post_flush(k, p->parts < p->nparts ? 's' : 'p'); p->done = 1;
         }
     if (b < 0 || !(gp[n].seen >> b & 1)) {
         if (!g_trav)   /* the sorted pass: another object ends a player's run of see-through parts */
-            for (int k = 0; k < NPL; k++) if (gp[k].sorted) { post_flush(k); gp[k].sorted = 0; }
+            for (int k = 0; k < NPL; k++) if (gp[k].sorted) { post_flush(k, 'S'); gp[k].sorted = 0; }
         return;
     }
     Event *e = post(EV_BEGIN);
@@ -648,7 +656,8 @@ void hdm_part_end(X86Context *c) {
 typedef struct {
     float col[MAXB][4]; int cnt[MAXB]; float last[MAXB][4]; int has_last[MAXB];
     float L[MAXB][3], A[MAXB][3], C[MAXB][3]; int lit[MAXB];
-    float bias; int pend;
+    float bias; int pend, drawn;         /* drawn: this traversal's mesh is out (hdm_traverse, 'L') */
+    int was_lit[MAXB];
     uint32_t snap[2][0x800]; int have[2]; KVertex tmpl;
     Mesh *sw_m; double sw_x[SW_N][3], sw_v[SW_N][3]; LONGLONG sw_t;   /* hair spring: the masses and their speeds, world space */
 } HP;
@@ -659,6 +668,7 @@ static unsigned stale_flips;
 static uint32_t it_nv;   /* world item: vertices of the game's own draws since its BEGIN */
 static void item_pb_draw(int topo, const KVertex *v, uint32_t nv);
 
+static int fl_src[NPL + 1][2], fl_nd[NPL + 1];   /* GT_HDMLOG: the bone whose draw gave the state, draws taken since the last FLUSH */
 static void hp_reset(HP *h) { memset(h->col, 0, sizeof h->col); memset(h->cnt, 0, sizeof h->cnt); memset(h->lit, 0, sizeof h->lit); h->have[0] = h->have[1] = 0; h->pend = 0; }
 
 void hdm_pb_draw(int topo, const KVertex *v, uint32_t nv) {
@@ -666,7 +676,8 @@ void hdm_pb_draw(int topo, const KVertex *v, uint32_t nv) {
     HP *h = &hp[tag_pl];
     if (!nv) return;
     int pass = (KREG(K_COMB_CONTROL) & 0xFF) >= 2;   /* 1 = the overlay pass of a hit flash / skin effect */
-    if (!h->have[pass]) { memcpy(h->snap[pass], g_kreg, sizeof h->snap[pass]); h->have[pass] = 1; if (!pass) h->tmpl = v[0]; }
+    if (!h->have[pass]) { memcpy(h->snap[pass], g_kreg, sizeof h->snap[pass]); h->have[pass] = 1; if (!pass) h->tmpl = v[0]; fl_src[tag_pl][pass] = tag_bone; }
+    fl_nd[tag_pl]++;
     if (!h->have[0] && pass) h->tmpl = v[0];
     {   /* GT_HFLOG=1 (debug): the coordinates the game's own parts give the second texture */
         static int hl = -1, said; if (hl < 0) hl = getenv("GT_HFLOG") != NULL;
@@ -797,6 +808,19 @@ const float (*g_hdm_vn)[3];
 static void flush(Event *e) {
     HP *h = &hp[e->pl];
     Mesh *m = e->m;
+    if (g_log && e->pl < NPL) {      /* every change of the state a player's mesh is drawn with */
+        static uint32_t was[NPL][8]; static int said; uint32_t *S = h->snap[h->have[0] ? 0 : 1], now[8] = {0};
+        now[0] = (uint32_t)(h->pend << 2 | h->have[1] << 1 | h->have[0]);
+        if (now[0] & 3) { now[1] = S[K_BLEND_EN >> 2]; now[2] = S[K_BLEND_SFACTOR >> 2]; now[3] = S[K_BLEND_DFACTOR >> 2]; now[4] = S[K_DEPTH_MASK >> 2]; now[5] = S[K_DEPTH_TEST_EN >> 2]; }
+        now[6] = (uint32_t)fl_src[e->pl][h->have[0] ? 0 : 1]; now[7] = e->tag;
+        if (memcmp(was[e->pl], now, sizeof now) && said++ < 3000) {
+            float al = 0; int c = 0; for (int b = 0; m && b < m->nb; b++) { al += h->col[b][3]; c += h->cnt[b]; }
+            LOG("[hdmflush] f%u p%d pend/have %X blend %X %X/%X zmask %X ztest %X state from bone %d %s, %d draws, alpha %.2f, why %c parts %u of %u\n", gt_frame_no(), e->pl, now[0], now[1], now[2], now[3], now[4], now[5],
+                (int)now[6], m && now[6] < (uint32_t)m->nb ? m->bones[now[6]].name : "-", fl_nd[e->pl], c ? al / (float)c : -1, (char)(e->tag >> 24 ? e->tag >> 24 : '?'), e->tag >> 8 & 255, e->tag & 255);
+            memcpy(was[e->pl], now, sizeof now);
+        }
+        fl_nd[e->pl] = 0;
+    }
     if (!h->pend || !m || m->state != 1 || (!h->have[0] && !h->have[1])) { hp_reset(h); return; }
     static float it_far = -1; if (it_far < 0) { const char *q = getenv("GT_ITEMLOD"); it_far = q && *q ? (float)atof(q) : 110.0f; }
     int lod = e->pl == NPL ? fabsf(e->mv[11]) > it_far : g_lod;   /* a world item: the light version far away. It was from 45 units on, where the camera usually is: barrel tops flickered between the two */
@@ -809,6 +833,7 @@ static void flush(Event *e) {
             if (f) { fwrite(&m->nb, 4, 1, f); fwrite(m->key, 1, sizeof m->key, f); for (int b = 0; b < m->nb; b++) { fwrite(m->bones[b].name, 1, 16, f); fwrite(m->bones[b].t, 4, 3, f); fwrite(blk[e->blk][b], 4, 12, f); } fclose(f); }
         }
     }
+    h->drawn = 1;
     LARGE_INTEGER ft0; QueryPerformanceCounter(&ft0);
     static float (*out_n)[3];
     if (L->nv > out_cap) { out_cap = L->nv; free(out_v); out_v = malloc(sizeof *out_v * out_cap); free(out_n); out_n = malloc(sizeof *out_n * out_cap); }
@@ -863,6 +888,7 @@ static void flush(Event *e) {
         }
     }
     if (e->gait > 0) gait_bend(m, M, blk[e->blk], e->gait);
+    for (int b = 0; b < m->nb; b++) { if (h->lit[b]) h->was_lit[b] = 1; else if (h->was_lit[b]) h->lit[b] = 1; }   /* a part still to come: its last light, as its last colour */
     for (int k = 0; k < 4; k++) mean[k] = nm ? mean[k] / nm : 1.0f;
     for (int b = 0; b < m->nb; b++) if (!h->cnt[b]) memcpy(col[b], h->has_last[b] ? h->last[b] : mean, sizeof col[b]);
     /* the game's vertex light is ambient + colour x clamp(n . l) per part: the same rule on the mesh's normals, scaled
@@ -945,6 +971,14 @@ static void flush(Event *e) {
             for (int i = 0; i < 0x800; i++) if (h->snap[0][i] != h->snap[1][i]) LOG("[hf]  %04X %08X -> %08X\n", i * 4, h->snap[0][i], h->snap[1][i]);
         }
     }
+    if (g_log && e->pl < NPL) {      /* a body that would not be seen: where it is, how big, how solid */
+        float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}, am = 0, lm = 0; int bad = 0;
+        for (uint32_t i = 0; i < L->nv; i++) { const float *a = out_v[i].a[0]; for (int j = 0; j < 3; j++) { if (!(fabsf(a[j]) < 1e6f)) bad = 1; if (a[j] < lo[j]) lo[j] = a[j]; if (a[j] > hi[j]) hi[j] = a[j]; } am += out_v[i].a[3][3]; lm += out_v[i].a[3][1]; }
+        static uint32_t lastf; static int said; uint32_t f = gt_frame_no(); am /= (float)L->nv; lm /= (float)L->nv;
+        int odd = bad || am < 0.9f || hi[1] - lo[1] < 2 || hi[1] - lo[1] > 20 || hi[0] - lo[0] > 20, gap = lastf && f > lastf + 1;
+        if ((odd || gap || f % 200 == 0) && said++ < 2000) LOG("[hdmbody] f%u p%d %s%s alpha %.2f light %.2f box %.1f %.1f %.1f to %.1f %.1f %.1f, last drawn f%u\n", f, e->pl, odd ? "ODD " : "", gap ? "GAP " : "", am, lm, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], lastf);
+        lastf = f;
+    }
     LARGE_INTEGER ft1; QueryPerformanceCounter(&ft1);
     for (int pass = 0; pass < 2; pass++) {
         if (!h->have[pass]) continue;
@@ -985,7 +1019,8 @@ void hdm_pb_event(uint32_t get) {
         }
         else if (e->type == EV_IBEGIN) { g_hdm_tag = e->it->kind == 6 ? 3 : 2; g_hdm_tone = e->it->tone; hp_reset(&hp[NPL]); it_nv = 0; }
         else if (e->type == EV_IEND) { g_hdm_tag = 0; item_pb_end(e); }
-        else flush(e);
+        else if (e->tag >> 24 == 'L') { HP *h = &hp[e->pl]; if (h->drawn) hp_reset(h); else flush(e); h->drawn = 0; }
+        else { hp[e->pl].drawn = 0; flush(e); }
     }
     g_hdm_next = q_head != q_tail ? q[q_head % QN].addr : 0xFFFFFFFFu;
 }

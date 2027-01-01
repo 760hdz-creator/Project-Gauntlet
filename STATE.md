@@ -5431,6 +5431,13 @@ Builds: `out/gauntlet_hd.exe` (= `out/gauntlet.exe`) and `out/launcher_new.exe` 
 - CLEANUP 12-26 (user said yes): 411 GB of `out/` deleted: all `shots_*`, `share_1221`, `share_1224`, the old textures zip in `share_new`, `bk_game_1226*`, `bk_models_1226*`, `inst_test`, `launch_chr`, old test exes. List: `out/cleanup_1226.txt`.
   Older entries still name them. Model backup that is left: `out/models_pre`. Test runs write up to 2 GB of pictures each: delete `out/shots_*` after looking at them.
 
+## 2026-12-26, late: CHEAT "OPEN ALL TOWER GATES" (GT_CRYSTALS), fix INSTALLED 12-26 (old exe = `gauntlet.exe.bak-2026-12-26e`), NOT committed
+- User: the gate did not open after switching the cheat on in the Tower; later "it worked" (installed 0.2.22 build, what changed is not known).
+- Cause of the delay: the cheat filled a count only in PlayerNumCrystals (86390, called where a count is shown); the gates ask PlayerHasAllCrystals (863D0), which reads the words itself.
+- `gt_crystals` (hle.c) now fills all 8 colours, called from 86390, 863D0 and 86740; also fangs, feathers, claws (+F4C, maximum 129E38), which four more gates need (items E2 = 101..104).
+- Tested: counts filled at the start, 0 FATAL. NOT tested: walking through a gate old against new (the old build's test runs ended up in a menu), switching it on while in the Tower.
+- The counts are written into the hero, so a save keeps them after the cheat is off. With the cheat a new hero can start at a realm's pads instead of the middle of the Tower.
+
 ## 2026-12-27: TRAILER for v0.2.22
 
 Made from the user's clips and song: `Videos/Project Gauntlet/Project_Gauntlet_Trailer_v0.2.22.mp4` (1080p60, 71.6 s). Not uploaded anywhere. Hero pictures: `out/input_face.txt` with GT_SCALE=4 (GT_SCALE=1 renders at 480 lines and looks blocky) and GT_HUDSHOW=0. The README has the trailer at the top (pushed): GitLab project upload (1080p60, 49 MB) for GitLab and the forge, GitHub user attachment (1080p30, under the free plan's 10 MB) for GitHub. HDR recordings of the game: the file says full range but holds limited range (black = 64), so use setparams=range=tv first, or it looks washed out. Then undo the game's HDR step exactly: paper white 320 nits, 2.2 curve, highlights to 400 with knee 0.55 (numbers are in the [hdr] log line).
@@ -5443,9 +5450,10 @@ Made from the user's clips and song: `Videos/Project Gauntlet/Project_Gauntlet_T
 - Concept art of our HD characters (44 sheets + poster): %USERPROFILE%\Pictures\Project Gauntlet\HD character concept art. Only one sheet each for Minotaur (blue), Jackal (blue), Tigress (red), Medusa.
 - Comparison pictures: %USERPROFILE%\Pictures\Project Gauntlet\Comparisons. The user remembered a "size comparison" picture; two candidates sent, not confirmed. A height line-up does not exist; offered to make one.
 - Trailer scripts, segments and web copies: out/trailer (were in the temp folder; paths inside the scripts follow their own folder where they use __file__, check cut.py / join.py before a rerun).
+- The crystal cheat (runtime/src/hle.c, recomp/lift.py, runtime/oracle/oracle.c) was private until 2026-12-31; the user then said to push it. Never commit settings.ini or docs/gemini/. The installed game has the cheat build; backup gauntlet.exe.bak-2026-12-26e.
 - Open, no action asked: secret character level sync, blood puddle flicker, short online de-syncs, full gt_hdget.py --textures test once Drive's limit is over.
 
-## 2026-12-27 (afternoon): LIVING FOG + WEATHER. NOT committed, NOT installed. Test exe `out/gauntlet_fog.exe`
+## 2026-12-27 (afternoon): LIVING FOG + WEATHER. NOT committed, NOT installed. Test exe `out/gauntlet_fog.exe` (has the private crystal cheat, as `gauntlet_hd.exe`)
 - GT_FOG=3 "Living" (Light and Strong are as before): `runtime/src/fogsim.c`, a 128 x 128 grid of one unit around the players (wind, how far the air was carried, how much mist). Heroes, monsters, bosses, shots,
   hits and deaths push it; paths close in a few seconds. fx_fog_live uploads it (t3 of pass 7). The mist has its own pale colour: in the colour of the floor it could not be seen however thick it was.
   GT_FOGLIVE percent = how much things push. Cost 0.1 to 0.25 ms CPU. Only reads game memory.
@@ -5459,7 +5467,7 @@ Made from the user's clips and song: `Videos/Project Gauntlet/Project_Gauntlet_T
 - Menu path tested: in-game rows and launcher combos both write GT_FOG / GT_WEATHER to settings.ini and the game follows at once.
 - Shelter: see the next section (roofs).
 - NOT tested: generated frames looked at (GT_FG=3 ran, pictures are of real frames), several players, netplay, HDR screen, Android / Linux game run. Lightning (G1) and weather with GT_FX=0 were seen in pictures.
-- Test route: `out/input_s20.txt` (level after about 50 s; hold B skips the movies), later pads need GT_UNLOCK=<pad>. Scripts `out/fogrun.sh`, `out/wxrun.sh`.
+- Test route: `out/input_s20.txt` (level after about 50 s; hold B skips the movies), later pads need GT_UNLOCK=<pad> and NOT GT_CRYSTALS (its scroll blocks the exit). Scripts `out/fogrun.sh`, `out/wxrun.sh`.
 - For a release: README rows for both, new pictures, `git add` fogsim.c/h and weather.c/h BEFORE packaging (package.py takes tracked files only), or the player's build fails.
 
 ## 2026-12-27 (later): ROOFS, ASH AND SMOKE, ARENA CAMERA. NOT committed. INSTALLED 12-27 in the user's game (gauntlet.exe from `out/gauntlet_fog.exe`, launcher.exe = `out/launcher_new.exe`, tools/gt_hdget.py; old ones: `*.bak-2026-12-27`)
@@ -5670,16 +5678,159 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
   scene depth (ZSurface.dsv_ro + srv at t1, all MSAA samples) and fades kind 6 out over 0.9 x its radius before the surface behind; the same in ip_draw_frame with our own depth. GT_SMOKESOFT=0 = as before,
   GT_IPSHOT=N saves our in-between frames as f..._ip.bmp. Checked: F1 with MSAA 4 and 1 and GT_INTERP=1, H1; rain in D1 0.0 difference; F1 about 278 fps both ways (two runs each). Build: out/gauntlet_rb.exe.
 
-## FRENCH AND GERMAN VOICES (GitHub #21) + SOUND LOG LINES (GitHub #20) (2026-12-30), version still 0.2.23
+## FRENCH AND GERMAN VOICES (GitHub #21) + SOUND LOG LINES (GitHub #20) (2026-12-30), uncommitted, version still 0.2.23
 
 - The European disc (`Gauntlet - Dark Legacy (Europe) (En,Fr,De).7z` in the root, git-ignored) = the US files + AUDIO_F/G (47 banks each), MOVIES_F/G (5 each), WDATA/*_F/_G.WAD (level names), TEXT/fr_all.rom, ger_all.rom. Its English sound is the US sound, byte for byte.
 - US and PAL audio code are the same (compared function by function; only AudioLoadBank differs: it picks the folder). Same AUDATPS2.ROM; all 1,252 sounds of the table exist in the F and G banks. Movie pictures are identical, so HD movies fit.
 - `tools/gt_lang.py --root <dir> --iso <PAL iso>` copies only those into lang/fr and lang/de (155 MB). `GT_LANG=fr|de`: fs.c lang_path swaps the host path per file, missing files stay English. Off with g_det (netplay): voice positions feed the game state.
 - Launcher: Recomp Settings > Gameplay > Voices + "Add from a European disc..."; recomplauncher.json "voices"; README section; uninstall removes lang.
 - sndcat.h now has the 1,016 French and German lines too, so the volume sliders work (tools/hdaudio/sndcat.py <game> <PAL files>).
-- NOT done: texts. PAL keeps them in one *_all.rom, the US exe reads ENGLISH/HINTS_E/SCROLL_E.ROM with other layouts and has some texts in the exe.
+- Texts: done later the same day, see "FRENCH AND GERMAN TEXTS" below. PAL keeps them in one *_all.rom, the US exe reads ENGLISH/HINTS_E/SCROLL_E.ROM with other layouts and has some texts in the exe.
 - #20: the log now names the Windows output devices, waveOutOpen / waveOutWrite errors, and the output peak every 10 s ("output peak 0" = our mixer is silent; above 0 = lost after us). Cause of the report still unknown.
 - vbk_names.py log had stopped reading [snd] lines since "group N" was added; fixed.
 - Tested (out/gauntlet_lang.exe): fr, de, en through select, Tower, A1; fr and de in A4/A5 (Chimera bank); GT_DET=1 stays English; real output nearly muted; fr with HD audio. 0 FATAL;
   a new runestone's Tower speech starts in both languages; a full disc extraction is unchanged. AUDATPS2.ROM holds the US lengths (255 German lines are longer): only AudioPickupRune reads them, the PAL game does the same.
+- Release: `git add tools/gt_lang.py` first (package.py takes tracked files only), leave the private cheat files out, package from a clean clone. out/gauntlet_lang.exe has the cheat in it: do not share it.
 - NOT tested: the launcher's button with the file dialog, Linux, Android, listening by ear.
+
+## RECOMP FRAME GENERATION (GT_FG=3): picture faults fixed (2026-12-30), uncommitted
+- Hatched lines, dark bands and dots on lit surfaces while the camera moved, with ray tracing on (GT_FX 2, 3): pass 12 (where was this surface in the real frame) searched with too tight a depth limit. Now 1.5% once it has to search.
+- Ghosts round moving things: the fog (GT_FOG) and, without ray tracing, the light stayed at the real frame's place. Both follow pass 12 now; the fog's edge weights use the real frame's depth (t12).
+- Level start: a zoom jump over 5% is a cut (g_zoom_was, ip_prev). Overload: pc_load makes a picture every 2nd or 3rd refresh, never under 72 a second (GT_PCLOAD=0 off); two games on one card: late pictures 40-48% -> 2%.
+- Test: GT_IPT=0 or 1 with GT_PCDUMP (out/fgt.sh, out/fgt_pair.py): T=0 must equal the frame before, T=1 this one. Left over at T=0: animated textures (fire, water, lava), snow, 2D. They run at 60.
+- Seen: Tower, A1 to K1 (K2), one level per world; real 240 Hz fullscreen HDR 1440p: 60 fps, about 2% late. GT_HDR=2 on an SDR screen looks over-exposed: test setting only.
+- NOT tested: bosses, several players, netplay, a weaker graphics card.
+
+## BLUR FREEZE, STEPS OF 1, MIST BRIGHTNESS, LAUNCHER (2026-12-30), uncommitted, INSTALLED in C:\Games\Project Gauntlet (old: `*.bak-2026-12-30`)
+- FREEZE: any live switch from DXGI to Vulkan (blur with GT_FG=3, AMD frame generation, GT_PRESENT=vulkan) left the last DXGI picture on the
+  window; the game ran on. Windows does not show a window's own surface after a flip-model picture. A plain child does not help, a LAYERED child
+  does (`vk_open`), and that needs the Windows 10 line in the exe's manifest (`gt_build.icon_res`; installed kits need the new gt_build.py).
+- Blur with GT_FG=3 stays in our own frames now: op 3 in the replay list (`ip_rec_blur`, `blur_paint`). T=1 0.00% in Tower, B1, F1.
+- Steps of 1: `NUMROW` / `RS_NUM` / `rs_hold` in invui.c (press 1, hold runs), `Nums` in setup.cpp (same ranges). recomplauncher.json still has the old lists.
+- MIST: lamp light in the fog had no limit. `GT_FOGSOFT` percent (default 40, 0 = as before). Tower, one spot: clipped 7% -> 2%, mean 118 -> 80.
+- Launcher built from `out/launcher_build` with the 0.2.23 payload taken out of the installed launcher (dist/payload.zip is 0.2.22: do not use).
+- Tools: `out/wgc.exe` + `out/fgwin.py` (Windows Graphics Capture of the test window alone: does the shown picture move?). PrintWindow is blind for Vulkan.
+- NOT tested: HDR on the main screen, AMD cards, a live switch to NVIDIA DLSS frame generation, the mouse hold on number rows.
+- Launcher: the European disc's .iso can be DROPPED on the window (WM_DROPFILES, any page; opens Gameplay). Tested with the real PAL disc in a separate
+  folder: voices identical to `lang/`; .7z and a wrong .iso get a message. The user does NOT want the voices in their own install: never copy `lang/` there.
+
+## FRENCH AND GERMAN TEXTS (2026-12-30), uncommitted, INSTALLED (launcher `.bak-2026-12-30b`)
+- `tools/gt_lang.py` (`texts`) makes them from both discs: `lang/<fr|de>/TEXT/{ENGLISH,HINTS_E,SCROLL_E}.ROM` (US files with PAL lines, matched by the English text first, then by name),
+  `FONTS`, `STATIC/TEXTURES.PS2` (US file + the 3 PAL pictures of the big font: letters, glow, brown) and `STRINGS.TXT` (texts in the exe, level names, shop; `@address` = that text only).
+  `OWN` there = our own wording where PAL has none or it is too long. A line with other `%` codes than the US one stays English.
+- `runtime/src/lang.c` + `lift.py` patches: `lang_text` at 95970, 95B00, 1FEB0, 1FF20, 1FFC0; `lang_is_mark` (959F5) and `lang_mark` (956B1, in A8F30) put accents over the letter; `lang_fit` (95C04) makes a
+  centred text fit the screen. Accent codes 4-7, sharp s 0x0E, c cedilla 0x0F. `fs.c lang_path` hands over the files. `GT_DET=1` and online: English, as before.
+- Stays English: item wheel, HD shop (host font), class names on the select screen (pictures, the same on the PAL disc), banner pictures. The brown menu letters have no HD version in fr/de.
+- Launcher: "Voices" is now "Game voices and text"; an older voices-only import gets "add your disc again".
+- Tested fr and de: select, story scrolls, level-up speech, options, control picture, Tower menu, save menu, shop frame, stats, level titles (A1, D1, G1); en and GT_DET=1 unchanged; import by drop in a separate folder. 0 FATAL.
+- NOT tested: save windows (messages), classic shop's item names, several players, bosses' hints, Linux, Android. `out/lifted` is older than lift.py: run `tools/relift.sh`; `out/pal/lifted` is current.
+- Test script: `out/lt/run.sh <tag> <lang> <input> <seconds> [KEY=VAL]`, `out/lt/sheet.py`.
+
+## LAUNCHER AND RECOMP SETTINGS IN FRENCH AND GERMAN (2026-12-30), uncommitted, INSTALLED (launcher `.bak-2026-12-30c`)
+- `GT_UILANG=fr|de` in settings.ini (absent or `en` = English). Separate from `GT_LANG` (the game's voices and texts from the European disc); needs no disc.
+- Launcher: LANGUAGE button at the top right of the front page (`ID_UILANG`), click = English, French, German. Relabels in place, saves at once. The game reads it at its next start.
+- One table for both: `runtime/src/uilang_tab.h` (UTF-8, {en, fr, de}); game side `uilang.c` `ui_t()` (Latin-1), launcher side `T()` / `Tf()`. A new menu text needs a line there;
+  `python -I tools/uilang_check.py` finds missing ones, letters the font lacks and texts that are too wide. Accents are put together from the font's own marks (`draw_mark` in invui.c).
+- Patch notes: `installer/res/PATCHNOTES.fr.md` and `.de.md`, packed in like PATCHNOTES.md. In every release write the new version there too; a version that is missing there shows in English.
+- Pause menu entry: `rs_menu_add` in hle.c, 15 letters, no hyphen (the game's font has none). English online (`g_det`).
+- Long help lines take two smaller lines now (`draw_rs_help`), in English too.
+- Stays English: setup, install and update windows, the notes of a waiting update (from the release page), progress and error lines of the Python tools, HD shop, item wheel, online play.
+- Tested: every launcher page and all 9 sections in en, fr, de; settings.ini the same after a full round; themed and plain font; pause menu, restart question, achievement pop-up; patch notes; the language read from settings.ini
+  and kept by an in-game save; `GT_DET=1` pause menu stays English; the button by keyboard. 0 FATAL.
+- NOT tested: Linux, Android, a real controller on the button, the Copy button of a join code in fr/de, a real online game, a native speaker reading the texts.
+- Release: `git add` first (package.py takes tracked files only): `runtime/src/{lang.c,uilang.c,uilang.h,uilang_tab.h}`, `installer/res/PATCHNOTES.{fr,de}.md`, `tools/uilang_check.py`.
+- Launcher build without a new package: `out/launcher_build/bl.sh` (resources: `src/s2.rc`).
+- Test scripts: `out/launch_lang.py <folder>`, `out/input_uilang2.txt`, `out/lt/uisheet.py`.
+
+## 2026-12-30: Gothic HUD V2 done, world items started (all UNCOMMITTED, no commit / push / release asked)
+- HUD V2: assets/HUDs/{Gothic V1,Gothic V2}, `GT_HUDSTYLE` ""=V2 (default), v1, classic. INSTALLED for the user (game exe, launcher, HUDs folder;
+  backups *.bak-2026-12-30d). Checked: V1/V2/Classic, 720p + 1440p, four corners, launcher page en/fr/de, old `hud` folder, fresh folder.
+  Potion icon = the magic really thrown: kinds 1-4 and the "any" kind (counter 0x136A68) proven with route px4 (y throws), 5 throws.
+  Still to do: README section + picture; Linux build not run.
+- WORLD ITEMS (user: own folder, apart from the HD textures; better barrels, chests, gold on the ground and from chests, potions with animated
+  magic, power-ups, key + key ring, flat 2D items in 3D; Blender + ChatGPT): runtime/src/hditems.h (part of hdmesh.c): `Items/items.txt` maps
+  object names to .gtm models / fx sheets; GT_ITEMS=<dir>|0, GT_ITEMLOG=1. Identity test passed (originals through our path = same look).
+  Object names: POT_{RED,BLU,YEL,GRE}*, TREAS_*, KEYNEW_KEY, KEYRING*, CHEST*/CHESTS* (one shape in all realms, C has CHESTDESC*),
+  BAR{OBJ,EXP,POI}IDLE* (ACTI* = the 24 breaking frames), *ICONFFACE* = flat cards. Reference sheet of the originals: out/hudv2/orig.png (private).
+
+## 2026-12-30 (evening): WORLD ITEMS DONE, INSTALLED LOCALLY, NOT COMMITTED
+- assets/Items (38 MB: .gtm models, pictures, fx sheets, items.txt, ABOUT.txt) -> <game>/Items by gt_build.copy_items; package.py + package_linux.sh ship it;
+  launcher Graphics "World items", in game HD TEXTURES "World items" (GT_ITEMS=0 = original). Sources tools/items (bl_items.py, make_glint.py, src/).
+- items.txt: model / fx / add (light on top of a model) / hide. LOD 1 of a model from 45 units on. Contents of chests must stay under the lid (out/hudv2/lidchk.py).
+- Test aids: GT_ITEMHERE=me (needs GT_POSLOG=1 GT_ITEMLIST=1): one item of every kind around player 0, unhidden (node+0x60 bit 2), five keys. GT_ITEMSHOW=1 gallery.
+  Routes out/input_w200.txt (B1), w300 (C1), ch1 (opens a chest). Checked A1 B1 C1: 0 FATAL, 60 fps with 25+ items near, also GT_HDMODEL=0.
+- Desert realm keeps its own chests/pots (CHESTDESC*). Broken-barrel frames, junk pile, halo, hammer, food, hourglass... are the original models.
+- Not checked: Linux build, realms D to K, medallions other than fire breath on their real spots, green potion on its real spot, in-game settings row on screen.
+
+## 2026-12-30 (night): WORLD ITEMS, SECOND ROUND, NOT COMMITTED
+- New models for food (rotten apple/meat without a skull, crossbones kept), junk pile, hammer, halo, crystals, power-ups, desert chests/jars, breaking
+  barrels/jars, phoenix: tools/items/bl_more.py (loaded by bl_items.py), pictures src/surfaces.png + rot.png. After a build: tools/items/shrink.py <folder>.
+- items.txt: `anim` (pieces of what breaks, NAME.gta, picture = number at the end of the object's name) and `move` (runs by itself, faces the camera:
+  rapid fire = arrows through a spinning ring). Objects the game adds as light (crystals) are drawn solid when a model stands for them.
+- Test aids: GT_ITEMPLAY=1 (all that can break does, over and over), routes hita (A1) and hitc (C1), out/hudv2/pic.py (pictures of a .gta movement).
+- Still the game's own: gargoyle pieces, boss/quest items, runestones, shards, secret coins, traps, gates, flat shadows.
+- EFFECTS (potion use, green barrel gas, explosions): items.txt `burst` (hditems.h item_burst): all objects of a game effect are replaced by one film of
+  8 x 8 pictures, colours x alpha (ONE / 1-a). Age from the game's effect record (0xBAF360, 0xF0 each: +0x14 root node, +0x68 end, +0x6C duration), drawn
+  nearer to the camera so that the floor does not cut it, plus a soft light (fx_glow) that lights the room. hdtex.c keeps the alpha of files named fx_*.
+  Films: bl_fx.py (Mantaflow, work folder out/fxwork) -> fx_tone.py (colours); make_burst.py (lightning, light);
+  make_cloud.py (gas, acid: a heap of puffs, the user wants a cloud shape that does not fill the screen). `bash out/hudv2/fxs.sh 128 256 explosion fire`.
+- Test aid GT_FXTEST=1,2,3,4,16,19: potion magic 1 fire 2 lightning 3 light 4 acid, 16 explosion, 19 gas, one every 5 s; sheet: out/hudv2/fxsheet.py <tag> <png>.
+- Fixed on the way: glints of world items made the blood stains cover fire (gore_on_draw no_early); g_item_draw keeps them out of that rule.
+- Potion shields MS_* = the GAME'S OWN effects, dimmed with `tone` (user, 2026-12-30 evening, with a picture of the originals). Domes, painted pieces and the ground vortex were all rejected; do not bring them back. MP_ films lie on the ground and stand up behind the hero (item_burst, depth test on), so they never cover the hero.
+- Test effects and items with the player's picture settings (out/hudv2/u.sh; HDR is off there): sharpening shows grain, PBR and FX make everything brighter. A white hero is the game's hit flash (GT_HITFLASH=100), not the potion.
+- World items: light cap in flush() (GT_ITEMLIGHT, 40), light models only from 110 units on (GT_ITEMLOD). Surfaces of a model must be .05 apart or more: the barrel tops flickered because a closed ring lay .01 over the boards (barrel_top()).
+- Wheel and shop icons: Items/icon_<NAME>.png from tools/items/make_icons.py <Items>; run it again after a model changes. Strength, armour, magic, health, pumpkin, egg: painted sheet src/stat_icons.png, cut by cut_icons.py. The wheel always opens on page one (invui_wheel_input; GT_WHEELLOG=1 logs it).
+- Gas: fx_gas 3.1 y .15 has the place and size of the original cloud. Potion throw in a route = y.
+- Also replaced: EXPRING, GENDEST and CHESTDEST (fx_dust, make_cloud.py dust), FIREDIE, ELECDIE, LIGHTDIE, ACIDDIE.
+- Gas vanished early: 64 effect slots filled by blood, the allocator 0x7AD50 threw the gas out. Now gas records get flag 0x80000000 every frame (hle.c); GT_GASKEEP=0 = old behaviour.
+- GT_FXTEST also: 5 to 8 shields fire/lightning/light/acid; hex 40+n = effect n of the table (5C EXPRING, 5E GENDEST, 5F CHESTDEST, 4C FIREDIE, 4F ELECDIE, 52 LIGHTDIE, 55 ACIDDIE).
+- Still original: DESTSMOKE (particles, no object), chest pieces EXPCHEST, hit sparks.
+- INSTALLED 2026-12-30 5:33 PM (exe backup .bak-2026-12-30g), Items identical to assets/Items. Not committed.
+
+## 2026-12-30 (late evening): TRAPS, SWITCHES, LEVERS, STAT ICONS, ESC. NOT COMMITTED
+- tools/items/bl_traps.py (loaded by bl_items.py): levers, wall levers, bases, floor buttons, targets, crimson plate, star hatch, spikes, saws, fire vents, the forest's
+  swinging log and axe, the desert's obelisk and spiked post. Pictures src/trap_surfaces.png (4x4) and src/trap_faces.png (3x3 on magenta), both ChatGPT.
+- Levers: 9 pictures (the number at the end of the name). Floor lever turns 72 degrees about its origin, wall lever 86 about y 3.45 z .65. The red and the green grip are two pieces, the wrong one is made tiny.
+- items.txt: `tone OBJECT 0..1` = brightness; OBJECT@DG = only in the worlds D and G (one name can be two things: FLAMEVUNNAMED, SECRET_ICONNODE).
+- Bake: names in TRAPS (bl_traps.py) get no brightening, the lamps of the game do it; with it red read as pink.
+- Seen in game in A1 B1 C1 D1 G1 I1 J1 (0 FATAL). Not seen close up in game: archery target, pieces of destroyed traps, thorn spikes raised, the brass pipes of world I.
+- Still the game's own: trap walls and switches that are level geometry (banks LEVELS), gates, RED_ARROW, TIMEBOMB.
+- Test aids: GT_TELEPORT2 takes more places, "x,y,z,s;x,y,z,s;..."; out/hudv2/tour.py <world letter> <object~number,...> (DX, DZ = where to stand) makes out/hudv2/tour_<L>.png; it reads positions from out/tr<L>.log (GT_POSLOG=1 GT_ITEMLIST=1).
+  Shop, STATS tab: route out/input_shopnew.txt.
+- Esc = pause (START) in play, one step back (B) when a menu is open (0x136978 != 0; 0x1343A8 is not set there). It no longer closes the game; Alt+F4 and the X do.
+- LV / XP of the Gothic HUD end at GT(402).
+- INSTALLED 2026-12-30 (exe backup .bak-2026-12-30k), Items identical to assets/Items. Not committed.
+
+## 2026-12-30 (night): MENU BLADE, WALL TRAP, BLOODY SPIKES. NOT COMMITTED, INSTALLED (exe backup .bak-2026-12-30l)
+- Menu blade cut off (user zips 211301, 211608): camera zoom (GT_ZOOM 130) also moved the blade beside a menu line, a 3D object 0.67 in front of the camera, sent in camera space. gpu_d3d11.c page_draw(): while a game menu is open (0x136978) such draws are not zoomed. Test: route out/input_thint.txt with GT_TPTOWER=1 GT_TELEPORT=3.6,1.4,-47.78,4 GT_ZOOM=130 (Sumner's menu).
+- Wall trap = the force field FORCEF* (worlds A C J K T): new posts field_post(_s,_l), broken pieces field_post_broken*; the field itself is still the game's own.
+- Spike traps: painted bloody base (holes at the real spike places, ANIM.PS2 nodes) and bloody spikes in all kinds. Pictures by ChatGPT: tools/items/src/trap_pillar.png, spike_plate.png, spike_blood.png; code in bl_traps.py.
+- Checked in A1 and G1, 0 FATAL. Seen only in the Blender render: broken posts, the two wider posts, dark and bone spikes.
+
+## 2026-12-30 (late): WORLD ITEMS = A PACK OF THEIR OWN, UPLOADED (by the user), NOT COMMITTED
+- dist/ProjectGauntlet-HD-World-Items.zip (72 MB) made by tools/items/pack.py (same files = same zip). NOT in the setup any more (package.py,
+  package_linux.sh); the HUDs (2.7 MB) still are. Launcher: HD Content, "Use the HD world items" with its own Download and Pick zip (gone from Graphics).
+- Uploaded to the Google Drive folder, id in PARTS["items"] of tools/gt_hdget.py; the real download was tested. A new version needs a new upload and id.
+- After any change in assets/Items: run pack.py again and update size + SHA-256; for a new public version count version.txt and kItemsVersion up.
+- RELEASED v0.2.24 (2026-12-30 about 11 PM, GitLab + forge + GitHub, tag v0.2.24 = 14f6b3a, with 4f0a7a2 and d7c9f96). Notes out/notes0224.md, hashes out/sha0224.txt, all 9 downloads match. Homepage deployed
+  (forge-infra dd298f5). GitHub #21 (French and German) and #20 (no sound: asks for an F12 zip of 0.2.24) answered, both still open. Windows files built in G:\gt-old\win0224 (clean clone), Linux + Android kit by
+  G:\gt-old\wsl_rel0224.sh. The models and pictures of assets/Items are NOT in git (.gitignore): only on this PC and in the Drive zip.
+- ALWAYS link and play the Linux build before a release (G:\gt-old\wsl_play0224.sh, wsl_play2.sh): the package compiled, but the game did not link (gpu_esc, GetTickCount64). Esc pauses on Linux too now.
+  WSL crash after about 90 s in a level = lavapipe's mapping limit (address -1 in libvulkan_lvp.so), 0.2.23 does the same.
+- TESTED: zip --prepare (84 s), that build in A1 with and without the item pack; Linux install + A1 off-screen; Android link. NOT TESTED: setup / update run, real Linux card, phone, online play.
+- out/inst_test/d0224*/data/game may be a link to the real game folder: never delete it recursively.
+
+## 2026-12-31: GITHUB #22 (HD Wizard gone in melee) AND #23 (blood over fire plumes). COMMITTED AND PUSHED, NOT INSTALLED, NOT RELEASED
+- #22, hdmesh.c: a see-through object (seen with the weapon's trail) makes hdm_part_begin post the FLUSH before the hero's last part. The parts after it stayed for the
+  next frame, and their saved registers name the other one of the game's two pictures (0x210), so the next body was drawn into the picture that is not shown. Now hdm_traverse(0) posts
+  a second event ('L'): it drops what is left, or draws the mesh when the first parts had no draws. A part still to come keeps its last light.
+  Before: body missing in 3 of 10 attack pictures with the trail on; after: 0 of 25 (43 early FLUSHes), lightning potion 0 of 22,
+  but the lightning never made an early FLUSH in any run, before or after: the reporter's vanish during lightning is NOT reproduced, the same cause is only likely.
+- #23, gpu_d3d11.c gore_on_draw: any draw with depth write after the first flame (a monster, a sprite) set no_early, and the blood came last for the rest of the level. Now only a
+  piece of the level does (gore_level_draw: over 12 units). GT_STAINLATE=1 = old rule.
+  gore_draw_stains(what) is now two passes: 1 = blood on the floor, before the first flame; 2 = drops in the air and the weather, after the last 3D draw (else monsters cover the rain).
+  Checked in B1: pools at the vents, the dragon on screen (biggest draw after the flames 3.6 units), forced rain (GT_WEATHERKIND=1): no LATE line.
+- Fire magic "hard to see" (reporter): NOT reproduced. The same bug cut holes in it where blood lies, that is fixed; its brightness (lum 0.34) is unchanged.
+- The white or gold hero in the pictures is the game's hit flash (have 6 in the log), not a fault.
+- NOT TESTED: HDR, a real turbo combo (the trail was forced with GT_TRAILTEST=1), other classes, levels other than B1 (the D1 route stayed in the Tower), a level that draws its floor late, Linux, Android.
+- Test: out/wizc.sh <tag> <secs> [KEY=VAL] (R=wizr1 | wizp | wizv = route): blue Wizard, level 17, B1. Logs: GT_HDMLOG=1 [hdmflush] [hdmbody], GT_GORELOG=1 "LATE", GT_ITEMLOG=1 [burst].

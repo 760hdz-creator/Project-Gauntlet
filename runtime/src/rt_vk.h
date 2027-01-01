@@ -58,4 +58,5 @@ void rt_vk_frame(uint32_t frame_no);                                   /* at the
 #define rt_vk_water_srv() NULL
 #define rt_vk_trace(p) NULL
 #define rt_vk_frame(f) ((void)0)
+#define rt_vk_rig(r, v, nv, idx, ni) ((void)0)
 #endif

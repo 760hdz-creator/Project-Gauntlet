@@ -5882,3 +5882,4 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - make_buffer makes DYNAMIC buffers: Map them; UpdateSubresource is ignored without an error (the items were invisible).
 - Test aids: GT_AB=<mask> (log "[ab]", on / off every 60 frames), GT_OPT=<mask>; 1 items, 2 light sums, 4 smooth shading. out/rig_cmp.py <tag> <tag> compares GT_DET=1 pictures; two runs of one exe already differ in up to 2 % of the pixels (fog noise, flames).
 - Not tested: a real play session, FSR 3 upscaling with it, AMD's own frame generation, other cards than NVIDIA, Linux beyond compiling.
+- The Linux COMPILE check (out/lxchk.sh) does not link: InterlockedExchangeAdd, MemoryBarrier, YieldProcessor, SwitchToThread and rt_vk_rig were missing until the play test of the 0.2.25 package.

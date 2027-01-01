@@ -134,6 +134,15 @@ void GetSystemInfo(SYSTEM_INFO *si);
 _Noreturn void ExitProcess(UINT code);
 #define InterlockedExchange(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
 #define InterlockedIncrement(p) __atomic_add_fetch((p), 1, __ATOMIC_SEQ_CST)
+#define InterlockedExchangeAdd(p, v) __atomic_fetch_add((p), (v), __ATOMIC_SEQ_CST)
+#define MemoryBarrier() __sync_synchronize()
+#include <sched.h>
+#define SwitchToThread() sched_yield()
+#if defined(__x86_64__) || defined(__i386__)
+#define YieldProcessor() __builtin_ia32_pause()
+#else
+#define YieldProcessor() __asm__ __volatile__("yield")
+#endif
 #define InterlockedDecrement(p) __atomic_sub_fetch((p), 1, __ATOMIC_SEQ_CST)
 #define InterlockedCompareExchange(p, v, cmp) __sync_val_compare_and_swap((p), (cmp), (v))
 #define __declspec(x) __declspec_##x

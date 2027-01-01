@@ -37,7 +37,9 @@ typedef struct {
     RigRt rt; RigMv mv;
 } RigJob;
 extern RigJob *g_rig_job;           /* the job of the item being drawn (with g_rig) */
+#ifdef _WIN32
 void rt_vk_rig(const RigRt *r, const RigV *v, uint32_t nv, const uint32_t *idx, uint32_t ni);
+#endif
 int mv_last(void); int mv_rig_prev(int rec, float m[3][4]);
 void mv_rig(const RigMv *r, const RigV *v, uint32_t nv, const uint32_t *idx, uint32_t ni);
 typedef struct { const float *col, *den, *A, *C; int lit; float top, tone; } RigLight;

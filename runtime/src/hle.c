@@ -952,6 +952,15 @@ static void net_fill_state(uint32_t dst, int port) {
     WR16(dst + 18, (uint16_t)rx); WR16(dst + 20, (uint16_t)ry);
 }
 
+/* The select screen, after the game's own look for a new START (75A00, lift.py): the pads it left out; by BonfireOfDreams (Project
+ * Gauntlet VR). Pad state now [1347AC], the frame before [1348F8], the pad's player or -1 [11B110]; 2FA40 gives the pad its player. */
+void gt_join_all(X86Context *c) {
+    for (uint32_t i = 0; i < 4; i++) {
+        if ((int32_t)RD32(0x11B110u + i * 4) >= 0 || !(RD32(0x1347ACu + i * 4) & ~RD32(0x1348F8u + i * 4) & 0x40000u)) continue;
+        X86Context sub = *c; sub.esp = c->esp - 4096;
+        guest_call(&sub, 0x2FA40, 1, &i);
+    }
+}
 /* sSetTexture (A8050, lift.py SOURCE_PATCHES) is about to bind texture `id` (bank << 16 | index). When the texture's record
  * has no D3D texture (it could not be made: no memory, or it was freed while its "loaded" bits stayed set) the game
  * keeps the texture bound before, and the object shows someone else's picture. Clear the bits and load it again here, with
@@ -1755,6 +1764,8 @@ void x86_hle(X86Context *c, uint32_t va) {
                         nset = 2; all[0][0] = 7; all[0][1] = 0; all[1][0] = 9; all[1][1] = 0x10000u;
                     } else if (pups == 6) {   /* GT_POWERUPS=6 (test): only the shop's old one */
                         nset = 1; all[0][0] = 9; all[0][1] = 0x10000u;
+                    } else if (pups == 7) {   /* GT_POWERUPS=7 (test): Invulnerable, switched on */
+                        nset = 1; all[0][0] = 6; all[0][1] = 0x10000u;
                     } else if (pups == 4) {   /* GT_POWERUPS=4 (test): the four amulets (type 5, value 1..4) */
                         for (nset = 0; nset < 4; nset++) { all[nset][0] = 5; all[nset][1] = (uint32_t)nset + 1; }
                     } else if (pups == 3) {   /* GT_POWERUPS=3: the first 31 items of the mini_inv_items table (0x123788) */
@@ -1782,6 +1793,7 @@ void x86_hle(X86Context *c, uint32_t va) {
                             sub.esp = c->esp - 256;
                             guest_call(&sub, 0x62140, 5, args);
                         }
+                        if (pups == 7) for (uint32_t k = 0; k < 32; k++) if (RD32(p + 0x130u + k * 0x10u) & 0x7FFFFFFFu) { gt_mark(p + 0x330u + k, 1); g_mem[p + 0x330u + k] = 2; }   /* switched on */
                         LOG("[cheat] player %d: %d powerups\n", i, nset);
                     }
                     pups_done = 1;

@@ -549,6 +549,8 @@ python -I tools\gt_build.py --root <build folder> --iso "<path to your disc imag
 
 ## Credits
 
+- **BonfireOfDreams**, who makes [Project Gauntlet VR](https://git.8gramlabs.com/BonfireOfDreams/Project-Gauntlet-VR): texture animations at the right
+  speed at 60 fps, the flickering Invulnerable hero, and several players joining at the same moment.
 - [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) 1.1.4 (FSR 3), copyright Advanced Micro Devices, MIT license.
 - [NVIDIA Image Scaling](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling) 1.0.3 and the
   [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline) 2.14.16 headers, copyright NVIDIA Corporation, MIT license.

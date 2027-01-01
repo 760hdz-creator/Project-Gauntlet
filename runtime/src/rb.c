@@ -269,7 +269,7 @@ void rb_init(void) {
     if (!g_det) return;
     if (rb_mark_dz - rb_mark_da < 100 || rb_mark_bz - rb_mark_ba < 1000) { LOG("[rb] this build cannot do it (variables not grouped)\n"); return; }
     g_rb = 1;
-    { void invui_rb_vars(void); void fam_rb_vars(void); invui_rb_vars(); fam_rb_vars(); }
+    { void invui_rb_vars(void); void fam_rb_vars(void); void f30_rb_vars(void); invui_rb_vars(); fam_rb_vars(); f30_rb_vars(); }
     if ((e = getenv("GT_RBCHECK")) && *e == '1') g_check = -1;
     if ((e = getenv("GT_RBSCAN")) && *e == '1') g_scan_all = 1;
     if ((e = getenv("GT_RBTHREADS"))) g_nthr = atoi(e); if (g_nthr < 1) g_nthr = 1; if (g_nthr > 16) g_nthr = 16;

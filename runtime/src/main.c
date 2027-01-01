@@ -332,6 +332,19 @@ void gt_fncount(uint32_t va) {
     vals[h]++;
 }
 uint32_t g_frame_ticks = 1;   /* 60 Hz game ticks per frame: 1 = 60 fps (default), 2 = 30 fps (GT_FPS=30, the original) */
+/* The step of the frame counter [BEB24C] (ClockOncePerFrame, lift.py); by BonfireOfDreams (Project Gauntlet VR). Only the texture
+ * animations read it, and at 60 fps they ran twice as fast. It counts the 30 Hz ticks of the game's 60 Hz clock [13439C]: 0 or 1 a
+ * frame at 60 fps, 1 at 30. Not [BEB238], which is 0 in the pause: the animations kept running there on the Xbox. At most 2, so a
+ * long frame (a load) does not jump them. Fires step at every call, so they also skip a frame without a tick (g_tex_step). */
+uint32_t g_tex_step = 1;
+static struct { uint32_t prev; int init; } f30;
+void f30_rb_vars(void) { void rb_var(void *p, size_t n); rb_var(&f30, sizeof f30); rb_var(&g_tex_step, sizeof g_tex_step); }   /* rollback (rb.c) */
+uint32_t gt_frames30(void) {
+    if (g_frame_ticks >= 2) return g_tex_step = 1;   /* 30 fps: the original +1 a frame */
+    uint32_t now = RD32(0x13439Cu), k = f30.init ? (now >> 1) - (f30.prev >> 1) : 1;
+    f30.init = 1; f30.prev = now;
+    return g_tex_step = k > 2 ? 2 : k;
+}
 /* The game's clock (A9310): [14E5AC] = 60 Hz ticks = (GetTickCount - [1526EC]) * 3 / 50 while [1526E8] is set.
  * The frame end waits until GetTickCount - [148218] (the last frame's time) >= this: the next boundary of
  * g_frame_ticks ticks, so each frame advances the game by exactly that many ticks (unless it ran long). */

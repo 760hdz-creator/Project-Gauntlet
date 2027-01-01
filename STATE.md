@@ -5866,3 +5866,11 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - What is left is spread thin (about 0.04 ms per item). Next step would be drawing equal items together.
 - Test: K1 is pad 0B03 and locked: GT_UNLOCK=B03, NOT GT_CRYSTALS=1 (its scroll blocks the exit). out/k1cmp.sh <tag> [KEY=VAL], EXE=<exe in out/>. GT_FRAMELOG=1 now logs "[items] .. models a frame" by distance; GT_PROF names the module of outside samples (out/prof_read2.py). GT_SMOOTHCHK counts as on with any value, also 0.
 - The [stall] lines with dinput8 / hid.dll come only while a level loads (pad enumeration), not in play.
+
+## Fixes taken over from Project Gauntlet VR (2026-12-31)
+- Source: BonfireOfDreams' fork (git.8gramlabs.com/BonfireOfDreams/Project-Gauntlet-VR, branch frame-vr, 549a198). User: use it, WITH credit (README Credits, code comments; patch notes at the next release).
+- In: texture animations at 30 steps a second at 60 fps (measured: 150 steps in 300 frames, was 300), no step below 0 in 7A930 (Invulnerable flickered silver / gold: 510 of 1260 draws), all pads that press START in one frame join (GT_PADS=4 and out/input_join.txt: 1 of 3 before, 3 of 3 now).
+- These are lift.py patches: `out/bld.sh` does NOT compile the game code. Lift into a new folder, compare, copy the .c into out/pal/lifted, then `bash out/bld_lift.sh`.
+- GT_POWERUPS=7 (test): Invulnerable, switched on.
+- OPEN, older than this: with Invulnerable on, the Wizard has a plain square beside his hand (his glow card gets the chrome texture), also without HD models; HD heroes do not show the chrome at all.
+- His other parts looked at: drawing on its own thread (gpu_thread.c; not beside our gt_verts / gt_strip path), camera modes (branch `cameras`), hotgeom.c (not needed: ours is gt_verts / gt_strip).

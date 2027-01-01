@@ -114,6 +114,9 @@ static inline void SWR128(uint32_t a, const void *v) { memcpy(g_mem + a, v, 16);
  * 1 per frame at 30 fps, 0 or 1 at 60 fps. gt_dec30: a frame-counted timer decremented by that, never below 0. */
 static inline uint32_t gt_ticks30(void) { uint32_t now = RD32(0x13439Cu); return (now >> 1) - ((now - RD32(0xBEB238u)) >> 1); }
 static inline uint32_t gt_dec30(uint32_t a) { uint32_t k = gt_ticks30(); return a > k ? a - k : 0; }
+uint32_t gt_frames30(void);        /* what ClockOncePerFrame adds to the texture animations' frame counter (main.c) */
+extern uint32_t g_tex_step;        /* its last result: 0 = no texture animation step this frame */
+void gt_join_all(X86Context *c);   /* select screen: every new START of a frame joins (hle.c) */
 
 /* MMIO-checked accesses (emitted for the XDK D3D section). Addresses >= 0xFD000000 are NV2A/APU registers. */
 uint32_t mmio_read(uint32_t a, int size);

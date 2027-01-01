@@ -1268,6 +1268,22 @@ SOURCE_PATCHES = [
     (0x6A3F0, "L_0006A73B:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006A73B:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+0]
     (0x6A3F0, "L_0006AABB:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006AABB:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+A80]
     (0x6A3F0, "L_0006AFDE:;\n    { uint32_t a = eax, r = (uint32_t)(a - 1);", "L_0006AFDE:;\n    { uint32_t a = eax, r = gt_dec30(a);", 1),   # player update: [player+A84]
+    # Found and fixed by BonfireOfDreams (Project Gauntlet VR): the frame counter [BEB24C] that drives the texture animations
+    # (fires, colour-cycling lifts, crystals) counts 30 Hz ticks, not frames (gt_frames30, main.c): twice too fast at 60 fps.
+    # ClockOncePerFrame is lifted once per entry.
+    (0x2C700, "L_0002C8E2:;\n    { uint32_t a = eax, r = (uint32_t)(a + 1);", "L_0002C8E2:;\n    { uint32_t a = eax, r = (uint32_t)(a + gt_frames30());", 1),
+    (0x2C750, "L_0002C8E2:;\n    { uint32_t a = eax, r = (uint32_t)(a + 1);", "L_0002C8E2:;\n    { uint32_t a = eax, r = (uint32_t)(a + gt_frames30());", 1),
+    (0x2C7FD, "L_0002C8E2:;\n    { uint32_t a = eax, r = (uint32_t)(a + 1);", "L_0002C8E2:;\n    { uint32_t a = eax, r = (uint32_t)(a + gt_frames30());", 1),
+    # DoTexModSub 1AC60 (speed <= 0 steps every call: fires) and DoSpecialTexmods 1AF60 skip their step on a frame without a tick.
+    (0x1AC60, "L_0001AC81:;\n", "L_0001AC81:;\n    if (!g_tex_step) goto L_0001ACE1;\n", 1),
+    (0x1AF60, "L_0001AF86:;\n", "L_0001AF86:;\n    if (!g_tex_step) goto L_0001AFBB;\n", 1),
+    # Found and fixed by BonfireOfDreams (Project Gauntlet VR): 75A00 (the select screen's joins): any_start stops at the first pad
+    # with a new START, so of players pressing it in the same frame only one got in. gt_join_all (hle.c) takes the others too.
+    (0x75A00, "L_00075A11:;\n", "L_00075A11:;\n    c->esp = esp; gt_join_all(c);\n", 1),
+    # Found and fixed by BonfireOfDreams (Project Gauntlet VR): 7A930 (DoProcessSkinFX) draws the effect's texture number + its step,
+    # which starts at -1 until the first 30 Hz tick. Invulnerable starts its effect anew each frame, so at 60 fps half its frames
+    # showed the texture before its own (Super Invulnerable's): white and gold in turn. No step below 0; the same at 30 fps.
+    (0x7A930, "L_0007A98D:;\n", "L_0007A98D:;\n    if ((int32_t)eax < 0) eax = 0;\n", 1),
     # Warlocks (enemy type 0x18, Mansion) never vanished at 60 fps (GitHub issue 8). enemy_ai_control (45990) counts the
     # visible time [enemy+2D4] down by [BEB238] (60 Hz ticks this frame) and hides the enemy only when the timer goes BELOW 0;
     # a timer that lands on 0 starts a new visible time. At 30 fps the step is 2, so an odd timer (60 + rand 60) passes 0 and

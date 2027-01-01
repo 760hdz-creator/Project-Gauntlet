@@ -27,6 +27,7 @@
 #include "kelvin.h"
 #include "hdtex.h"
 #include "rt_vk.h"
+#include "rig.h"
 #include "vk_present.h"
 #include "mvec.h"
 #include "invui.h"
@@ -448,7 +449,7 @@ typedef struct { float C0[8][4]; float C1[8][4]; float fogc[4]; float at[4]; flo
 static uint32_t dc_gen = 1;
 static struct {
     uint32_t gen;
-    int topo, vc_ok, pc_ok;
+    int topo, vc_ok, pc_ok, rig;      /* rig: the item shader and its buffers are bound (rig.h) */
     ID3D11PixelShader *ps; ID3D11ShaderResourceView *srv[4]; ID3D11SamplerState *smp[4];
     void *bs, *ds, *rs; uint32_t blend_color; UINT sref;
     ID3D11RenderTargetView *rt[3]; ID3D11DepthStencilView *dsv; int vw, vh;
@@ -1245,7 +1246,8 @@ static void fx_sm_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *
     if (!g_sm.nq) g_sm.nrun = 0;
     if (g_hdm_vn && nv >= 64) {     /* an HD model: its indices were checked when it was loaded */
         SmAdd j = { v, idx, nv, ni / 3 };
-        if (nv >= 1000) gpu_par_small(sm_add_part, &j, 8); else sm_add_part(&j, 0, 1);
+        if (g_rig_job) { g_rig_job->sm = 1; g_rig_job->sm_q = (uint32_t)g_sm.nq; g_rig_job->sm_t = (uint32_t)g_sm.nt; }
+        else if (nv >= 1000) gpu_par_small(sm_add_part, &j, 8); else sm_add_part(&j, 0, 1);
         int q0 = g_sm.nq, t0 = g_sm.nt, n = g_sm.nrun;
         if (n && g_sm.run[n - 1].q1 == q0 && g_sm.run[n - 1].t1 == t0) { g_sm.run[n - 1].q1 += (int)nv; g_sm.run[n - 1].t1 += (int)(ni / 3); }
         else if (n < 2048) { g_sm.run[n].q0 = q0; g_sm.run[n].q1 = q0 + (int)nv; g_sm.run[n].t0 = t0; g_sm.run[n].t1 = t0 + (int)(ni / 3); g_sm.nrun++; }
@@ -1262,6 +1264,120 @@ static void fx_sm_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *
         t[0] = g_sm.nq + idx[i]; t[1] = g_sm.nq + idx[i + 1]; t[2] = g_sm.nq + idx[i + 2];
     }
     g_sm.nq += (int)nv;
+}
+
+/* World items of one rigid piece (rig.h). */
+const RigDraw *g_rig; RigJob *g_rig_job;
+static struct { int state; ID3D11VertexShader *vs; ID3D11InputLayout *il; ID3D11Buffer *cb; RigJob *job; int n; } g_rg;      /* state: 1 ready, -1 not possible */
+#define RIG_JOBS 1024
+typedef struct { ID3D11Buffer *vb, *ib; } RigGpu;
+typedef struct { float M[3][4], col[4], A[4], C[4], den[4], l[4], s4[4], t10[4], t11[4], t12[4]; } RigConst;      /* A.w: lit, C.w: top, den.w: tone, l.w: has tangents */
+static const char *rig_vs_src =
+    "cbuffer V : register(b0) { float4 M[4]; float4 vp; float4 zs; float4 T[16]; float4 ten; };\n"
+    "cbuffer R : register(b1) { float4 R0, R1, R2, col, A, C, den, L, s4, t10, t11, t12; };\n"
+    "struct VO { float4 pos:SV_Position; float4 d:COLOR0; float4 s:COLOR1; float4 t0:TEXCOORD0; float4 t1:TEXCOORD1;\n"
+    "            float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; float fog:FOG; };\n"
+    "float4 tm(int s, float4 t) { return ten[s] > 0 ? float4(dot(T[s*4+0],t), dot(T[s*4+1],t), dot(T[s*4+2],t), dot(T[s*4+3],t)) : t; }\n"
+    "VO main(float3 q:P, float3 n:N, float2 uv:U, float4 tan:T) {\n"
+    "  float4 m = float4(q, 1), p = float4(dot(R0, m), dot(R1, m), dot(R2, m), 1);\n"
+    "  float4 c = float4(dot(M[0], p), dot(M[1], p), dot(M[2], p), dot(M[3], p));\n"                /* from here as vs_src */
+    "  VO o;\n"
+    "  float sx = c.x + vp.x * c.w, sy = c.y + vp.y * c.w;\n"
+    "  o.pos = float4((sx * vp.z - c.w) * zs.y, c.w - sy * vp.w, c.z * zs.x, c.w);\n"
+    "  float d = saturate(dot(n, L.xyz)), top = C.w, knee = top * 0.6;\n"                          /* rig_light (hdmesh.c) */
+    "  float3 k = A.w > 0 ? col.rgb * (den.rgb != 0 ? (A.rgb + C.rgb * d) / (den.rgb != 0 ? den.rgb : 1) : 1) : col.rgb;\n"
+    "  float mx = max(k.r, max(k.g, k.b));\n"
+    "  if (mx > knee) k *= (knee + (top - knee) * (1 - exp(-(mx - knee) / (top - knee)))) / mx;\n"
+    "  o.d = float4(saturate(k * den.w), saturate(col.a)); o.s = s4;\n"
+    "  o.t0 = tm(0, float4(uv, 0, 1)); o.t1 = tm(1, L.w > 0 ? float4(n, 1) : t10); o.t2 = tm(2, L.w > 0 ? tan : t11); o.t3 = tm(3, t12);\n"
+    "  o.fog = 1;\n"
+    "  return o;\n"
+    "}\n";
+static int rig_init(void) {
+    if (g_rg.state) return g_rg.state > 0;
+    g_rg.state = -1;
+    ID3DBlob *b = compile(rig_vs_src, "vs_5_0");
+    static const D3D11_INPUT_ELEMENT_DESC el[4] = {
+        { "P", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 }, { "N", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "U", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 }, { "T", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0 } };
+    g_rg.job = calloc(RIG_JOBS, sizeof *g_rg.job); g_rg.cb = make_buffer(sizeof(RigConst), D3D11_BIND_CONSTANT_BUFFER);
+    if (!b || !g_rg.job || !g_rg.cb || FAILED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_rg.vs)) ||
+        FAILED(ID3D11Device_CreateInputLayout(dev, el, 4, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), &g_rg.il))) {
+        LOG("[gpu] items on the card: not possible, they stay on the processor\n"); return 0;
+    }
+    ID3D10Blob_Release(b);
+    return g_rg.state = 1;
+}
+/* One item for the lists of the ray tracer, the smooth shading and the motion vectors. */
+static void rig_part(void *a, int part, int parts) {
+    (void)a; (void)parts;
+    static __thread struct { RigV *v; float (*n)[3]; uint32_t cap; } t;
+    const RigJob *j = &g_rg.job[part]; const float *l = j->l; float col[258][4];
+    if (!j->sm && !j->rt.on && !j->mv.on) return;
+    if (j->nv > t.cap) { free(t.v); free(t.n); t.cap = j->nv + 4096; t.v = malloc(t.cap * sizeof *t.v); t.n = malloc(t.cap * sizeof *t.n); }
+    rig_light(j->col, j->den, j->A, j->C, j->lit, j->top, j->tone, col);
+    for (uint32_t i = 0; i < j->nv; i++) {      /* as rigid_part (hdmesh.c) */
+        const float *p = j->v[i].p, *n = j->v[i].n; RigV *o = &t.v[i];
+        for (int k = 0; k < 3; k++) {
+            const float *m = j->m[k];
+            o->p[k] = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3]; t.n[i][k] = m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
+        }
+        o->p[3] = 1;
+        float d = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) * 256; d = d > 0 ? d < 256 ? d : 256 : 0;
+        int k = (int)d; float f = d - (float)k; const float *c = col[k];
+        for (int x = 0; x < 4; x++) o->c[x] = c[x] + (c[4 + x] - c[x]) * f;
+        o->uv[0] = j->v[i].uv[0]; o->uv[1] = j->v[i].uv[1]; o->uv[2] = 0; o->uv[3] = 1;
+    }
+    if (j->sm) {
+        for (uint32_t i = 0; i < j->nv; i++) memcpy(g_sm.q[j->sm_q + i], t.v[i].p, 16);
+        memcpy(g_sm.vn[j->sm_q], t.n, (size_t)j->nv * 12);
+        uint32_t *x = &g_sm.tri[j->sm_t * 3], n = j->ni / 3 * 3;
+        for (uint32_t i = 0; i < n; i++) x[i] = j->sm_q + j->idx[i];
+    }
+    if (j->rt.on) rt_vk_rig(&j->rt, t.v, j->nv, j->idx, j->ni);
+    if (j->mv.on) mv_rig(&j->mv, t.v, j->nv, j->idx, j->ni);
+}
+static void rig_drain(void) {
+    if (!g_rg.n) return;
+    par_run(rig_part, NULL, g_rg.n); g_rg.n = 0;
+}
+static void rig_begin(uint32_t nv, const uint32_t *idx, uint32_t ni) {
+    if (g_rg.n == RIG_JOBS) rig_drain();
+    const RigDraw *r = g_rig; RigJob *j = g_rig_job = &g_rg.job[g_rg.n++];
+    memset(j, 0, sizeof *j);
+    j->v = r->v + r->v0; j->idx = idx; j->nv = nv; j->ni = ni; j->top = r->top; j->tone = r->tone; j->lit = r->lit;
+    memcpy(j->m, r->m, sizeof j->m); memcpy(j->col, r->col, 16); memcpy(j->den, r->den, 12); memcpy(j->A, r->A, 12); memcpy(j->C, r->C, 12); memcpy(j->l, r->l, 12);
+}
+static void rig_end(void) {
+    if (!g_rig_job->sm && !g_rig_job->rt.on && !g_rig_job->mv.on) g_rg.n--;
+    g_rig_job = NULL;
+}
+static void rig_draw(uint32_t ni) {
+    const RigDraw *r = g_rig; RigGpu *g = *r->gpu;
+    if (!g) {
+        if (!(g = *r->gpu = calloc(1, sizeof *g))) return;
+        float *b = malloc((size_t)r->nv * 48);
+        for (uint32_t i = 0; b && i < r->nv; i++) { memcpy(b + i * 12, &r->v[i], 32); if (r->tan) memcpy(b + i * 12 + 8, r->tan[i], 16); else memset(b + i * 12 + 8, 0, 16); }
+        D3D11_BUFFER_DESC d = { .ByteWidth = r->nv * 48, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_VERTEX_BUFFER };
+        D3D11_SUBRESOURCE_DATA s = { .pSysMem = b };
+        if (!b || FAILED(ID3D11Device_CreateBuffer(dev, &d, &s, &g->vb))) { g->vb = NULL; g_rg.state = -1; }      /* the next frame draws it as before */
+        d.ByteWidth = r->ni * 4; d.BindFlags = D3D11_BIND_INDEX_BUFFER; s.pSysMem = r->idx;
+        if (FAILED(ID3D11Device_CreateBuffer(dev, &d, &s, &g->ib))) { g->ib = NULL; g_rg.state = -1; }
+        free(b);
+    }
+    if (!g->vb || !g->ib) return;
+    RigConst c; memcpy(c.M, r->m, sizeof c.M); memcpy(c.col, r->col, 16);
+    for (int k = 0; k < 3; k++) { c.A[k] = r->A[k]; c.C[k] = r->C[k]; c.den[k] = r->den[k]; c.l[k] = r->l[k]; }
+    c.A[3] = (float)r->lit; c.C[3] = r->top; c.den[3] = r->tone; c.l[3] = r->tan != NULL;
+    memcpy(c.s4, r->tmpl->a[4], 16); memcpy(c.t10, r->tmpl->a[10], 16); memcpy(c.t11, r->tmpl->a[11], 16); memcpy(c.t12, r->tan ? r->rl : r->tmpl->a[12], 16);
+    D3D11_MAPPED_SUBRESOURCE mp;
+    if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_rg.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) return;
+    memcpy(mp.pData, &c, sizeof c); ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)g_rg.cb, 0);
+    UINT stride = 48, zero = 0;
+    if (!dc.rig) { DC_RAW(IASetInputLayout, g_rg.il); DC_RAW(VSSetShader, g_rg.vs, NULL, 0); DC_RAW(VSSetConstantBuffers, 1, 1, &g_rg.cb); dc.rig = 1; }
+    DC_RAW(IASetVertexBuffers, 0, 1, &g->vb, &stride, &zero);
+    DC_RAW(IASetIndexBuffer, g->ib, DXGI_FORMAT_R32_UINT, 0);
+    ID3D11DeviceContext_DrawIndexed(ctx, ni, r->i0, (INT)r->v0);
 }
 
 static const char *sm_vs_src =
@@ -2198,6 +2314,7 @@ static ID3D11ShaderResourceView *fx_water(ZSurface *z, ID3D11ShaderResourceView 
 
 /* Run the effects on the scene in s (depth in z). Leaves the pipeline state for the next draw to set again. */
 static void fx_apply(Surface *s, ZSurface *z) {
+    rig_drain();
     g_fx.applied = 1;
     if (!s || !z || !z->srv || !g_fx.have_cam || !fx_init()) return;
     if (g_fx.w != s->hw || g_fx.h != s->hh) {
@@ -5718,6 +5835,7 @@ static void draw_state(int topo, const KVertex *v, uint32_t nv, const uint32_t *
             if (cr > cb * 1.4f + 8 && cr > cg * 1.1f) rf = -lava;
         }
         if (rf != 0) { again.wat = 1; again.rf = rf; }
+        if (rf > 0 && g_rig) g_rig->fill(g_rig->fill_arg, 0, 1);
         if (rf != 0) fx_wat_draw(topo, v, nv, idx, ni, &vc, rf, tex_last[0]->anim >= 3, tex_last[0], tex_last[0]->key,
                                !tex_last[0]->steady && tex_last[0]->loop);
     }
@@ -5862,9 +5980,9 @@ static void draw_state(int topo, const KVertex *v, uint32_t nv, const uint32_t *
     apply_states();
 
     /* geometry */
-    UINT first; INT base;
-    if (!geom_push(v, nv, idx, ni, fire_k, &first, &base)) return;
-    if (dc.topo < 0) {   /* the same for every draw */
+    UINT first = 0; INT base = 0;
+    if (!g_rig && !geom_push(v, nv, idx, ni, fire_k, &first, &base)) return;
+    if (dc.topo < 0 || (dc.rig && !g_rig)) {   /* the same for every draw */
         UINT stride = sizeof(KVertex), zero = 0;
         DC_RAW(IASetInputLayout, layout);
         DC_RAW(IASetVertexBuffers, 0, 1, &vbuf, &stride, &zero);
@@ -5875,6 +5993,7 @@ static void draw_state(int topo, const KVertex *v, uint32_t nv, const uint32_t *
         DC_RAW(PSSetShaderResources, 0, 4, srvs);
         DC_RAW(PSSetSamplers, 0, 4, smps);
         memcpy(dc.srv, srvs, sizeof srvs); memcpy(dc.smp, smps, sizeof smps);
+        dc.rig = 0;
     }
     if (dc.topo != topo) {
         DC_RAW(IASetPrimitiveTopology, topo == KTOPO_TRIS ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST :
@@ -5886,6 +6005,7 @@ static void draw_state(int topo, const KVertex *v, uint32_t nv, const uint32_t *
     if (memcmp(dc.srv, srvs, sizeof srvs)) { DC_RAW(PSSetShaderResources, 0, 4, srvs); memcpy(dc.srv, srvs, sizeof srvs); }
     if (memcmp(dc.smp, smps, sizeof smps)) { DC_RAW(PSSetSamplers, 0, 4, smps); memcpy(dc.smp, smps, sizeof smps); }
     if (key.hdm) { ID3D11ShaderResourceView *x[2] = {hdm_nrm->srv, hdm_orm ? hdm_orm->srv : NULL}; DC_RAW(PSSetShaderResources, 11, 2, x); }
+    if (g_rig) { rig_draw(ni); return; }
     batch_add(first, ni);
     ip_rec_draw(topo, v, nv, ni, first, base, ip_mv0);
     mv_draw_again(ni, first, 0);
@@ -6379,7 +6499,7 @@ static void mv_scene_end(Surface *s) {
     float r[4];
     present_rect(s, r);
     v.x = r[0]; v.y = r[1]; v.w = r[2]; v.h = r[3]; v.k = s->k; v.W = bb_w; v.H = bb_h;
-    if (!g_mv.found) g_mv.found = mv_match(dev, ctx, &v, compile, &g_mv.st);
+    if (!g_mv.found) g_mv.found = (rig_drain(), mv_match)(dev, ctx, &v, compile, &g_mv.st);
     mv_draw(dev, ctx, &v, g_mv.mv.rtv, g_mv.z.rtv, &g_mv.st);
 #ifdef _WIN32
     if (fg) {
@@ -6491,7 +6611,7 @@ static void blur_run(Surface *s) {
         mv_camera();
         MvView v = g_mv.v;
         v.x = v.y = 0; v.w = (float)vw; v.h = (float)vh; v.k = s->k; v.W = vw; v.H = vh;
-        if (!g_mv.found) g_mv.found = mv_match(dev, ctx, &v, compile, &g_mv.st);
+        if (!g_mv.found) g_mv.found = (rig_drain(), mv_match)(dev, ctx, &v, compile, &g_mv.st);
         if (!g_mv.found || !mv_draw(dev, ctx, &v, g_blur.mv.rtv, g_blur.z.rtv, &g_mv.st)) return;
     }
     dc_gen++;
@@ -6997,7 +7117,7 @@ static void ip_on_flip(Surface *s) {
         ip_flush();
         if (g_ip.multi) {   /* GT_FG=3: one picture of ours for each refresh until the next real frame (pc_present queues them) */
 #ifdef _WIN32
-            if (!g_mv.found && s && g_mv.persp >= 8 && g_mv.scene == s) { mv_camera(); g_mv.found = mv_match(dev, ctx, &g_mv.v, compile, &g_mv.st); }
+            if (!g_mv.found && s && g_mv.persp >= 8 && g_mv.scene == s) { mv_camera(); g_mv.found = (rig_drain(), mv_match)(dev, ctx, &g_mv.v, compile, &g_mv.st); }
             float ts[8];
             int n = pc_times(ts), ok = s && g_pc.on && !g_ip.over && g_mv.found;
             {   /* GT_IPT=T (test, with GT_PCDUMP): two pictures at time T, the first with pass 12's tight limit, then the real frame. T=1 must equal it, T=0 the one before */
@@ -7127,7 +7247,7 @@ static void up_finish(void) {
     MvView v = g_mv.v;
     v.x = g_up.jx; v.y = g_up.jy; v.w = (float)l->hw; v.h = (float)l->hh; v.k = l->k; v.W = l->hw; v.H = l->hh;
     MvStats *st = &g_mv.st;
-    g_mv.found = mv_match(dev, ctx, &v, compile, st);
+    g_mv.found = (rig_drain(), mv_match)(dev, ctx, &v, compile, st);
     LARGE_INTEGER t, f;
     QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
     float ms = (float)(1000.0 * (t.QuadPart - g_up.t.QuadPart) / f.QuadPart);
@@ -7335,6 +7455,7 @@ static void cycle_tick(void) {
 }
 
 static void flip_impl(uint32_t addr) {
+    rig_drain();
     (void)ctx;                                                 /* the held draws */
     if (!ready()) return;
     frame_no++;
@@ -7643,9 +7764,16 @@ static void hdm_draw_impl(const uint32_t *kreg, void *tex, void *nrm, void *orm,
     KREG(K_CULL_EN) = 0;                 /* the mesh is closed; the winding of the mirrored export is not the game's */
     KREG(K_TEXMAT_EN) = 0;               /* its UVs are final */
     hdm_tex = tex; hdm_nrm = nrm; hdm_orm = orm;
+    if (g_rig) rig_begin(nv, idx, ni);
     draw_impl(KTOPO_TRIS, v, nv, idx, ni);
+    if (g_rig) rig_end();
     hdm_tex = hdm_nrm = hdm_orm = NULL;
     memcpy(g_kreg, save, sizeof save); g_kreg_gen++;
+}
+int gpu_rig_ok(const uint32_t *k) {
+    const float *c = (const float *)&k[K_COMPOSITE >> 2];
+    return !g_ip.rec && !bug_rec && !g_mv.hud_on && !g_fx.applied && !g_fx.log && rig_init() && (k[K_DEPTH_TEST_EN >> 2] & 1) && (k[K_DEPTH_MASK >> 2] & 1) &&
+           (k[K_COLOR_MASK >> 2] & 0x010101) == 0x010101 && !((k[K_BLEND_EN >> 2] & 1) && k[K_BLEND_DFACTOR >> 2] == 1) && c[12] * c[12] + c[13] * c[13] + c[14] * c[14] > 1e-12f;
 }
 void gpu_par_locked(void (*fn)(void *, int, int), void *arg, int parts) {     /* for hdmesh.c */
     AcquireSRWLockExclusive(&gpu_lock); gpu_par_small(fn, arg, parts); ReleaseSRWLockExclusive(&gpu_lock);
@@ -7653,7 +7781,29 @@ void gpu_par_locked(void (*fn)(void *, int, int), void *arg, int parts) {     /*
 void gpu_hdm_draw(const uint32_t *kreg, void *tex, void *nrm, void *orm, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
     FT_LOCKED(1, hdm_draw_impl(kreg, tex, nrm, orm, v, nv, idx, ni));
 }
+/* GT_OPT=<mask>: which speed-ups are used (rig.h; all). GT_AB=<mask>: those change every 60 frames, and the log gets the mean time of
+ * a frame with and without them: both halves come from the same minute and the same place. */
+static int opt_mask = -1, opt_ab;
+int gt_opt(int bit) {
+    if (opt_mask < 0) { const char *e = getenv("GT_OPT"); opt_mask = e && *e ? atoi(e) & 0xFFFF : 0xFFFF; e = getenv("GT_AB"); opt_ab = e ? atoi(e) & 0xFFFF : 0; }
+    return opt_mask & bit;
+}
+static void opt_flip(void) {
+    static uint32_t n; static LARGE_INTEGER t0; static double sum[2]; static int cnt[2], rounds; LARGE_INTEGER t, f;
+    gt_opt(0);
+    if (!opt_ab) return;
+    QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+    int on = (opt_mask & opt_ab) != 0;
+    if (n % 60 >= 10) { sum[on] += (double)(t.QuadPart - t0.QuadPart) * 1000 / f.QuadPart; cnt[on]++; }      /* not the first frames after a change */
+    t0 = t;
+    if (++n % 60) return;
+    opt_mask ^= opt_ab;
+    if (++rounds % 4) return;
+    LOG("[ab] f%u: %.2f ms a frame without, %.2f ms with %X\n", frame_no, sum[0] / (cnt[0] ? cnt[0] : 1), sum[1] / (cnt[1] ? cnt[1] : 1), opt_ab);
+    sum[0] = sum[1] = 0; cnt[0] = cnt[1] = 0;
+}
 void gpu_flip(uint32_t addr) {
+    opt_flip();
     FT_LOCKED(2, (flip_impl(addr), dc_gen++));
     if (ft_on > 0) { memcpy(ft_last, ft_acc, sizeof ft_last); memset(ft_acc, 0, sizeof ft_acc); }
 }

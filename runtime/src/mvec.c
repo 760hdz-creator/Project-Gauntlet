@@ -14,6 +14,7 @@
 #include <string.h>
 #include "rt.h"
 #include "mvec.h"
+#include "rig.h"
 
 #define MAX_V (1u << 18)
 #define MAX_I (1u << 20)
@@ -61,7 +62,14 @@ int mv_add(const MvDraw *d) {
     float m[3] = {0, 0, 0};
     uint64_t key = mix(mix(mix(0x1234567, d->tex), d->nv), d->ni * 2 + (d->zwrite != 0));
     uint32_t step = d->nv > 16 ? d->nv / 16 : 1;
-    for (uint32_t i = 0; i < d->nv; i++) {
+    RigMv *rig = g_rig_job ? &g_rig_job->mv : NULL;      /* an item whose vertices are made later (rig.h): only what the search needs */
+    if (rig) {
+        const HVert *hv = g_rig->v + g_rig->v0; const float *c = g_rig->mean;
+        for (uint32_t i = 0; i < d->nv; i += step) { uint32_t a, b; memcpy(&a, &hv[i].uv[0], 4); memcpy(&b, &hv[i].uv[1], 4); key = mix(mix(key, a), b); }
+        for (int k = 0; k < 3; k++) { const float *t = g_rig->m[k]; m[k] = (t[0] * c[0] + t[1] * c[1] + t[2] * c[2] + t[3]) * (float)d->nv; }
+        rig->on = 1; rig->q = f->q + f->nv; rig->h = light ? NULL : f->h + f->nv; rig->uv = f->uv + f->nv; rig->idx = f->idx + f->ni; memcpy(rig->T, d->T, sizeof rig->T);
+        const float mm[4][4] = { { x0, x1, x2, x3 }, { y0, y1, y2, y3 }, { M[8], M[9], M[10], M[11] }, { M[12], M[13], M[14], M[15] } }; memcpy(rig->m, mm, sizeof mm);
+    } else for (uint32_t i = 0; i < d->nv; i++) {
         const float *q = (const float *)((const char *)d->pos + (size_t)i * d->stride), *t = (const float *)((const char *)d->uv + (size_t)i * d->stride);
         float *h = f->h[f->nv + i], *o = f->q[f->nv + i], *u = f->uv[f->nv + i];
         for (int k = 0; k < 3; k++) { o[k] = q[k]; m[k] += q[k]; }
@@ -75,7 +83,7 @@ int mv_add(const MvDraw *d) {
         u[1] = d->T[4] * t[0] + d->T[5] * t[1] + d->T[6] * t[2] + d->T[7] * t[3];
     }
     for (int k = 0; k < 3; k++) r->mean[k] = m[k] / d->nv;
-    if (!light) memcpy(f->idx + f->ni, d->idx, (size_t)d->ni * 4);
+    if (!light && !rig) memcpy(f->idx + f->ni, d->idx, (size_t)d->ni * 4);
     r->key = key; r->v0 = f->nv; r->nv = d->nv; r->i0 = f->ni; r->ni = d->ni; r->used = 0; r->zwrite = d->zwrite;
     r->cut = light ? NULL : d->cut;
     if (r->cut) ID3D11ShaderResourceView_AddRef(r->cut);
@@ -84,6 +92,18 @@ int mv_add(const MvDraw *d) {
     if (d->zwrite && d->nv > f->best) { f->best = d->nv; memcpy(f->M, M, sizeof f->M); f->ox = d->ox; f->oy = d->oy; }
     f->n++; f->nv += d->nv; f->ni += d->ni;
     return (int)r->v0;
+}
+
+/* rig_part: the vertices of one item, in the place mv_add took for them */
+void mv_rig(const RigMv *r, const RigV *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
+    for (uint32_t i = 0; i < nv; i++) {
+        const float *q = v[i].p, *t = v[i].uv;
+        for (int k = 0; k < 3; k++) r->q[i][k] = q[k];
+        if (!r->h) continue;
+        for (int k = 0; k < 4; k++) r->h[i][k] = r->m[k][0] * q[0] + r->m[k][1] * q[1] + r->m[k][2] * q[2] + r->m[k][3];
+        for (int k = 0; k < 2; k++) r->uv[i][k] = r->T[k * 4] * t[0] + r->T[k * 4 + 1] * t[1] + r->T[k * 4 + 2] * t[2] + r->T[k * 4 + 3] * t[3];
+    }
+    if (r->h) memcpy(r->idx, idx, (size_t)ni * 4);
 }
 
 static const char *vs_src =

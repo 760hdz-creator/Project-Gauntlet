@@ -18,6 +18,7 @@
 #include <string.h>
 #include "rt.h"
 #include "rt_vk.h"
+#include "rig.h"
 #include "rt_light_spv.h"
 
 typedef struct { VkBuffer b; VkDeviceMemory m; VkDeviceSize size; VkDeviceAddress a; void *p; } Buf;
@@ -224,6 +225,18 @@ static void add_part(void *a, int part, int parts) {
     }
 }
 
+static void cut_tris(CutTri *c, const float *uv, int stride, const float *T, const uint32_t *idx, uint32_t ni, uint32_t mask, uint32_t wrap) {
+    for (uint32_t i = 0; i < ni; i += 3, c++) {
+        CutTri t;
+        for (int k = 0; k < 3; k++) {
+            const float *q = (const float *)((const char *)uv + (size_t)idx[i + k] * stride);
+            t.uv[k * 2] = T[0] * q[0] + T[1] * q[1] + T[2] * q[2] + T[3] * q[3];
+            t.uv[k * 2 + 1] = T[4] * q[0] + T[5] * q[1] + T[6] * q[2] + T[7] * q[3];
+        }
+        t.mask = mask; t.wrap = wrap;
+        *c = t;
+    }
+}
 void rt_vk_add(const float *M, float ox, float oy, const float *pos, int stride, uint32_t nv, const uint32_t *idx, uint32_t ni, const RtCut *cut,
                const float *dif, uint32_t base, uint32_t emit) {
     if (R.state <= 0) return;
@@ -245,29 +258,37 @@ void rt_vk_add(const float *M, float ox, float oy, const float *pos, int stride,
     const float y0 = M[4] + oy * M[12], y1 = M[5] + oy * M[13], y2 = M[6] + oy * M[14], y3 = M[7] + oy * M[15];
     float (*pt)[3] = R.vtx + R.nv;
     RtVtx vj = { pt, pos, stride, nv, { { x0, x1, x2, x3 }, { y0, y1, y2, y3 }, { M[12], M[13], M[14], M[15] } } };
-    if (nv >= 1000) gpu_par_small(vtx_part, &vj, 8); else vtx_part(&vj, 0, 1);
+    RigRt *rig = g_rig_job ? &g_rig_job->rt : NULL;      /* an item whose vertices are made later (rig.h) */
+    if (rig) { rig->on = 1; rig->pt = pt; memcpy(rig->m, vj.m, sizeof vj.m); }
+    else if (nv >= 1000) gpu_par_small(vtx_part, &vj, 8); else vtx_part(&vj, 0, 1);
     uint32_t *d = cut ? R.cidx + R.nc * 3 : R.idx + R.ni, vb = R.nv;
     R.nv += nv; R.draws++;
     if (cut) ni -= ni % 3;
-    for (uint32_t i = 0; i < ni; i++) d[i] = idx[i] + vb;
+    if (!rig) for (uint32_t i = 0; i < ni; i++) d[i] = idx[i] + vb;
     uint32_t *co = R.col + (cut ? MAX_IDX / 3 + R.nc : R.ni / 3) * 2;  /* rt_light.comp: 0xBBGGRR | light it sends << 24, then its normal */
     if (emit) R.glow += ni / 3;
     const float bc[3] = { (float)(base >> 16 & 255), (float)(base >> 8 & 255), (float)(base & 255) };
     RtJob j = { pt, idx, co, dif, stride, ni / 3, emit, { bc[0], bc[1], bc[2] } };
+    if (rig) {
+        rig->d = d; rig->vb = vb; rig->co = co; rig->emit = emit; memcpy(rig->bc, bc, sizeof bc);
+        if (cut) { rig->cut = R.ctri + R.nc; memcpy(rig->T, cut->T, sizeof cut->T); rig->mask = mi; rig->wrap = (uint32_t)cut->wrap; R.nc += ni / 3; }
+        else R.ni += ni;
+        return;
+    }
     if (ni >= 1500) gpu_par_small(add_part, &j, 8); else add_part(&j, 0, 1);
     if (!cut) { R.ni += ni; return; }
-    CutTri *c = R.ctri + R.nc;
-    for (uint32_t i = 0; i < ni; i += 3, c++) {
-        CutTri t;
-        for (int k = 0; k < 3; k++) {
-            const float *q = (const float *)((const char *)cut->uv + (size_t)idx[i + k] * stride), *T = cut->T;
-            t.uv[k * 2] = T[0] * q[0] + T[1] * q[1] + T[2] * q[2] + T[3] * q[3];
-            t.uv[k * 2 + 1] = T[4] * q[0] + T[5] * q[1] + T[6] * q[2] + T[7] * q[3];
-        }
-        t.mask = mi; t.wrap = (uint32_t)cut->wrap;
-        *c = t;
-    }
+    cut_tris(R.ctri + R.nc, cut->uv, stride, cut->T, idx, ni, mi, (uint32_t)cut->wrap);
     R.nc += ni / 3;
+}
+/* rig_part: the triangles of one item, in the place rt_vk_add took for them */
+void rt_vk_rig(const RigRt *r, const RigV *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
+    RtVtx vj = { r->pt, v->p, sizeof *v, nv, {{0}} }; memcpy(vj.m, r->m, sizeof vj.m);
+    vtx_part(&vj, 0, 1);
+    if (r->cut) ni -= ni % 3;
+    for (uint32_t i = 0; i < ni; i++) r->d[i] = idx[i] + r->vb;
+    RtJob j = { r->pt, idx, r->co, v->c, sizeof *v, ni / 3, r->emit, { r->bc[0], r->bc[1], r->bc[2] } };
+    add_part(&j, 0, 1);
+    if (r->cut) cut_tris(r->cut, v->uv, sizeof *v, r->T, idx, ni, r->mask, r->wrap);
 }
 
 ID3D11RenderTargetView *rt_vk_gbuf(int w, int h) {

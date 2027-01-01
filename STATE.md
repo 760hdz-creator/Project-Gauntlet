@@ -5883,3 +5883,11 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - Test aids: GT_AB=<mask> (log "[ab]", on / off every 60 frames), GT_OPT=<mask>; 1 items, 2 light sums, 4 smooth shading. out/rig_cmp.py <tag> <tag> compares GT_DET=1 pictures; two runs of one exe already differ in up to 2 % of the pixels (fog noise, flames).
 - Not tested: a real play session, FSR 3 upscaling with it, AMD's own frame generation, other cards than NVIDIA, Linux beyond compiling.
 - The Linux COMPILE check (out/lxchk.sh) does not link: InterlockedExchangeAdd, MemoryBarrier, YieldProcessor, SwitchToThread and rt_vk_rig were missing until the play test of the 0.2.25 package.
+
+## RELEASED v0.2.25 (2027-01-01 about 1 AM, GitLab + forge + GitHub, tag v0.2.25 = ed10047)
+- Notes out/notes0225.md, hashes out/sha0225.txt, all 9 downloads match. Homepage deployed. GitHub #22 and #23 answered, both still open (waiting for the reporter).
+- Windows files built in G:\gt-old\win0225 (clean clone), Linux + Android kit by wsl_rel0225.sh, play test wsl_play0225.sh, then wsl_play2_0225.sh (the first start only makes out/hdd and stops).
+- tools/gauntlet.profdata was missing from the Windows package since 0.2.23; now in SHIP (tools/package.py). The Linux package still has none (other compiler, not tried).
+- K1 spot with the release build: 49 to 53 fps (installed `speed` build 54 to 56; runs differ by a few fps). The profile made no clear difference there.
+- TESTED: zip --prepare, that build at K1 (0 FATAL); Linux install + A1 off-screen (stops in the software driver at the same place as 0.2.24); Android link. NOT TESTED: setup / update run, online play, real Linux card, phone, AMD and Intel cards.
+- Cameras: branch `cameras` (local only), not in this release.

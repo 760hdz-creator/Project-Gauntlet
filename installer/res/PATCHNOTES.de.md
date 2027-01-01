@@ -1,3 +1,26 @@
+## 0.2.25
+
+**Neu**
+
+- **Viel schneller mit HD-Objekten.** Level voller Fässer, Truhen und Gold laufen deutlich flüssiger. Die langsamste Stelle, die wir kennen, das Schiffsdeck im Himmelsreich, stieg auf unserem PC von etwa 8 auf 57 Bilder pro Sekunde.
+- **Die Recomp-Bilderzeugung** funktioniert jetzt auch an solchen Stellen. Vorher entstanden dort keine zusätzlichen Bilder.
+- **Karten und Banner für Gegenstände auf Französisch und Deutsch**, dazu die Mitte der Anzeige.
+- **HDR-Spitzenhelligkeit.** Für Fernseher, die mehr melden, als sie zeigen können. Unter Grafik.
+- **Volle Auflösung bei skalierten Bildschirmen.** Mit eingeschalteter Windows-Skalierung bekommt ein 4K-Bildschirm jetzt ein echtes 4K-Bild.
+
+**Behoben**
+
+- HD-Helden verschwanden bei Nahkampf-Kombos für einen Moment.
+- Blut wurde über Feuer gezeichnet.
+- Kleine Blutstropfen flackerten, wenn sich die Kamera bewegte.
+- Die Magie eines Tranks konnte in einem großen Kampf gleich nach dem Wurf verschwinden.
+- Feuer, Aufzüge und Kristalle bewegten sich bei 60 Bildern pro Sekunde doppelt so schnell.
+- Der unverwundbare Held flackerte zwischen Silber und Gold.
+- Wenn mehrere Spieler im selben Moment Start drückten, kam nur einer ins Spiel.
+- Der Trank der Gothic-V2-Anzeige ragte aus seinem Feld.
+
+Die Korrekturen für Animationstempo, unverwundbaren Helden und Beitritt stammen von BonfireOfDreams, von dem Project Gauntlet VR ist.
+
 ## 0.2.24
 
 **Neu**

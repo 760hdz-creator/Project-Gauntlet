@@ -1,3 +1,26 @@
+## 0.2.25
+
+**New**
+
+- **Much faster with HD items.** Levels full of barrels, chests and gold run far smoother. The slowest place we know, the ship deck in the Sky realm, went from about 8 fps to 57 on our PC.
+- **Recomp frame generation** now works in those places too. There it made no extra pictures before.
+- **Maps and pick-up banners in French and German**, and the middle of the HUD as well.
+- **HDR peak brightness.** For TVs that report more than they can show. Under Graphics.
+- **Full resolution on scaled screens.** With Windows scaling on, a 4K screen now gets a real 4K picture.
+
+**Fixed**
+
+- HD heroes vanished for a moment during melee combos.
+- Blood was drawn over fire.
+- Small blood drops flickered when the camera moved.
+- Potion magic could disappear right after the throw in a big fight.
+- Fires, lifts and crystals moved twice too fast at 60 fps.
+- The Invulnerable hero flickered between silver and gold.
+- When several players pressed Start at the same moment, only one joined.
+- The potion of the Gothic V2 HUD stuck out of its box.
+
+The fixes for animation speed, the Invulnerable hero and joining come from BonfireOfDreams, who makes Project Gauntlet VR.
+
 ## 0.2.24
 
 **New**

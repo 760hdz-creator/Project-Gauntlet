@@ -95,7 +95,17 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 
 ## Features
 
-**New in 0.2.24**
+**New in 0.2.25**
+
+- **Much faster with HD items.** The slowest place we know, a ship deck with 490 HD items, went from about 8 fps to 57 on our PC (RTX 4080 SUPER, 3440x1440).
+- **Recomp frame generation** now works in those busy places too. [More](#frame-generation-and-hdr)
+- **Realm maps, pick-up banners and the middle of the HUD** in French and German. [How](#french-and-german)
+- **HDR peak brightness** setting, for TVs that report more than they can show.
+- **Full resolution** on screens that use Windows scaling.
+- **Fixed:** HD heroes that vanished in melee combos, blood drawn over fire, flickering blood drops, potion magic lost in big fights, animations that ran too fast at 60 fps, a flickering Invulnerable hero, and players who could not join at the same moment.
+
+<details>
+<summary><b>New in 0.2.24</b></summary>
 
 - **HD world items.** New 3D barrels, chests, gold, keys, food, crystals, power-ups, levers and traps. Only 72 MB, no need to download the other HD packs again. [See them](#world-items)
 - **New effects** for potions, explosions and poison gas, in the same pack.
@@ -105,6 +115,8 @@ You need your own Xbox copy of the game (a disc image). The installer turns it i
 - **Esc pauses the game** instead of closing it.
 - **Sliders** move in steps of 1.
 - **Fixed:** a frozen picture when motion blur was turned on, dark bands and ghosts with Recomp frame generation, mist that was too bright near lamps, and poison gas that vanished early.
+
+</details>
 
 <details>
 <summary><b>New in 0.2.23</b></summary>

@@ -1,3 +1,26 @@
+## 0.2.25
+
+**Nouveau**
+
+- **Beaucoup plus rapide avec les objets HD.** Les niveaux remplis de tonneaux, de coffres et d'or sont bien plus fluides. L'endroit le plus lent connu, le pont du navire du royaume du ciel, est passé d'environ 8 à 57 images par seconde sur notre PC.
+- **La génération d'images Recomp** fonctionne maintenant aussi à ces endroits. Avant, elle n'y créait aucune image.
+- **Cartes et bannières d'objets en français et en allemand**, ainsi que le centre de l'interface.
+- **Luminosité maximale HDR.** Pour les téléviseurs qui annoncent plus qu'ils ne peuvent afficher. Dans Graphismes.
+- **Pleine résolution sur les écrans mis à l'échelle.** Avec la mise à l'échelle de Windows, un écran 4K reçoit maintenant une vraie image 4K.
+
+**Corrigé**
+
+- Les héros HD disparaissaient un instant pendant les combos au corps à corps.
+- Le sang était dessiné par-dessus le feu.
+- Les petites gouttes de sang scintillaient quand la caméra bougeait.
+- La magie d'une potion pouvait disparaître juste après le lancer dans un grand combat.
+- Les feux, les ascenseurs et les cristaux bougeaient deux fois trop vite à 60 images par seconde.
+- Le héros invulnérable clignotait entre l'argent et l'or.
+- Quand plusieurs joueurs appuyaient sur Start au même instant, un seul entrait.
+- La potion de l'interface Gothic V2 dépassait de sa case.
+
+Les corrections de la vitesse des animations, du héros invulnérable et de l'entrée des joueurs viennent de BonfireOfDreams, qui fait Project Gauntlet VR.
+
 ## 0.2.24
 
 **Nouveau**

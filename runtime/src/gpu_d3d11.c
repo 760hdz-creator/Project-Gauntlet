@@ -1150,43 +1150,87 @@ static void fx_pass(int pass, FxTex *dst, ID3D11RenderTargetView *rtv, int w, in
  * away from its own (GT_SMOOTHANGLE degrees, default 62: a barrel gets round, a wall corner stays a corner), and draws
  * them again at the size of the light pass into sm.n: normal * 0.5 + 0.5, alpha 1. Only where the depth is the visible
  * surface's. The light pass (5) takes that normal where alpha is 1. GT_SMOOTHLOG=1 logs the counts. */
-/* A few helper threads for loops over vertices: fn(arg, part, parts) once for every part, on them and the caller, which returns when all
- * are done. Only for the thread that holds gpu_lock; fn must not touch the device. GT_PAR=n helpers (default 3, fewer on a small
- * processor; 0 = everything on the caller). */
-static struct { int init, n; HANDLE go, done; void (*fn)(void *, int, int); void *arg; int parts; volatile LONG next, left; } g_par;
+/* Helper threads for loops over vertices: fn(arg, part, parts) once for every part, on them and the caller, which returns when all
+ * are done. Only for the thread that holds gpu_lock; fn must not touch the device. GT_PAR=n helpers (default 7, fewer on a smaller
+ * processor; 0 = everything on the caller).
+ * A helper without work looks for some for a fifth of a millisecond before it sleeps: a frame can have 300 HD models, each with a few
+ * short loops, and waking a thread takes as long as one of those. Whoever is still busy or asleep is left out of a short job (a
+ * sleeper is woken for the next one), so the caller only ever waits for helpers that are at work on this job. */
+typedef struct { volatile LONG st; int nap; HANDLE ev; } ParHelper;      /* st: 0 at work, 1 looking for work, 2 asleep; nap: woken without a job */
+static struct { int init, n; ParHelper h[15]; void (*fn)(void *, int, int); void *arg; int parts; volatile LONG next, left; } g_par;
 static void par_parts(void) {
     for (;;) { int k = (int)InterlockedIncrement(&g_par.next) - 1; if (k >= g_par.parts) return; g_par.fn(g_par.arg, k, g_par.parts); }
 }
 static DWORD WINAPI par_thread(void *u) {
-    (void)u;
-    for (;;) { WaitForSingleObject(g_par.go, INFINITE); par_parts(); if (InterlockedDecrement(&g_par.left) == 0) SetEvent(g_par.done); }
+    ParHelper *h = u;
+    LARGE_INTEGER f, t0, t; QueryPerformanceFrequency(&f); f.QuadPart /= 5000;
+    for (;;) {
+        InterlockedExchange(&h->st, 1);
+        QueryPerformanceCounter(&t0);
+        for (;;) {
+            int k = 0; while (k < 64 && h->st == 1) { YieldProcessor(); k++; }
+            if (h->st != 1) break;
+            QueryPerformanceCounter(&t);
+            if (t.QuadPart - t0.QuadPart > f.QuadPart && InterlockedCompareExchange(&h->st, 2, 1) == 1) { WaitForSingleObject(h->ev, INFINITE); break; }
+        }
+        MemoryBarrier();
+        if (h->nap) { h->nap = 0; continue; }
+        par_parts();
+        InterlockedDecrement(&g_par.left);
+    }
 }
-static void par_run(void (*fn)(void *, int, int), void *arg, int parts) {
+static void par_job(void (*fn)(void *, int, int), void *arg, int parts, int small_) {
     if (!g_par.init) {
         g_par.init = 1;
         const char *e = getenv("GT_PAR"); SYSTEM_INFO si; GetSystemInfo(&si);
-        int c = (int)si.dwNumberOfProcessors, n = e && *e ? atoi(e) : c >= 8 ? 3 : c >= 4 ? 1 : 0;
+        int c = (int)si.dwNumberOfProcessors, n = e && *e ? atoi(e) : c >= 16 ? 7 : c >= 12 ? 5 : c >= 8 ? 3 : c >= 4 ? 1 : 0;
         if (n > 15) n = 15;
-        if (n > 0) { g_par.go = CreateSemaphoreA(NULL, 0, 64, NULL); g_par.done = CreateEventW(NULL, FALSE, FALSE, NULL); }
-        for (int i = 0; i < n && g_par.go && g_par.done; i++) { HANDLE t = CreateThread(NULL, 0, par_thread, NULL, 0, NULL); if (!t) break; CloseHandle(t); g_par.n++; }
+        for (int i = 0; i < n; i++) {
+            ParHelper *h = &g_par.h[i]; h->ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+            HANDLE t = h->ev ? CreateThread(NULL, 0, par_thread, h, 0, NULL) : NULL; if (!t) break;
+            CloseHandle(t); g_par.n++;
+        }
         LOG("[gpu] %d helper threads\n", g_par.n);
     }
     g_par.fn = fn; g_par.arg = arg; g_par.parts = parts; g_par.next = 0;
-    if (g_par.n) { g_par.left = g_par.n; ReleaseSemaphore(g_par.go, g_par.n, NULL); }
+    int out = 1; g_par.left = g_par.n + 1;            /* one for the caller, so it cannot reach 0 before the ones left out are known */
+    MemoryBarrier();
+    for (int i = 0; i < g_par.n; i++) {
+        ParHelper *h = &g_par.h[i];
+        if (InterlockedCompareExchange(&h->st, 0, 1) == 1) continue;
+        if (h->st == 2) {                              /* only this thread wakes one: it stays 2 until here */
+            if (small_) { h->nap = 1; out++; }
+            InterlockedExchange(&h->st, 0); SetEvent(h->ev);
+        } else out++;
+    }
     par_parts();
-    if (g_par.n) WaitForSingleObject(g_par.done, INFINITE);      /* every helper has seen this job: none is late for the next */
+    InterlockedExchangeAdd(&g_par.left, -out);
+    for (int k = 0; g_par.left > 0; k++) { if (k < 20000) YieldProcessor(); else SwitchToThread(); }
+    MemoryBarrier();
 }
+static void par_run(void (*fn)(void *, int, int), void *arg, int parts) { par_job(fn, arg, parts, 0); }
+void gpu_par_small(void (*fn)(void *, int, int), void *arg, int parts) { par_job(fn, arg, parts, 1); }   /* under gpu_lock */
 extern const float (*g_hdm_vn)[3];   /* hdmesh.c: the normals of the HD model being drawn */
 static struct {
     int on, log, failed; float cosc, tri2;   /* tri2: (GT_SMOOTHTRI, longest edge of a character's triangle in world units) squared */
     float (*q)[4], (*vn)[3]; int nq, capq;   /* vn: the normals an HD model brings along ([0] > 1e9: none, joined here) */
     uint32_t *tri; int nt, capt; int have, skipped; float M[16], vp[4], zs[4];
-    ID3D11Buffer *vb, *cb; int vbcap; ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11InputLayout *il;
+    ID3D11Buffer *vb, *vbs[4], *cb; int vbcap[4], vbi; ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11InputLayout *il;
     ID3D11DepthStencilState *ds; ID3D11RasterizerState *rs; ID3D11Texture2D *ztex; ID3D11DepthStencilView *dsv; int zw, zh;
     FxTex n;
     uint32_t *grp, *tab, *start, *list; float (*P)[3], (*fn)[4]; int capw, capf, ntab;
+    struct { int q0, q1, t0, t1; } run[2048]; int nrun;   /* HD models: vertices q0..q1 and triangles t0..t1 need no joining; a run that did not fit is found by its vn */
 } g_sm;
 
+typedef struct { const KVertex *v; const uint32_t *idx; uint32_t nv, nt; } SmAdd;
+static void sm_add_part(void *a, int k, int m) {
+    const SmAdd *j = a; const uint32_t b = (uint32_t)g_sm.nq;
+    uint32_t i0 = (uint32_t)((uint64_t)j->nv * k / m), i1 = (uint32_t)((uint64_t)j->nv * (k + 1) / m);
+    for (uint32_t i = i0; i < i1; i++) memcpy(g_sm.q[b + i], j->v[i].a[0], 16);
+    memcpy(g_sm.vn[b + i0], g_hdm_vn[i0], (size_t)(i1 - i0) * 12);
+    uint32_t t1 = (uint32_t)((uint64_t)j->nt * (k + 1) / m) * 3; uint32_t *t = &g_sm.tri[g_sm.nt * 3];
+    for (uint32_t i = (uint32_t)((uint64_t)j->nt * k / m) * 3; i < t1; i++) t[i] = b + j->idx[i];
+}
 static void fx_sm_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const VSConst *vc) {
     if (!g_sm.on || !g_fx.lit || g_fx.applied || topo != KTOPO_TRIS || !idx || ni < 3) return;
     if (!cur_rt || cur_rt->w != 640 || cur_rt->h != 480 || !cur_zs) return;
@@ -1198,6 +1242,16 @@ static void fx_sm_draw(int topo, const KVertex *v, uint32_t nv, const uint32_t *
     else if (memcmp(g_sm.M, M, sizeof g_sm.M)) { g_sm.skipped++; return; }      /* another camera: keeps its facets */
     if (g_sm.nq + (int)nv > g_sm.capq) { g_sm.capq = (g_sm.nq + (int)nv) * 2 + 4096; g_sm.q = realloc(g_sm.q, (size_t)g_sm.capq * sizeof *g_sm.q); g_sm.vn = realloc(g_sm.vn, (size_t)g_sm.capq * sizeof *g_sm.vn); }
     if (g_sm.nt + (int)(ni / 3) > g_sm.capt) { g_sm.capt = (g_sm.nt + (int)(ni / 3)) * 2 + 4096; g_sm.tri = realloc(g_sm.tri, (size_t)g_sm.capt * 12); }
+    if (!g_sm.nq) g_sm.nrun = 0;
+    if (g_hdm_vn && nv >= 64) {     /* an HD model: its indices were checked when it was loaded */
+        SmAdd j = { v, idx, nv, ni / 3 };
+        if (nv >= 1000) gpu_par_small(sm_add_part, &j, 8); else sm_add_part(&j, 0, 1);
+        int q0 = g_sm.nq, t0 = g_sm.nt, n = g_sm.nrun;
+        if (n && g_sm.run[n - 1].q1 == q0 && g_sm.run[n - 1].t1 == t0) { g_sm.run[n - 1].q1 += (int)nv; g_sm.run[n - 1].t1 += (int)(ni / 3); }
+        else if (n < 2048) { g_sm.run[n].q0 = q0; g_sm.run[n].q1 = q0 + (int)nv; g_sm.run[n].t0 = t0; g_sm.run[n].t1 = t0 + (int)(ni / 3); g_sm.nrun++; }
+        g_sm.nq += (int)nv; g_sm.nt += (int)(ni / 3);
+        return;
+    }
     for (uint32_t i = 0; i < nv; i++) memcpy(g_sm.q[g_sm.nq + i], v[i].a[0], 16);
     /* joining an HD model's 19000 vertices in every frame took a third of the game's time (Tower with two: 44 instead of 60 fps) */
     if (g_hdm_vn) memcpy(g_sm.vn[g_sm.nq], g_hdm_vn, (size_t)nv * 12);
@@ -1259,7 +1313,8 @@ typedef struct { int nq, nt, ng, nl; float ox, oy, D[9]; float *o; volatile LONG
 static void sm_group(SmJob *j) {                     /* the groups of vertices at one place */
     int nq = j->nq, ng = 0;
     memset(g_sm.tab, 0xFF, (size_t)g_sm.ntab * 4);
-    for (int i = 0; i < nq; i++) {
+    for (int i = 0, u = 0; i < nq; i++) {
+        if (u < g_sm.nrun && i == g_sm.run[u].q0) { i = g_sm.run[u++].q1 - 1; continue; }     /* sm_places marks them */
         const float *q = g_sm.q[i];
         if (g_sm.vn[i][0] < 1e9f) { g_sm.grp[i] = 0xFFFFFFFFu; continue; }
         uint32_t b[3]; memcpy(b, q, 12);
@@ -1281,6 +1336,7 @@ static void sm_places(const SmJob *j, int i0, int i1) {   /* view space as P() o
         g_sm.P[i][0] = (M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3] * q[3] + ox * w) / g_fx.cam[0];
         g_sm.P[i][1] = (M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7] * q[3] + oy * w) / g_fx.cam[1];
         g_sm.P[i][2] = w;
+        if (g_sm.vn[i][0] < 1e9f) g_sm.grp[i] = 0xFFFFFFFFu;
     }
 }
 static void sm_faces(int t0, int t1) {               /* triangle normals toward the camera, length = area */
@@ -1348,39 +1404,46 @@ static ID3D11ShaderResourceView *fx_smooth(ZSurface *z, const float *c) {
         g_sm.capw = nq * 2;
         g_sm.grp = realloc(g_sm.grp, (size_t)g_sm.capw * 4); g_sm.P = realloc(g_sm.P, (size_t)g_sm.capw * 12);
         g_sm.start = realloc(g_sm.start, ((size_t)g_sm.capw + 1) * 4);
-        g_sm.ntab = 1; while (g_sm.ntab < g_sm.capw * 2) g_sm.ntab <<= 1;
-        g_sm.tab = realloc(g_sm.tab, (size_t)g_sm.ntab * 4);
+        int nt2 = 1024; while (nt2 < g_sm.capw * 2) nt2 <<= 1;
+        g_sm.tab = realloc(g_sm.tab, (size_t)nt2 * 4);
     }
     if (nt > g_sm.capf) { g_sm.capf = nt * 2; g_sm.fn = realloc(g_sm.fn, (size_t)g_sm.capf * 16); g_sm.list = realloc(g_sm.list, (size_t)g_sm.capf * 12); }
     SmJob j = { nq, nt }; j.ox = g_fx.vpo[0] - g_fx.cam[2]; j.oy = g_fx.vpo[1] - g_fx.cam[3];
-    par_run(sm_part1, &j, 9);
-    par_run(sm_part2, &j, 8);
+    {   /* the table only holds what is joined here; HD models bring their normals. Cleared for all of them it was 16 MB in every frame */
+        int nj = nq; for (int u = 0; u < g_sm.nrun; u++) nj -= g_sm.run[u].q1 - g_sm.run[u].q0;
+        g_sm.ntab = 1024; while (g_sm.ntab < nj * 2) g_sm.ntab <<= 1;
+    }
+    par_run(sm_part1, &j, 17);
+    par_run(sm_part2, &j, 16);
     /* the triangles of every group */
     int ng = j.ng;
     memset(g_sm.start, 0, ((size_t)ng + 1) * 4);
-    for (int t = 0; t < nt; t++) { const uint32_t *ti = &g_sm.tri[t * 3]; if (g_sm.grp[ti[0]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) g_sm.start[g_sm.grp[ti[k]] + 1]++; }
+    for (int t = 0, u = 0; t < nt; t++) { if (u < g_sm.nrun && t == g_sm.run[u].t0) { t = g_sm.run[u++].t1 - 1; continue; } const uint32_t *ti = &g_sm.tri[t * 3]; if (g_sm.grp[ti[0]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) g_sm.start[g_sm.grp[ti[k]] + 1]++; }
     for (int g = 0; g < ng; g++) g_sm.start[g + 1] += g_sm.start[g];
     j.nl = (int)g_sm.start[ng];
-    for (int t = nt - 1; t >= 0; t--) if (g_sm.grp[g_sm.tri[t * 3]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) { uint32_t g = g_sm.grp[g_sm.tri[t * 3 + k]]; g_sm.list[g_sm.start[g + 1] - 1] = (uint32_t)t; g_sm.start[g + 1]--; }
+    for (int t = nt - 1, u = g_sm.nrun - 1; t >= 0; t--) if (u >= 0 && t == g_sm.run[u].t1 - 1) t = g_sm.run[u--].t0; else if (g_sm.grp[g_sm.tri[t * 3]] != 0xFFFFFFFFu) for (int k = 0; k < 3; k++) { uint32_t g = g_sm.grp[g_sm.tri[t * 3 + k]]; g_sm.list[g_sm.start[g + 1] - 1] = (uint32_t)t; g_sm.start[g + 1]--; }
     /* start[g + 1] is now the first entry of g; the last group ends at j.nl */
     const float *M = g_sm.M;     /* D: a direction of the vertices' space to that of P */
     for (int k = 0; k < 3; k++) { j.D[k] = (M[k] + j.ox * M[12 + k]) / g_fx.cam[0]; j.D[3 + k] = (M[4 + k] + j.oy * M[12 + k]) / g_fx.cam[1]; j.D[6 + k] = M[12 + k]; }
     int need = nt * 3 * 32;
-    if (need > g_sm.vbcap) {
+    /* four in turn, without DISCARD: for a buffer this large (50 MB with 500 HD models in view) the driver waited 6 ms for a fresh one in every frame */
+    g_sm.vbi = (g_sm.vbi + 1) & 3; g_sm.vb = g_sm.vbs[g_sm.vbi];
+    D3D11_MAP how = D3D11_MAP_WRITE_NO_OVERWRITE;
+    if (need > g_sm.vbcap[g_sm.vbi]) {
         if (g_sm.vb) ID3D11Buffer_Release(g_sm.vb);
-        g_sm.vbcap = need * 2; g_sm.vb = make_buffer((UINT)g_sm.vbcap, D3D11_BIND_VERTEX_BUFFER);
+        g_sm.vbcap[g_sm.vbi] = need + need / 2; g_sm.vb = g_sm.vbs[g_sm.vbi] = make_buffer((UINT)g_sm.vbcap[g_sm.vbi], D3D11_BIND_VERTEX_BUFFER); how = D3D11_MAP_WRITE_DISCARD;
     }
     D3D11_MAPPED_SUBRESOURCE m;
-    if (!g_sm.vb || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_sm.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return NULL;
+    if (!g_sm.vb || FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)g_sm.vb, 0, how, 0, &m))) { g_sm.vbcap[g_sm.vbi] = 0; return NULL; }
     j.o = (float *)m.pData;
-    par_run(sm_part3, &j, 12);
+    par_run(sm_part3, &j, 32);
     int joined = (int)j.joined;
     {   /* GT_SMOOTHCHK=1 (debug): the same again on this thread alone, compared byte for byte */
         static int chk = -1; static uint32_t nc, bad; if (chk < 0) chk = getenv("GT_SMOOTHCHK") != NULL;
         if (chk) {
             size_t sz = (size_t)nt * 96; float *a = malloc(sz), *b = malloc(sz);
             if (a && b) {
-                j.o = a; par_run(sm_part3, &j, 12);
+                j.o = a; par_run(sm_part3, &j, 32);
                 sm_places(&j, 0, nq); sm_faces(0, nt); j.o = b; sm_corners(&j, 0, nt);
                 nc++; bad += memcmp(a, b, sz) != 0;
                 if (nc % 300 == 0) LOG("[fx] smooth check: %u frames, %u differ\n", nc, bad);
@@ -5262,6 +5325,8 @@ static void argb_to_f4(uint32_t c, float *o) {
 
 /* Vertices and indices into the rings: first index for DrawIndexed (base vertex 0: the indices count from the start of the ring), and at, the
  * first vertex. The rings stay open until the held draws are sent (batch_send). */
+typedef struct { char *to; const char *from; size_t n; } CopyJob;
+static void copy_part(void *a, int k, int m) { CopyJob *j = a; size_t x = (j->n * (size_t)k / (size_t)m) & ~(size_t)63, y = k + 1 == m ? j->n : (j->n * (size_t)(k + 1) / (size_t)m) & ~(size_t)63; memcpy(j->to + x, j->from + x, y - x); }
 static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, float gain, UINT *first, INT *at) {
     UINT vbytes = nv * sizeof(KVertex);
     D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
@@ -5273,7 +5338,8 @@ static int geom_push(const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_
         batch.vmap = m.pData; batch.imap = i.pData;
     }
     KVertex *o = (KVertex *)((uint8_t *)batch.vmap + vbuf_pos);
-    if (gain == 1.0f) memcpy(o, v, vbytes);
+    if (gain == 1.0f && nv >= 500) { CopyJob j = { (char *)o, (const char *)v, vbytes }; gpu_par_small(copy_part, &j, 8); }
+    else if (gain == 1.0f) memcpy(o, v, vbytes);
     else for (uint32_t i = 0; i < nv; i++) {
         KVertex t = v[i];
         for (int k = 0; k < 3; k++) t.a[3][k] *= gain;
@@ -7580,6 +7646,9 @@ static void hdm_draw_impl(const uint32_t *kreg, void *tex, void *nrm, void *orm,
     draw_impl(KTOPO_TRIS, v, nv, idx, ni);
     hdm_tex = hdm_nrm = hdm_orm = NULL;
     memcpy(g_kreg, save, sizeof save); g_kreg_gen++;
+}
+void gpu_par_locked(void (*fn)(void *, int, int), void *arg, int parts) {     /* for hdmesh.c */
+    AcquireSRWLockExclusive(&gpu_lock); gpu_par_small(fn, arg, parts); ReleaseSRWLockExclusive(&gpu_lock);
 }
 void gpu_hdm_draw(const uint32_t *kreg, void *tex, void *nrm, void *orm, const KVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni) {
     FT_LOCKED(1, hdm_draw_impl(kreg, tex, nrm, orm, v, nv, idx, ni));

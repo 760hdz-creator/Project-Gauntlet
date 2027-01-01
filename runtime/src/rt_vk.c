@@ -45,6 +45,7 @@ static struct {
     int level, slow;               /* quality steps taken back on a slower GPU (pace) */
     uint32_t nc, nmask; const uint32_t *mask_of[MAX_MASKS];
     uint32_t nv, ni, draws, dropped, frame, glow;
+    float (*vtx)[3]; uint32_t *idx, *cidx, *col; CutTri *ctri;   /* the frame's triangles in plain memory; rt_vk_trace copies them to its slot */
     Shared g, r, wt; int w, h;
     ID3D11RenderTargetView *g_rtv, *w_rtv; ID3D11ShaderResourceView *r_srv, *w_srv;
     int fresh;                     /* the result image is still in the UNDEFINED layout */
@@ -140,6 +141,8 @@ static int init(void) {
             !buf_make(&s->ubo, 1024, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, 1) ||
             !buf_make(&s->stats, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1)) return 0;
     }
+    R.vtx = malloc(MAX_VERTS * 12ull); R.idx = malloc(MAX_IDX * 4ull); R.cidx = malloc(MAX_CUT * 12ull); R.ctri = malloc(MAX_CUT * sizeof(CutTri)); R.col = malloc((MAX_IDX / 3 + MAX_CUT) * 8ull);
+    if (!R.vtx || !R.idx || !R.cidx || !R.ctri || !R.col) return fail("memory for the triangles", 0);
     R.state = 1;
     LOG("[rt] Vulkan ray tracing ready on %s\n", g_vkd.name);
     return 1;
@@ -174,6 +177,53 @@ static int slot_ready(Slot *s) {
     return 1;
 }
 
+void gpu_par_small(void (*fn)(void *, int, int), void *arg, int parts);   /* gpu_d3d11.c: on the helper threads too */
+typedef struct { float (*pt)[3]; const uint32_t *idx; uint32_t *co; const float *dif; int stride; uint32_t nt, emit; float bc[3]; } RtJob;
+typedef struct { float (*pt)[3]; const float *pos; int stride; uint32_t nv; float m[3][4]; } RtVtx;
+static void vtx_part(void *a, int part, int parts) {
+    const RtVtx *j = a; const uint32_t i1 = (uint32_t)((uint64_t)j->nv * (part + 1) / parts);
+    for (uint32_t i = (uint32_t)((uint64_t)j->nv * part / parts); i < i1; i++) {
+        const float *q = (const float *)((const char *)j->pos + (size_t)i * j->stride); float *o = j->pt[i];
+        for (int k = 0; k < 3; k++) o[k] = j->m[k][0] * q[0] + j->m[k][1] * q[1] + j->m[k][2] * q[2] + j->m[k][3];
+    }
+}
+/* The frame's triangles to the slot's buffers (video memory if the card lets the CPU write it), in pieces of a whole number of cache lines. */
+typedef struct { struct { char *to; const char *from; size_t n; } c[6]; } RtCopy;
+static void slot_part(void *a, int part, int parts) {
+    const RtCopy *j = a;
+    for (int i = 0; i < 6; i++) {
+        size_t n = j->c[i].n, x = (n * part / parts) & ~(size_t)63, y = part + 1 == parts ? n : (n * (part + 1) / parts) & ~(size_t)63;
+        if (y > x) memcpy(j->c[i].to + x, j->c[i].from + x, y - x);
+    }
+}
+/* rt_vk_add: the colour and the normal of each triangle */
+static void add_part(void *a, int part, int parts) {
+    const RtJob *j = a; float (*pt)[3] = j->pt; const uint32_t *idx = j->idx; const float *dif = j->dif, *bc = j->bc; const int stride = j->stride;
+    const uint32_t t0 = (uint32_t)((uint64_t)j->nt * part / parts), t1 = (uint32_t)((uint64_t)j->nt * (part + 1) / parts);
+    uint32_t *co = j->co + (size_t)t0 * 2;
+    for (uint32_t i = t0 * 3; i < t1 * 3; i += 3) {
+        uint32_t c = 0;
+        for (int k = 0; k < 3; k++) {
+            float m = 1;
+            if (dif) { m = 0; for (int n = 0; n < 3; n++) m += ((const float *)((const char *)dif + (size_t)idx[i + n] * stride))[k]; m *= 2.0f / 3; }      /* the game's baked light: 0.5 = the texture as it is */
+            float x = bc[k] * (m < 0 ? 0 : m);
+            c |= (uint32_t)(x > 255 ? 255 : x) << (k * 8);
+        }
+        *co++ = c | j->emit << 24;
+        /* the triangle's normal, in the space of the stored vertices with x and y * 512 (they are in pixels * w, so about
+         * that much smaller than z), as an octahedron: 16 bits each */
+        float P[3][3], n[3];
+        for (int j = 0; j < 3; j++) memcpy(P[j], pt[idx[i + j]], sizeof P[j]);
+        for (int j = 0; j < 3; j++) { P[1][j] -= P[0][j]; P[2][j] -= P[0][j]; }
+        n[0] = 512 * (P[1][1] * P[2][2] - P[1][2] * P[2][1]); n[1] = 512 * (P[1][2] * P[2][0] - P[1][0] * P[2][2]); n[2] = P[1][0] * P[2][1] - P[1][1] * P[2][0];
+        float l1 = (n[0] < 0 ? -n[0] : n[0]) + (n[1] < 0 ? -n[1] : n[1]) + (n[2] < 0 ? -n[2] : n[2]);
+        if (!(l1 > 1e-30f)) { n[0] = n[1] = 0; n[2] = 1; l1 = 1; }
+        float ex = n[0] / l1, ey = n[1] / l1;
+        if (n[2] < 0) { float ax = ex < 0 ? -ex : ex, ay = ey < 0 ? -ey : ey; ex = (1 - ay) * (ex < 0 ? -1 : 1); ey = (1 - ax) * (ey < 0 ? -1 : 1); }
+        *co++ = (uint32_t)((ex * 0.5f + 0.5f) * 65535 + 0.5f) | (uint32_t)((ey * 0.5f + 0.5f) * 65535 + 0.5f) << 16;
+    }
+}
+
 void rt_vk_add(const float *M, float ox, float oy, const float *pos, int stride, uint32_t nv, const uint32_t *idx, uint32_t ni, const RtCut *cut,
                const float *dif, uint32_t base, uint32_t emit) {
     if (R.state <= 0) return;
@@ -191,49 +241,22 @@ void rt_vk_add(const float *M, float ox, float oy, const float *pos, int stride,
         if (R.nc + ni / 3 > MAX_CUT) { R.dropped++; return; }
     }
     if (R.nv + nv > MAX_VERTS || R.ni + ni > MAX_IDX) { R.dropped++; return; }
-    float *o = (float *)s->vtx.p + R.nv * 3;
     const float x0 = M[0] + ox * M[12], x1 = M[1] + ox * M[13], x2 = M[2] + ox * M[14], x3 = M[3] + ox * M[15];
     const float y0 = M[4] + oy * M[12], y1 = M[5] + oy * M[13], y2 = M[6] + oy * M[14], y3 = M[7] + oy * M[15];
-    for (uint32_t i = 0; i < nv; i++, o += 3) {
-        const float *q = (const float *)((const char *)pos + (size_t)i * stride);
-        o[0] = x0 * q[0] + x1 * q[1] + x2 * q[2] + x3;
-        o[1] = y0 * q[0] + y1 * q[1] + y2 * q[2] + y3;
-        o[2] = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15];
-    }
-    uint32_t *d = cut ? (uint32_t *)s->cidx.p + R.nc * 3 : (uint32_t *)s->idx.p + R.ni, vb = R.nv;
+    float (*pt)[3] = R.vtx + R.nv;
+    RtVtx vj = { pt, pos, stride, nv, { { x0, x1, x2, x3 }, { y0, y1, y2, y3 }, { M[12], M[13], M[14], M[15] } } };
+    if (nv >= 1000) gpu_par_small(vtx_part, &vj, 8); else vtx_part(&vj, 0, 1);
+    uint32_t *d = cut ? R.cidx + R.nc * 3 : R.idx + R.ni, vb = R.nv;
     R.nv += nv; R.draws++;
     if (cut) ni -= ni % 3;
     for (uint32_t i = 0; i < ni; i++) d[i] = idx[i] + vb;
-    uint32_t *co = (uint32_t *)s->col.p + (cut ? MAX_IDX / 3 + R.nc : R.ni / 3) * 2;  /* rt_light.comp: 0xBBGGRR | light it sends << 24, then its normal */
+    uint32_t *co = R.col + (cut ? MAX_IDX / 3 + R.nc : R.ni / 3) * 2;  /* rt_light.comp: 0xBBGGRR | light it sends << 24, then its normal */
     if (emit) R.glow += ni / 3;
     const float bc[3] = { (float)(base >> 16 & 255), (float)(base >> 8 & 255), (float)(base & 255) };
-    for (uint32_t i = 0; i + 2 < ni; i += 3) {
-        uint32_t c = 0;
-        for (int k = 0; k < 3; k++) {
-            float m = 1;
-            if (dif) { m = 0; for (int j = 0; j < 3; j++) m += ((const float *)((const char *)dif + (size_t)idx[i + j] * stride))[k]; m *= 2.0f / 3; }      /* the game's baked light: 0.5 = the texture as it is */
-            float x = bc[k] * (m < 0 ? 0 : m);
-            c |= (uint32_t)(x > 255 ? 255 : x) << (k * 8);
-        }
-        *co++ = c | emit << 24;
-        /* the triangle's normal, in the space of the stored vertices with x and y * 512 (they are in pixels * w, so about
-         * that much smaller than z), as an octahedron: 16 bits each */
-        float P[3][3], n[3];
-        for (int j = 0; j < 3; j++) {
-            const float *q = (const float *)((const char *)pos + (size_t)idx[i + j] * stride);
-            P[j][0] = x0 * q[0] + x1 * q[1] + x2 * q[2] + x3; P[j][1] = y0 * q[0] + y1 * q[1] + y2 * q[2] + y3;
-            P[j][2] = M[12] * q[0] + M[13] * q[1] + M[14] * q[2] + M[15];
-        }
-        for (int j = 0; j < 3; j++) { P[1][j] -= P[0][j]; P[2][j] -= P[0][j]; }
-        n[0] = 512 * (P[1][1] * P[2][2] - P[1][2] * P[2][1]); n[1] = 512 * (P[1][2] * P[2][0] - P[1][0] * P[2][2]); n[2] = P[1][0] * P[2][1] - P[1][1] * P[2][0];
-        float l1 = (n[0] < 0 ? -n[0] : n[0]) + (n[1] < 0 ? -n[1] : n[1]) + (n[2] < 0 ? -n[2] : n[2]);
-        if (!(l1 > 1e-30f)) { n[0] = n[1] = 0; n[2] = 1; l1 = 1; }
-        float ex = n[0] / l1, ey = n[1] / l1;
-        if (n[2] < 0) { float ax = ex < 0 ? -ex : ex, ay = ey < 0 ? -ey : ey; ex = (1 - ay) * (ex < 0 ? -1 : 1); ey = (1 - ax) * (ey < 0 ? -1 : 1); }
-        *co++ = (uint32_t)((ex * 0.5f + 0.5f) * 65535 + 0.5f) | (uint32_t)((ey * 0.5f + 0.5f) * 65535 + 0.5f) << 16;
-    }
+    RtJob j = { pt, idx, co, dif, stride, ni / 3, emit, { bc[0], bc[1], bc[2] } };
+    if (ni >= 1500) gpu_par_small(add_part, &j, 8); else add_part(&j, 0, 1);
     if (!cut) { R.ni += ni; return; }
-    CutTri *c = (CutTri *)s->ctri.p + R.nc;
+    CutTri *c = R.ctri + R.nc;
     for (uint32_t i = 0; i < ni; i += 3, c++) {
         CutTri t;
         for (int k = 0; k < 3; k++) {
@@ -338,6 +361,12 @@ ID3D11ShaderResourceView *rt_vk_trace(const RtParams *p) {
     u->gi3[0] = (float)p->gi_px; u->gi3[1] = (float)p->gi_py; u->gi3[2] = p->gi_shift; u->gi3[3] = (float)(p->gi_seed & 0xFFFF);
     memset(s->stats.p, 0, 64);
     s->tris = R.ni / 3 + R.nc;
+    {
+        const size_t c0 = MAX_IDX / 3 * 8ull;
+        RtCopy j = {{ { s->vtx.p, (char *)R.vtx, R.nv * 12ull }, { s->idx.p, (char *)R.idx, R.ni * 4ull }, { s->cidx.p, (char *)R.cidx, R.nc * 12ull }, { s->ctri.p, (char *)R.ctri, R.nc * sizeof(CutTri) },
+                      { s->col.p, (char *)R.col, R.ni / 3 * 8ull }, { (char *)s->col.p + c0, (char *)R.col + c0, R.nc * 8ull } }};
+        gpu_par_small(slot_part, &j, 16);
+    }
 
     /* the vertices are (x * w, y * w, w) in guest pixels: the instance matrix is the inverse projection */
     VkAccelerationStructureInstanceKHR in;

@@ -140,7 +140,11 @@ static DWORD WINAPI prof_thread(void *p) {
         ResumeThread(g_main_thread);
         for (int i = -1, m = 0; i < got && m < (getenv("GT_PROFDEEP") ? 40 : 10); i++) {
             uintptr_t v = i < 0 ? cx.Rip : st[i];
-            if (v > base + 0x1000 && v < base + 0x5000000) { fprintf(f, "%llX ", (unsigned long long)(v - base)); m++; } else if (i < 0) fprintf(f, "ext ");
+            if (v > base + 0x1000 && v < base + 0x5000000) { fprintf(f, "%llX ", (unsigned long long)(v - base)); m++; } else if (i < 0) {
+                HMODULE h = NULL; char nm[MAX_PATH] = "", *q;      /* outside the exe: which module */
+                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)v, &h) && h) GetModuleFileNameA(h, nm, sizeof nm);
+                q = strrchr(nm, '\\'); fprintf(f, "ext:%.24s ", q ? q + 1 : "?");
+            }
         }
         fputc('\n', f);
     }

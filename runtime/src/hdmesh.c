@@ -146,6 +146,8 @@ static void twist_setup(Mesh *m) {
     m->tw_root = root; m->tw_lat = la; m->tw_up = up;
 }
 
+#include "hdfar.h"
+
 static DWORD WINAPI load_thread(LPVOID arg) {
     Mesh *m = arg;
     char path[MAX_PATH + 80];
@@ -211,6 +213,7 @@ static DWORD WINAPI load_thread(LPVOID arg) {
             if (m->nrm[t]) LOG("[hdmodel] %s picture %d: normal map%s\n", m->key, t, m->orm[t] ? " and roughness / metal map" : "");
         }
     }
+    if (ok && m->dir != g_dir && m->nb == 1 && m->nl == 2 && make_far(&m->lod[1], &m->lod[2], 0.25f, 0.05f)) m->nl = 3;     /* world items only */
     if (!ok) { LOG("[hdmodel] %s/%s: bad file or no picture, the game's own model is drawn\n", m->dir, m->key); InterlockedExchange(&m->state, -1); hds_model(HDS_MODEL_BAD, m->key); return 0; }
     LOG("[hdmodel] %s: %d bones, %d pictures, %u / %u / %u triangles\n", m->key, m->nb, m->nt, m->lod[0].ni / 3, m->nl > 1 ? m->lod[1].ni / 3 : 0,
         m->nl > 2 ? m->lod[2].ni / 3 : 0);
@@ -804,6 +807,103 @@ static void gait_bend(const Mesh *m, float M[][12], float s[][12], float w) {
     }
 }
 
+void gpu_par_locked(void (*fn)(void *, int, int), void *arg, int parts);
+typedef struct { const Event *e; const HP *h; const HLod *L; float (*M)[12], (*col)[4], (*den)[3], (*sd)[3], (*out_n)[3]; float bias, top; int sway; } SkinJob;
+/* A part of a model's vertices in view space, with their light: on the renderer's helper threads (a frame of the Sky realm has 300 models). */
+static void skin_part(void *a, int part, int parts) {
+    const SkinJob *j_ = a; const Event *e = j_->e; const HP *h = j_->h; const HLod *L = j_->L;
+    float (*M)[12] = j_->M, (*col)[4] = j_->col, (*den)[3] = j_->den, (*sd)[3] = j_->sd, (*out_n)[3] = j_->out_n; const float bias = j_->bias, top = j_->top; const int sway = j_->sway;
+    const uint32_t i0 = (uint32_t)((uint64_t)L->nv * part / parts), i1 = (uint32_t)((uint64_t)L->nv * (part + 1) / parts);
+    for (uint32_t i = i0; i < i1; i++) {
+        const HVert *v = &L->v[i];
+        float p[3] = {0, 0, 0}, c[4] = {0, 0, 0, 0}, vn[3] = {0, 0, 0};
+        for (int k = 0; k < 4; k++) {
+            if (!v->w[k]) continue;
+            int b = v->b[k]; float w = v->w[k] * (1.0f / 255.0f); const float *mm = M[b];
+            p[0] += w * (mm[0] * v->p[0] + mm[1] * v->p[1] + mm[2] * v->p[2] + mm[3]);
+            p[1] += w * (mm[4] * v->p[0] + mm[5] * v->p[1] + mm[6] * v->p[2] + mm[7]);
+            p[2] += w * (mm[8] * v->p[0] + mm[9] * v->p[1] + mm[10] * v->p[2] + mm[11]);
+            for (int j = 0; j < 3; j++) vn[j] += w * (mm[j * 4] * v->n[0] + mm[j * 4 + 1] * v->n[1] + mm[j * 4 + 2] * v->n[2]);
+            if (h->lit[b]) {
+                float d = v->n[0] * h->L[b][0] + v->n[1] * h->L[b][1] + v->n[2] * h->L[b][2];
+                d = d < 0 ? 0 : d > 1 ? 1 : d;
+                for (int ch = 0; ch < 3; ch++) c[ch] += w * col[b][ch] * (den[b][ch] ? (h->A[b][ch] + h->C[b][ch] * d) / den[b][ch] : 1.0f);
+            } else for (int ch = 0; ch < 3; ch++) c[ch] += w * col[b][ch];
+            c[3] += w * col[b][3];
+        }
+        if (e->pl == NPL) {      /* world items: in strong light the game's colour x 2 made gold and food glare; dark places stay as they are */
+            float mx = c[0] > c[1] ? c[0] : c[1]; if (c[2] > mx) mx = c[2];
+            float knee = top * 0.6f; if (mx > knee) { float g = (knee + (top - knee) * (1 - expf(-(mx - knee) / (top - knee)))) / mx; for (int ch = 0; ch < 3; ch++) c[ch] *= g; }
+            for (int ch = 0; ch < 3; ch++) c[ch] *= e->it->tone;
+        }
+        if (sway && L->sway[i]) {
+            float a = L->sway[i] * (1.0f / 255.0f), t = (L->swt ? L->swt[i] : 0) * ((SW_N - 1) / 255.0f);
+            int n0 = (int)t; if (n0 > SW_N - 2) n0 = SW_N - 2;
+            float f = t - n0;
+            for (int j = 0; j < 3; j++) p[j] += a * (sd[n0][j] * (1 - f) + sd[n0 + 1][j] * f);
+        }
+        KVertex *o = &out_v[i];
+        *o = h->tmpl;
+        out_n[i][0] = vn[0]; out_n[i][1] = vn[1]; out_n[i][2] = -vn[2];
+        o->a[0][0] = p[0]; o->a[0][1] = p[1]; o->a[0][2] = -(p[2] - bias); o->a[0][3] = 1;
+        for (int ch = 0; ch < 4; ch++) o->a[3][ch] = c[ch] < 0 ? 0 : c[ch] > 1 ? 1 : c[ch];
+        o->a[9][0] = v->uv[0]; o->a[9][1] = v->uv[1]; o->a[9][2] = 0; o->a[9][3] = 1;
+        if (L->tan) {   /* for the normal map (gen_ps, hdm): normal, tangent and the part's light, all in the rest space */
+            float l[3] = {0, 0, 0}, am = 0;
+            for (int k = 0; k < 4; k++) {
+                int bb = v->b[k]; if (!v->w[k] || !h->lit[bb]) continue;
+                float w = v->w[k] * (1.0f / 255.0f), la = 0.299f * h->A[bb][0] + 0.587f * h->A[bb][1] + 0.114f * h->A[bb][2],
+                      lc = 0.299f * h->C[bb][0] + 0.587f * h->C[bb][1] + 0.114f * h->C[bb][2];
+                if (lc < 1e-3f) continue;
+                l[0] += w * h->L[bb][0]; l[1] += w * h->L[bb][1]; l[2] += w * h->L[bb][2]; am += w * la / lc;
+            }
+            o->a[10][0] = v->n[0]; o->a[10][1] = v->n[1]; o->a[10][2] = v->n[2]; o->a[10][3] = 1;
+            memcpy(o->a[11], L->tan[i], sizeof o->a[11]);
+            o->a[12][0] = l[0]; o->a[12][1] = l[1]; o->a[12][2] = l[2]; o->a[12][3] = am < 0.05f ? 0.05f : am > 8 ? 8 : am;
+        }
+    }
+}
+
+/* The same as skin_part for a world item of one rigid piece (nearly all of them). */
+static float rig_col[258][4]; static float rig_l[4];
+static void rigid_light(const SkinJob *j) {
+    const HP *h = j->h; const float *col = j->col[0], *den = j->den[0], *A = h->A[0], *C = h->C[0]; const float top = j->top, knee = top * 0.6f, tone = j->e->it->tone;
+    for (int i = 0; i <= 256; i++) {
+        float d = (float)i / 256, c[3];
+        for (int k = 0; k < 3; k++) c[k] = h->lit[0] ? col[k] * (den[k] ? (A[k] + C[k] * d) / den[k] : 1.0f) : col[k];
+        float mx = c[0] > c[1] ? c[0] : c[1]; if (c[2] > mx) mx = c[2];
+        float g = mx > knee ? (knee + (top - knee) * (1 - expf(-(mx - knee) / (top - knee)))) / mx : 1;
+        for (int k = 0; k < 3; k++) { float x = c[k] * g * tone; rig_col[i][k] = x < 0 ? 0 : x > 1 ? 1 : x; }
+        rig_col[i][3] = col[3] < 0 ? 0 : col[3] > 1 ? 1 : col[3];
+    }
+    memcpy(rig_col[257], rig_col[256], sizeof rig_col[0]);
+    memset(rig_l, 0, sizeof rig_l);
+    float am = 0, la = 0.299f * A[0] + 0.587f * A[1] + 0.114f * A[2], lc = 0.299f * C[0] + 0.587f * C[1] + 0.114f * C[2];
+    if (h->lit[0] && lc >= 1e-3f) { memcpy(rig_l, h->L[0], 12); am = la / lc; }
+    rig_l[3] = am < 0.05f ? 0.05f : am > 8 ? 8 : am;
+}
+static void rigid_part(void *a, int part, int parts) {
+    const SkinJob *j = a; const HP *h = j->h; const HLod *L = j->L; const float *m = j->M[0], *l = h->L[0]; const float bias = j->bias; float (*out_n)[3] = j->out_n;
+    const uint32_t i0 = (uint32_t)((uint64_t)L->nv * part / parts), i1 = (uint32_t)((uint64_t)L->nv * (part + 1) / parts);
+    const KVertex t = h->tmpl;
+    for (uint32_t i = i0; i < i1; i++) {
+        const HVert *v = &L->v[i]; const float *p = v->p, *n = v->n; KVertex *o = &out_v[i];
+        __builtin_memcpy_inline(o, &t, sizeof t);      /* not a call for each vertex */
+        o->a[0][0] = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3];
+        o->a[0][1] = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
+        o->a[0][2] = -(m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11] - bias); o->a[0][3] = 1;
+        out_n[i][0] = m[0] * n[0] + m[1] * n[1] + m[2] * n[2]; out_n[i][1] = m[4] * n[0] + m[5] * n[1] + m[6] * n[2]; out_n[i][2] = -(m[8] * n[0] + m[9] * n[1] + m[10] * n[2]);
+        float d = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) * 256; d = d > 0 ? d < 256 ? d : 256 : 0;      /* not a number: 0 */
+        int k = (int)d; float f = d - (float)k; const float *c = rig_col[k];
+        for (int x = 0; x < 4; x++) o->a[3][x] = c[x] + (c[4 + x] - c[x]) * f;
+        o->a[9][0] = v->uv[0]; o->a[9][1] = v->uv[1]; o->a[9][2] = 0; o->a[9][3] = 1;
+        if (L->tan) {
+            o->a[10][0] = n[0]; o->a[10][1] = n[1]; o->a[10][2] = n[2]; o->a[10][3] = 1;
+            memcpy(o->a[11], L->tan[i], sizeof o->a[11]); memcpy(o->a[12], rig_l, sizeof rig_l);
+        }
+    }
+}
+
 const float (*g_hdm_vn)[3];
 static void flush(Event *e) {
     HP *h = &hp[e->pl];
@@ -822,8 +922,10 @@ static void flush(Event *e) {
         fl_nd[e->pl] = 0;
     }
     if (!h->pend || !m || m->state != 1 || (!h->have[0] && !h->have[1])) { hp_reset(h); return; }
-    static float it_far = -1; if (it_far < 0) { const char *q = getenv("GT_ITEMLOD"); it_far = q && *q ? (float)atof(q) : 110.0f; }
-    int lod = e->pl == NPL ? fabsf(e->mv[11]) > it_far : g_lod;   /* a world item: the light version far away. It was from 45 units on, where the camera usually is: barrel tops flickered between the two */
+    static float it_far = -1; if (it_far < 0) { const char *q = getenv("GT_ITEMLOD"); it_far = q && *q ? (float)atof(q) : 55.0f; }
+    int lod = g_lod;   /* a world item: the light version from 55 units on (100 pixels at 1440 lines), the far one (hdfar.h) from 88. Both look the same as the full one there. Barrel tops
+                        * once flickered between two versions at 45; that was a ring .01 over the boards in the model itself */
+    if (e->pl == NPL) { float d = fabsf(e->mv[11]); lod = (d > it_far) + (d > it_far * 1.6f); }
     HLod *L = &m->lod[lod < m->nl ? lod : m->nl - 1];
     {   /* GT_HDMDUMP=<n>: every n-th FLUSH, out/hdmdump_<k>.bin: bones, names, rest places, matrices (view space), for tools/hdchar/gamepose.py */
         static int every = -1, cnt, no; if (every < 0) { const char *q = getenv("GT_HDMDUMP"); every = q ? atoi(q) : 0; }
@@ -831,6 +933,18 @@ static void flush(Event *e) {
             char fn[64]; snprintf(fn, sizeof fn, "%s_%03d.bin", getenv("GT_HDMDUMPTO") ? getenv("GT_HDMDUMPTO") : "out/hdmdump", no++);
             FILE *f = fopen(fn, "wb");
             if (f) { fwrite(&m->nb, 4, 1, f); fwrite(m->key, 1, sizeof m->key, f); for (int b = 0; b < m->nb; b++) { fwrite(m->bones[b].name, 1, 16, f); fwrite(m->bones[b].t, 4, 3, f); fwrite(blk[e->blk][b], 4, 12, f); } fclose(f); }
+        }
+    }
+    if (e->pl == NPL) {   /* GT_FRAMELOG=1: how many world items, and how far away */
+        static int lg = -1; if (lg < 0) lg = getenv("GT_FRAMELOG") != NULL;
+        if (lg) {
+            static unsigned f0; static uint32_t n, nv, far_[6]; unsigned f = gt_frame_no(); float d = fabsf(e->mv[11]);
+            n++; nv += L->nv; far_[d < 30 ? 0 : d < 45 ? 1 : d < 60 ? 2 : d < 80 ? 3 : d < 110 ? 4 : 5]++;
+            if (f - f0 >= 300) {
+                double k = 1.0 / (f - f0);
+                LOG("[items] %u frames: %.0f models a frame, %.0f vertices; by distance to 30/45/60/80/110/more: %.0f %.0f %.0f %.0f %.0f %.0f\n", f - f0, n * k, nv * k, far_[0] * k, far_[1] * k, far_[2] * k, far_[3] * k, far_[4] * k, far_[5] * k);
+                f0 = f; n = nv = 0; memset(far_, 0, sizeof far_);
+            }
         }
     }
     h->drawn = 1;
@@ -905,54 +1019,15 @@ static void flush(Event *e) {
     }
     float bias = h->bias, sd[SW_N][3];
     int sway = L->sway && sway_step(h, m, M[m->sway_bone < 0 ? 0 : m->sway_bone], blkv[e->blk], sd);
-    for (uint32_t i = 0; i < L->nv; i++) {
-        const HVert *v = &L->v[i];
-        float p[3] = {0, 0, 0}, c[4] = {0, 0, 0, 0}, vn[3] = {0, 0, 0};
-        for (int k = 0; k < 4; k++) {
-            if (!v->w[k]) continue;
-            int b = v->b[k]; float w = v->w[k] * (1.0f / 255.0f); const float *mm = M[b];
-            p[0] += w * (mm[0] * v->p[0] + mm[1] * v->p[1] + mm[2] * v->p[2] + mm[3]);
-            p[1] += w * (mm[4] * v->p[0] + mm[5] * v->p[1] + mm[6] * v->p[2] + mm[7]);
-            p[2] += w * (mm[8] * v->p[0] + mm[9] * v->p[1] + mm[10] * v->p[2] + mm[11]);
-            for (int j = 0; j < 3; j++) vn[j] += w * (mm[j * 4] * v->n[0] + mm[j * 4 + 1] * v->n[1] + mm[j * 4 + 2] * v->n[2]);
-            if (h->lit[b]) {
-                float d = v->n[0] * h->L[b][0] + v->n[1] * h->L[b][1] + v->n[2] * h->L[b][2];
-                d = d < 0 ? 0 : d > 1 ? 1 : d;
-                for (int ch = 0; ch < 3; ch++) c[ch] += w * col[b][ch] * (den[b][ch] ? (h->A[b][ch] + h->C[b][ch] * d) / den[b][ch] : 1.0f);
-            } else for (int ch = 0; ch < 3; ch++) c[ch] += w * col[b][ch];
-            c[3] += w * col[b][3];
+    {
+        static float top = -1; if (top < 0) { const char *q = getenv("GT_ITEMLIGHT"); top = q && *q ? (float)atof(q) / 100 : 0.40f; }
+        SkinJob j = { e, h, L, M, col, den, sd, out_n, bias, top, sway };
+        void (*fn)(void *, int, int) = skin_part;
+        if (e->pl == NPL && m->nb == 1 && !sway) {        /* one rigid piece: its light only depends on n . l, so 257 steps of it are worked out first */
+            static int chk = -1; if (chk < 0) { const char *q = getenv("GT_ITEMFAST"); chk = !(q && *q == '0'); }
+            if (chk) { rigid_light(&j); fn = rigid_part; }
         }
-        if (e->pl == NPL) {      /* world items: in strong light the game's colour x 2 made gold and food glare; dark places stay as they are */
-            static float top = -1; if (top < 0) { const char *q = getenv("GT_ITEMLIGHT"); top = q && *q ? (float)atof(q) / 100 : 0.40f; }
-            float mx = c[0] > c[1] ? c[0] : c[1]; if (c[2] > mx) mx = c[2];
-            float knee = top * 0.6f; if (mx > knee) { float g = (knee + (top - knee) * (1 - expf(-(mx - knee) / (top - knee)))) / mx; for (int ch = 0; ch < 3; ch++) c[ch] *= g; }
-            for (int ch = 0; ch < 3; ch++) c[ch] *= e->it->tone;
-        }
-        if (sway && L->sway[i]) {
-            float a = L->sway[i] * (1.0f / 255.0f), t = (L->swt ? L->swt[i] : 0) * ((SW_N - 1) / 255.0f);
-            int n0 = (int)t; if (n0 > SW_N - 2) n0 = SW_N - 2;
-            float f = t - n0;
-            for (int j = 0; j < 3; j++) p[j] += a * (sd[n0][j] * (1 - f) + sd[n0 + 1][j] * f);
-        }
-        KVertex *o = &out_v[i];
-        *o = h->tmpl;
-        out_n[i][0] = vn[0]; out_n[i][1] = vn[1]; out_n[i][2] = -vn[2];
-        o->a[0][0] = p[0]; o->a[0][1] = p[1]; o->a[0][2] = -(p[2] - bias); o->a[0][3] = 1;
-        for (int ch = 0; ch < 4; ch++) o->a[3][ch] = c[ch] < 0 ? 0 : c[ch] > 1 ? 1 : c[ch];
-        o->a[9][0] = v->uv[0]; o->a[9][1] = v->uv[1]; o->a[9][2] = 0; o->a[9][3] = 1;
-        if (L->tan) {   /* for the normal map (gen_ps, hdm): normal, tangent and the part's light, all in the rest space */
-            float l[3] = {0, 0, 0}, am = 0;
-            for (int k = 0; k < 4; k++) {
-                int bb = v->b[k]; if (!v->w[k] || !h->lit[bb]) continue;
-                float w = v->w[k] * (1.0f / 255.0f), la = 0.299f * h->A[bb][0] + 0.587f * h->A[bb][1] + 0.114f * h->A[bb][2],
-                      lc = 0.299f * h->C[bb][0] + 0.587f * h->C[bb][1] + 0.114f * h->C[bb][2];
-                if (lc < 1e-3f) continue;
-                l[0] += w * h->L[bb][0]; l[1] += w * h->L[bb][1]; l[2] += w * h->L[bb][2]; am += w * la / lc;
-            }
-            o->a[10][0] = v->n[0]; o->a[10][1] = v->n[1]; o->a[10][2] = v->n[2]; o->a[10][3] = 1;
-            memcpy(o->a[11], L->tan[i], sizeof o->a[11]);
-            o->a[12][0] = l[0]; o->a[12][1] = l[1]; o->a[12][2] = l[2]; o->a[12][3] = am < 0.05f ? 0.05f : am > 8 ? 8 : am;
-        }
+        if (L->nv >= (fn == rigid_part ? 2500u : 400u)) gpu_par_locked(fn, &j, L->nv >= 4000 ? 16 : 8); else fn(&j, 0, 1);
     }
     if (g_log) {
         static int cnt;

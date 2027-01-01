@@ -5856,4 +5856,13 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - Checked: B1 map and the Key banner in the game, fr with the pack, de without; English run lays nothing; all 219 table lines against the pack; all maps on one sheet. NOT seen in the game: the other maps and banners. Linux: hdtex.c compiles, not run.
 
 ## Gothic V2 potion fits its box (2026-12-31)
+- INSTALLED 2026-12-31 with the French and German pictures (old exe = `gauntlet.exe.bak-2026-12-31b`).
 - The flask (40 units) was taller than the inside of its box (105 to 139.5) and covered the top frame. Now 85 % with its magic, centre 122.3, flash 6 % instead of 12 %. Checked at 3440x1440, 130 %, all four kinds. The cut-off potion the user saw was not reproduced; shop and Stats page not seen.
+
+## Frame rate with hundreds of HD items (2026-12-31)
+- Bug report K1, 15.9 fps: 300 to 500 HD items in view (draw distance 200, zoom 130), 600,000 to 1,000,000 vertices a frame, all worked through on one thread (skinning, ray tracing feed, smoothing, upload). Resolution hardly matters there.
+- Same spot, same settings, second monitor at 3440x1440: 120 ms a frame before, about 38 ms after.
+- Done: helper threads that look for work before they sleep (par_job, GT_PAR, default 7 from 16 logical processors on); skin_part / rigid_part (one-piece items: light from a table, GT_ITEMFAST=0 off); rt_vk_add into plain memory, copied by rt_vk_trace; smoothing skips HD runs when it joins vertices, and uses four vertex buffers in turn (DISCARD on a 90 MB buffer waited 6 ms); item detail: light from 55 units (was 110), a far version from 88 (hdfar.h, made at load; GT_ITEMLOD sets the 55).
+- What is left is spread thin (about 0.04 ms per item). Next step would be drawing equal items together.
+- Test: K1 is pad 0B03 and locked: GT_UNLOCK=B03, NOT GT_CRYSTALS=1 (its scroll blocks the exit). out/k1cmp.sh <tag> [KEY=VAL], EXE=<exe in out/>. GT_FRAMELOG=1 now logs "[items] .. models a frame" by distance; GT_PROF names the module of outside samples (out/prof_read2.py). GT_SMOOTHCHK counts as on with any value, also 0.
+- The [stall] lines with dinput8 / hid.dll come only while a level loads (pad enumeration), not in play.

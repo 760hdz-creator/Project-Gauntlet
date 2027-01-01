@@ -1696,12 +1696,24 @@ void x86_hle(X86Context *c, uint32_t va) {
                 for (uint32_t k = 0; keep && k < cnt && k < 64; k++) {
                     uint32_t e = 0xBAF360u + k * 0xF0u, ty = RD32(e + 0x60);
                     if (ty >= 0x18 && ty <= 0x1B && RD32(e + 0x14) && RD32(e + 0xB4) == 0x800u) WR32(e + 0x64, RD32(e + 0x64) | 0x80000000u);
+                    /* The magic of a potion too (StartMagicFX 7BB00 puts its kind, 1 to 4, at +B4; 12756C = the effect of each kind): in a big fight
+                     * it was thrown out like the gas, and a fire spell could not be seen at all. */
+                    uint32_t mk = RD32(e + 0xB4);
+                    if (mk >= 1 && mk <= 4 && ty == RD32(0x12756Cu + mk * 4) && RD32(e + 0x14)) WR32(e + 0x64, RD32(e + 0x64) | 0x80000000u);
                 }
             }
             {   /* GT_FXTEST=1,2,3,4,16,19 (test aid): starts these effects in turn, one every 5 s, beside player 0: 1 to 4 the
                  * magic of a potion (StartMagicFX), 5 to 8 its shield, hex 10 and up a type of StartExplosion (16 explosion, 19 poison
                  * gas), hex 40 and up effect n - 40 of the game's table (5C chest ring, 5E and 5F broken things, 4C 4F 52 55 deaths by an element). */
-                static const char *ft; static int fi, fk; static unsigned fnext;
+                static const char *ft; static int fi, fk; static unsigned fnext, fill;
+                if (fill && gt_frame_no() >= fill) {      /* GT_FXFILL=1: 15 frames later all 64 slots get effects that end after it, as in a big fight */
+                    fill = 0; uint32_t pos = c->esp - 0x100u; memcpy(g_mem + pos, g_mem + 0xBB4F60u + 0x44, 12); WRF32(pos, RDF32(pos) + 14);
+                    for (int k = 0; k < 130; k++) {
+                        X86Context sub = *c; sub.esp = c->esp - 0x400u; uint32_t args[5] = {k & 1 ? 0x5Eu : 0x4Cu, pos, 0, 0, 0x800}; guest_call(&sub, 0x7B0B0, 5, args); if (!k || k == 129) LOG("[fxtest] filler %d: entry %d\n", k, (int)sub.eax);
+                        if (sub.eax < 64) { uint32_t e = 0xBAF360u + sub.eax * 0xF0u; WRF32(e + 0x68, RDF32(0xBEB258u) + 6); }
+                    }
+                    LOG("[fxtest] frame %u: table filled, %u in use\n", gt_frame_no(), RD32(0xBAE838u));
+                }
                 if (!fi) { fi = 1; ft = getenv("GT_FXTEST"); }
                 if (ft && *ft) {
                     if (RD32(0xBD4D60u) != 0x4010u || !RD32(0xBB4F60u + 0xE8)) fnext = gt_frame_no() + 300;
@@ -1720,6 +1732,8 @@ void x86_hle(X86Context *c, uint32_t va) {
                         else if (kind < 0x10) { uint32_t args[5] = {pos, dmg, rad, kind, 0}; guest_call(&sub, 0x7BB00, 5, args); }
                         else { uint32_t args[4] = {pos - 0x30u, dmg, kind, 0}; guest_call(&sub, 0x7B5D0, 4, args); }
                         LOG("[fxtest] frame %u: effect %X, entry %d\n", gt_frame_no(), kind, (int)sub.eax);
+                        if (sub.eax < 64) { uint32_t e = 0xBAF360u + sub.eax * 0xF0u; LOG("[fxtest] type %X flags %08X kind %X table %X\n", RD32(e + 0x60), RD32(e + 0x64), RD32(e + 0xB4), RD32(0x12756Cu + (kind & 7) * 4)); }
+                        if (getenv("GT_FXFILL")) fill = gt_frame_no() + 15;
                     }
                 }
             }

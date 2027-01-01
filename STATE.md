@@ -5830,7 +5830,9 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
   piece of the level does (gore_level_draw: over 12 units). GT_STAINLATE=1 = old rule.
   gore_draw_stains(what) is now two passes: 1 = blood on the floor, before the first flame; 2 = drops in the air and the weather, after the last 3D draw (else monsters cover the rain).
   Checked in B1: pools at the vents, the dragon on screen (biggest draw after the flames 3.6 units), forced rain (GT_WEATHERKIND=1): no LATE line.
-- Fire magic "hard to see" (reporter): NOT reproduced. The same bug cut holes in it where blood lies, that is fixed; its brightness (lum 0.34) is unchanged.
+- Fire magic "hard to see, did I cast at all" (reporter, once or twice): likely the full effect table. StartFX (7AD50) throws out the effect that ends first when all 64 slots are used;
+  the gas was protected, the potion magic was not. Now it is (hle.c, types 23-26 hex, kind 1-4 at +B4; GT_GASKEEP=0 = old). Forced test (GT_FXTEST=1 GT_FXFILL=1): old 0.18 of its life, new 0.99. Not seen in normal play.
+  Not HDR: with their values (paper 240, highlights to 1920) the fire comes out at 800 to 1500 nits; `lum` 0.34 against 0.58 makes no clear difference. Brightness unchanged.
 - The white or gold hero in the pictures is the game's hit flash (have 6 in the log), not a fault.
 - NOT TESTED: HDR, a real turbo combo (the trail was forced with GT_TRAILTEST=1), other classes, levels other than B1 (the D1 route stayed in the Tower), a level that draws its floor late, Linux, Android.
 - Test: out/wizc.sh <tag> <secs> [KEY=VAL] (R=wizr1 | wizp | wizv = route): blue Wizard, level 17, B1. Logs: GT_HDMLOG=1 [hdmflush] [hdmbody], GT_GORELOG=1 "LATE", GT_ITEMLOG=1 [burst].

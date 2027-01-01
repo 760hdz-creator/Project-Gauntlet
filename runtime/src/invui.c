@@ -4255,6 +4255,8 @@ static const RsRow kRsGraphics[] = {
       { "Off", "On" }, { "", "1" }, 0 },
     NUMROW("HDR paper white", "GT_HDRWHITE", "How bright white is with HDR (Auto: as Windows shows SDR)", 80, 500, 0, " nits", NULL),
     { "HDR highlights", "GT_HDRHL", "How far fire, magic and lights go above white", 3, { "Off", "Medium", "Strong" }, { "0", "", "2" }, 1 },
+    { "HDR peak brightness", "GT_HDRPEAK", "The brightest your screen or TV can show. Lower it if bright fire loses its colour or shape (Auto: as the screen says)", 9,
+      { "Auto", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits", "3000 nits", "4000 nits" }, { "", "400", "600", "800", "1000", "1500", "2000", "3000", "4000" }, 0 },
 #endif
     { "FXAA", "GT_FXAA", "Smooths edges (on top of MSAA)", 2, { "Off", "On" }, { "", "1" }, 0 },
     { "CRT scanlines", "GT_CRT", "An old TV look", 2, { "Off", "On" }, { "", "1" }, 0 },

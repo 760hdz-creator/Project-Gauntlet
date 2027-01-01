@@ -448,7 +448,8 @@ Both are for Windows and off by default, under **Recomp Settings > Graphics**.
 | Recomp | Our own. Draws the scene again for every refresh of your screen |
 
 **HDR** makes fire, magic and lights shine brighter than white. Turn on HDR in Windows first. We have not checked it on a real
-HDR screen yet, so tell us how it looks.
+HDR screen yet, so tell us how it looks. It works on TVs too. If bright fire loses its colour or shape, lower
+**HDR peak brightness**: some TVs report more than they can show.
 
 **NVIDIA files:** the launcher downloads DLSS and Reflex from NVIDIA when you pick them.
 

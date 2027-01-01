@@ -5836,3 +5836,6 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - The white or gold hero in the pictures is the game's hit flash (have 6 in the log), not a fault.
 - NOT TESTED: HDR, a real turbo combo (the trail was forced with GT_TRAILTEST=1), other classes, levels other than B1 (the D1 route stayed in the Tower), a level that draws its floor late, Linux, Android.
 - Test: out/wizc.sh <tag> <secs> [KEY=VAL] (R=wizr1 | wizp | wizv = route): blue Wizard, level 17, B1. Logs: GT_HDMLOG=1 [hdmflush] [hdmbody], GT_GORELOG=1 "LATE", GT_ITEMLOG=1 [burst].
+- HDR PEAK BRIGHTNESS: new row in game and launcher (`GT_HDRPEAK`, Auto or 400 to 4000 nits; en, fr, de; recomplauncher.json, README). For TVs that report more than they show. Medium highlights = half way to it.
+  Tested: the row changes the limit live, launcher pages in 3 languages. NOT tested on an HDR screen. An in-game settings change in a test run writes to the repo's own settings.ini: put it back after.
+- INSTALLED 2026-12-31: game exe only (old = `gauntlet.exe.bak-2026-12-31`); the launcher comes with the release. The magic fix and this row are committed, not pushed.

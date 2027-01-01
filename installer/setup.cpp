@@ -53,7 +53,7 @@ static const wchar_t kShortcut[] = L"Project Gauntlet.lnk";
 enum { ID_ISO_EDIT = 200, ID_ISO_BROWSE, ID_DIR_EDIT, ID_DIR_BROWSE, ID_DESKTOP, ID_STARTMENU, ID_INSTALL, ID_PROGRESS,
        ID_STATUS, ID_HD_EDIT, ID_HD_BROWSE, ID_HD_USE, ID_HD_MOVIES, ID_HD_GET, ID_HD_STATUS, ID_HD_ZIP, ID_HDM_EDIT, ID_HDM_BROWSE, ID_HDM_ZIP, ID_HDM_STATUS, ID_HDA_USE, ID_HDA_EDIT, ID_HDA_BROWSE, ID_HDA_STATUS, ID_HDC_USE, ID_HDC_EDIT, ID_HDC_BROWSE, ID_HDC_ZIP, ID_HDC_STATUS, ID_HD_LAST, ID_HD_SUM, ID_HD_WORK, ID_PLAY, ID_UPDATE, ID_UNINSTALL, ID_FULLSCREEN,
        ID_WIDESCREEN, ID_SCALE, ID_MSAA, ID_ANISO, ID_PADS, ID_SHARPEN, ID_FXAA, ID_CRT, ID_CONTROLS, ID_CTL_BACK,
-       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_ITEMS, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_WEATHER, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_PBR, ID_SMOOTH, ID_REFLECT,
+       ID_CTL_DEFAULTS, ID_FPS60, ID_HITFLASH, ID_LOGS, ID_CHEATS, ID_CH_BACK, ID_MONITOR, ID_DRAWDIST, ID_ANDROID, ID_CLASSICINV, ID_GORE, ID_RADAR, ID_HUDTINT, ID_HUDSTYLE, ID_ITEMS, ID_LETTERBOX, ID_LIGHTING, ID_FRAMEGEN, ID_REFLEX, ID_FSR, ID_QUALITY, ID_ZOOM, ID_FOG, ID_WEATHER, ID_BLUR, ID_MOOD, ID_BRIGHT, ID_CONTRAST, ID_COLOR, ID_PG_EFFECTS, ID_HDR, ID_HDRWHITE, ID_HDRHL, ID_HDRPEAK, ID_PBR, ID_SMOOTH, ID_REFLECT,
        ID_SETTINGS, ID_EXIT, ID_PG_DISPLAY, ID_PG_GRAPHICS, ID_PG_GAMEPLAY, ID_PG_HD, ID_PG_TOOLS, ID_HUB_BACK, ID_PG_ONLINE, ID_NET_PLAYERS, ID_NET_HOST, ID_NET_CODE, ID_NET_COPY, ID_NET_STATUS, ID_NET_ADDR, ID_NET_JOIN, ID_NET_PEER, ID_NET_LETIN, ID_NET_STOP, ID_BUGS, ID_STEAM, ID_PADPLAYER, ID_LANG, ID_LANG_ADD, ID_LANG_STATUS, ID_UILANG, ID_ITEMS_GET, ID_ITEMS_ZIP, ID_ITEMS_STATUS, ID_CH0 = 1900, ID_KEY0 = 2000, ID_PADM0 = 2100, ID_BACK0 = 2200 };
 // launcher pages: main and Recomp Settings are menus painted on the art; the others hold controls on a dark panel
 enum { PG_MAIN, PG_CONTROLS, PG_CHEATS, PG_HUB, PG_DISPLAY, PG_GRAPHICS, PG_GAMEPLAY, PG_HD, PG_TOOLS, PG_EFFECTS, PG_ONLINE, PG_COUNT };
@@ -780,6 +780,7 @@ static const Choice kFrameGen[] = {{L"Off (default)", nullptr}, {L"AMD FSR 3 (12
 static const Choice kHdr[] = {{L"Off (default)", nullptr}, {L"On (Windows HDR screens)", L"1"}};
 static const Nums kHdrWhite(80, 500, 0, L" nits", false, nullptr, L"Auto, as Windows (default)");
 static const Choice kHdrHl[] = {{L"Off", L"0"}, {L"Medium (default)", nullptr}, {L"Strong", L"2"}};
+static const Choice kHdrPeak[] = {{L"Auto, as the screen says (default)", nullptr}, {L"400 nits", L"400"}, {L"600 nits", L"600"}, {L"800 nits", L"800"}, {L"1000 nits", L"1000"}, {L"1500 nits", L"1500"}, {L"2000 nits", L"2000"}, {L"3000 nits", L"3000"}, {L"4000 nits", L"4000"}};
 // FSR 1 is for slow cards; FSR 3 (Vulkan) gives the smoothest picture and replaces MSAA
 static const Choice kFsr[] = {{L"Off (default)", nullptr}, {L"FSR 1 Quality", L"1"}, {L"FSR 1 Balanced", L"2"}, {L"FSR 1 Performance (fastest)", L"3"},
                               {L"FSR 3 Native (smoothest)", L"4"}, {L"FSR 3 Quality", L"5"}, {L"FSR 3 Balanced", L"6"}, {L"FSR 3 Performance", L"7"},
@@ -831,7 +832,7 @@ static ComboSetting kCombos[] = {{ID_SCALE, L"GT_SCALE", kScale, 6}, {ID_MSAA, L
                                        {ID_HITFLASH, L"GT_HITFLASH", kHitFlash, 3}, {ID_HUDSTYLE, L"GT_HUDSTYLE", kHudStyle, 3},
                                        {ID_LIGHTING, L"GT_FX", kLighting, 4},
                                        {ID_FRAMEGEN, L"GT_FG", kFrameGen, 3 /* InitMonitors: 4 with an RTX card */}, {ID_REFLEX, L"GT_REFLEX", kReflex, 3},
-                                       {ID_HDR, L"GT_HDR", kHdr, 2}, {ID_HDRWHITE, L"GT_HDRWHITE", kHdrWhite.c.data(), kHdrWhite.n()}, {ID_HDRHL, L"GT_HDRHL", kHdrHl, 3}, {ID_PBR, L"GT_PBR", kPbr, 2}, {ID_SMOOTH, L"GT_SMOOTH", kPbr, 2}, {ID_REFLECT, L"GT_REFLECT", kPbr, 2},
+                                       {ID_HDR, L"GT_HDR", kHdr, 2}, {ID_HDRWHITE, L"GT_HDRWHITE", kHdrWhite.c.data(), kHdrWhite.n()}, {ID_HDRHL, L"GT_HDRHL", kHdrHl, 3}, {ID_HDRPEAK, L"GT_HDRPEAK", kHdrPeak, 9}, {ID_PBR, L"GT_PBR", kPbr, 2}, {ID_SMOOTH, L"GT_SMOOTH", kPbr, 2}, {ID_REFLECT, L"GT_REFLECT", kPbr, 2},
                                        {ID_FSR, L"GT_FSR", kFsr, 11 /* InitMonitors: g_nFsr */}, {ID_ZOOM, L"GT_ZOOM", kZoom.c.data(), kZoom.n()},
                                        {ID_FOG, L"GT_FOG", kFogs, 4}, {ID_WEATHER, L"GT_WEATHER", kWeather, 3}, {ID_BLUR, L"GT_BLUR", kFog, 3}, {ID_MOOD, L"GT_MOOD", kMood, 5},
                                        {ID_BRIGHT, L"GT_BRIGHT", kPercent.c.data(), kPercent.n()}, {ID_CONTRAST, L"GT_CONTRAST", kPercent.c.data(), kPercent.n()}, {ID_COLOR, L"GT_COLOR", kPercent.c.data(), kPercent.n()},
@@ -1821,8 +1822,8 @@ static void BuildArt(int w, int h) {
         text(x, t + 24, g_titleFont, kAccent, L"Graphics");
         text(x, t + 84, g_smallFont, kDim, L"These also change in game: pause, then Recomp Settings.");
         rows({{250, L"HUD style"}, {305, L"Sharpening"}, {355, L"Hit flash"}, {405, L"Frame generation"}, {455, L"HDR"}, {505, L"HDR paper white"},
-              {555, L"HDR highlights"}});
-        if (g_nvidia) rows({{605, L"NVIDIA Reflex"}});
+              {555, L"HDR highlights"}, {605, L"HDR peak brightness"}});
+        if (g_nvidia) rows({{655, L"NVIDIA Reflex"}});
         return;
     }
     if (g_launcher && g_page == PG_EFFECTS) {
@@ -2614,7 +2615,7 @@ static bool LauncherCommand(HWND h, int id, int code) {
         }
         return true;
     case ID_SCALE: case ID_MSAA: case ID_ANISO: case ID_PADS: case ID_SHARPEN: case ID_HUDSTYLE: case ID_HITFLASH: case ID_LIGHTING: case ID_MONITOR: case ID_DRAWDIST:
-    case ID_ZOOM: case ID_FOG: case ID_WEATHER: case ID_BLUR: case ID_MOOD: case ID_BRIGHT: case ID_CONTRAST: case ID_COLOR: case ID_HDR: case ID_HDRWHITE: case ID_HDRHL: case ID_PBR: case ID_SMOOTH: case ID_REFLECT:
+    case ID_ZOOM: case ID_FOG: case ID_WEATHER: case ID_BLUR: case ID_MOOD: case ID_BRIGHT: case ID_CONTRAST: case ID_COLOR: case ID_HDR: case ID_HDRWHITE: case ID_HDRHL: case ID_HDRPEAK: case ID_PBR: case ID_SMOOTH: case ID_REFLECT:
         if (code == CBN_SELCHANGE) { ShowQuality(); SaveSettings(); }
         return true;
     case ID_QUALITY:
@@ -2976,7 +2977,8 @@ static void CreateLauncherControls() {
     MakeCombo(ID_HDR, kHdr, 2, cx, t + 450, cw);
     MakeCombo(ID_HDRWHITE, kHdrWhite.c.data(), kHdrWhite.n(), cx, t + 500, cw);
     MakeCombo(ID_HDRHL, kHdrHl, 3, cx, t + 550, cw);
-    if (g_nvidia) MakeCombo(ID_REFLEX, kReflex, 3, cx, t + 600, cw);   // GT_REFLEX: less input delay when the card is the limit
+    MakeCombo(ID_HDRPEAK, kHdrPeak, 9, cx, t + 600, cw);     // GT_HDRPEAK: a TV can report more than it shows
+    if (g_nvidia) MakeCombo(ID_REFLEX, kReflex, 3, cx, t + 650, cw);   // GT_REFLEX: less input delay when the card is the limit
     back(PG_GRAPHICS);
     // Effects
     MakeCombo(ID_LIGHTING, kLighting, 4, cx, t + 145, cw);

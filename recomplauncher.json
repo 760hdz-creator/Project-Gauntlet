@@ -287,6 +287,22 @@
       "defaults": { "settings/GT_HDRHL": "1" }
     },
     {
+      "id": "hdrpeak", "label": "HDR peak brightness", "group": "Graphics",
+      "help": "The brightest your screen or TV can show. Lower it if bright fire loses its colour or shape. Auto takes what the screen reports.",
+      "choices": [
+        { "label": "Auto", "set": { "settings/GT_HDRPEAK": "0" } },
+        { "label": "400 nits", "set": { "settings/GT_HDRPEAK": "400" } },
+        { "label": "600 nits", "set": { "settings/GT_HDRPEAK": "600" } },
+        { "label": "800 nits", "set": { "settings/GT_HDRPEAK": "800" } },
+        { "label": "1000 nits", "set": { "settings/GT_HDRPEAK": "1000" } },
+        { "label": "1500 nits", "set": { "settings/GT_HDRPEAK": "1500" } },
+        { "label": "2000 nits", "set": { "settings/GT_HDRPEAK": "2000" } },
+        { "label": "3000 nits", "set": { "settings/GT_HDRPEAK": "3000" } },
+        { "label": "4000 nits", "set": { "settings/GT_HDRPEAK": "4000" } }
+      ],
+      "defaults": { "settings/GT_HDRPEAK": "0" }
+    },
+    {
       "id": "fxaa", "label": "FXAA", "group": "Graphics",
       "help": "Smooths the edges that anti-aliasing leaves, a little softer.",
       "choices": [

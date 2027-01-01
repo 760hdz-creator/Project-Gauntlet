@@ -3620,7 +3620,7 @@ static void pc_present(void) {
 
 /* ---------------- HDR (GT_HDR=1; 2 = also on a screen without HDR, for tests) ----------------
  * Settings: GT_HDRWHITE paper white in nits (0 or unset: Windows' own SDR white level for that screen), GT_HDRHL highlights 0 off,
- * 1 medium (default), 2 strong. Only on the DXGI picture: AMD's frame generation and FSR 3 upscaling show through Vulkan, SDR there. */
+ * 1 medium (default), 2 strong, GT_HDRPEAK the screen's peak in nits (0 or unset: what it reports). Only on the DXGI picture: AMD's frame generation and FSR 3 upscaling show through Vulkan, SDR there. */
 static const char *hdr_ps_src =
     "Texture2D tx : register(t0); cbuffer H : register(b0) { float4 h; };\n"   /* x paper / 80, y peak / paper - 1 (0: none), z knee */
     "float4 main(float4 pos:SV_Position, float2 uv:TEXCOORD0) : SV_Target {\n"

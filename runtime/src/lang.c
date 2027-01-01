@@ -131,6 +131,26 @@ uint32_t lang_text(uint32_t a, int lines) {
     return p;
 }
 
+/* For our own HUD: a text of the game in the player's language, in one line, as Latin-1 (out). 0: no translation. */
+int lang_latin1(const char *en, char *out, int size) {
+    static const char kLow[4][6] = { "\xE4\xEB\xEF\xF6\xFC", "\xE1\xE9\xED\xF3\xFA", "\xE0\xE8\xEC\xF2\xF9", "\xE2\xEA\xEE\xF4\xFB" };   /* marks 4 to 7 over a e i o u */
+    if (g_lang_on < 0) lang_init();
+    if (!g_lang_on || g_det || !*en) return 0;
+    LangText *t = find(hash(en), en, 0);
+    if (!t) return 0;
+    int n = 0;
+    for (const uint8_t *s = g_mem + t->one; *s && n < size - 2; s++) {
+        if (*s >= 4 && *s <= 7 && n) {
+            static const char kV[] = "aeiou"; char c = out[n - 1]; const char *v = strchr(kV, c >= 'A' && c <= 'Z' ? c + 32 : c);
+            if (v && *v) out[n - 1] = (char)(kLow[*s - 4][v - kV] - (c >= 'A' && c <= 'Z' ? 32 : 0));
+        } else if (*s == 0x0E) { out[n++] = 's'; out[n++] = 's'; }
+        else if (*s == 0x0F) out[n++] = (char)0xE7;
+        else out[n++] = (char)*s;
+    }
+    out[n] = 0;
+    return 1;
+}
+
 int lang_is_mark(uint32_t ch) { return g_lang_on > 0 && ch >= 4 && ch <= 7; }
 
 /* In the drawing loop of MBDrawTexts (95450), at an accent: esp = its frame, line = the text's record (ebx), font (esi), at = the

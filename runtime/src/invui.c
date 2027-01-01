@@ -1291,6 +1291,7 @@ static unsigned char letter_of(unsigned char ch, int *mark) {
 }
 /* The mark over (cedilla: under) the plain letter: cell = the letter's square on screen (x0, y0, size sz, pixels), adv = its
  * width in cells. The boxes are where the marks' shapes are in their own cells: HUD font (font.png), built-in 8x8 font. */
+static int g_mark_hud;      /* 1: the HUD's own copy of the font (hud_text) */
 static void draw_mark(ID3D11ShaderResourceView *srv, int mark, unsigned char base, float x0, float y0, float sz, float adv,
                       float r, float g, float b, float a) {
     static const struct { char ch; float u0, v0, u1, v1, k, low, cap; } kBox[2][6] = {   /* low, cap: the mark's top over a small letter, a capital */
@@ -1300,7 +1301,7 @@ static void draw_mark(ID3D11ShaderResourceView *srv, int mark, unsigned char bas
         { { 0 }, { '`', 0.25f, 0.0f, 0.625f, 0.375f, 0.66f, 0.0f, -0.27f }, { '`', 0.25f, 0.0f, 0.625f, 0.375f, 0.66f, 0.0f, -0.27f },
           { '^', 0.0f, 0.0f, 0.875f, 0.5f, 0.55f, -0.04f, -0.30f }, { '.', 0.25f, 0.625f, 0.5f, 0.875f, 0.60f, 0.04f, -0.20f },
           { ',', 0.125f, 0.625f, 0.5f, 1.0f, 0.66f, 0.80f, 0.80f } } };
-    int plain = srv != g_tfont;
+    int plain = srv != g_tfont && !g_mark_hud;
     float u0 = kBox[plain][mark].u0, v0 = kBox[plain][mark].v0, u1 = kBox[plain][mark].u1, v1 = kBox[plain][mark].v1, k = kBox[plain][mark].k;
     float w = (u1 - u0) * k, h = (v1 - v0) * k, y = base >= 'a' ? kBox[plain][mark].low : kBox[plain][mark].cap;
     float mid = plain ? 0.40f : adv * 0.5f + 0.03f;   /* the middle of the letter's shape */
@@ -3349,7 +3350,7 @@ static float g_hud_xs = 1.0f;   /* glyph width factor for hud_text (labels and n
 static float hud_text_w(const char *s, float size) {
     float w = 0;
     size *= g_hud_xs;
-    for (; *s; s++) { unsigned char ch = (unsigned char)*s; if (ch < 32 || ch > 127) ch = '?'; w += g_hud.adv[ch - 32] * size; }
+    for (; *s; s++) { int m; w += g_hud.adv[letter_of((unsigned char)*s, &m) - 32] * size; }
     return w;
 }
 
@@ -3357,10 +3358,10 @@ static float hud_text_w(const char *s, float size) {
 static void hud_text_raw(const char *s, float vx, float vy, float size, int align, float r, float g, float b, float a) {
     float x = vx - (align == 1 ? hud_text_w(s, size) * 0.5f : align == 2 ? hud_text_w(s, size) : 0.0f);
     for (; *s; s++) {
-        unsigned char ch = (unsigned char)*s;
-        if (ch < 32 || ch > 127) ch = '?';
+        int mark; unsigned char ch = letter_of((unsigned char)*s, &mark);
         int idx = ch - 32, col = idx % 16, row = idx / 16;
         float px = to_px_x(x), py = to_px_y(vy), sz = to_px_s(size);
+        if (mark) { g_mark_hud = 1; draw_mark(g_hud.font, mark, ch, px, py, sz, g_hud.adv[idx] * g_hud_xs, r, g, b, a); g_mark_hud = 0; }
         push_quad_px(g_hud.font, px, py, px + sz * g_hud_xs, py + sz, col / 16.0f, row / 6.0f, (col + 1) / 16.0f, (row + 1) / 6.0f,
                      r, g, b, a, 0.f, 0.f, 0.f, 0.f);
         x += g_hud.adv[idx] * size * g_hud_xs;
@@ -3639,6 +3640,12 @@ static int box_pick(const char *key, int def) {
     for (int i = 0; i < 6; i++) if (!strcmp(e, k[i])) return i;
     return def;
 }
+/* The HUD's language: the game's (GT_LANG, needs the European disc), else the one of our own pages (GT_UILANG). */
+static int hud_lang(void) {
+    extern const char *lang_code(void);
+    const char *c = lang_code();
+    return c ? (*c == 'f' ? 1 : 2) : g_det ? 0 : ui_lang();
+}
 static void hud_level(const int active[4]) {
     const float cx = HUD_X0 + 802.0f * HUD_U2X, maxw = 160.0f * HUD_U2X, y0 = HUD_Y0;
     static int gen = -1, top, side[2];
@@ -3646,9 +3653,12 @@ static void hud_level(const int active[4]) {
         side[0] = box_pick("GT_HUDLEFT", BOX_RUNES); side[1] = box_pick("GT_HUDRIGHT", BOX_SHARDS); }
     char buf[16];
     if (top && g_hud.lvname[0] && g_hud.lv_epoch == g_level_epoch) {
-        float sz = 22.0f * HUD_K, w = hud_text_w(g_hud.lvname, sz);   /* GitHub #12: 30 was large and distracting */
+        extern int lang_latin1(const char *, char *, int);
+        static char from[40], name[80];                       /* the level's name in the game's language */
+        if (strcmp(from, g_hud.lvname)) { snprintf(from, sizeof from, "%s", g_hud.lvname); if (!lang_latin1(from, name, sizeof name)) snprintf(name, sizeof name, "%s", from); }
+        float sz = 22.0f * HUD_K, w = hud_text_w(name, sz);   /* GitHub #12: 30 was large and distracting */
         if (w > maxw) sz *= maxw / w;
-        hud_text(g_hud.lvname, cx, y0 + 43.0f * HUD_K - sz * 0.52f, sz, 1, 1.00f, 0.88f, 0.66f, 1.0f);
+        hud_text(name, cx, y0 + 43.0f * HUD_K - sz * 0.52f, sz, 1, 1.00f, 0.88f, 0.66f, 1.0f);
     }
     uint32_t runes = 0, shards = 0; int gold = 0;
     for (int port = 0; port < 4; port++) {
@@ -3659,7 +3669,9 @@ static void hud_level(const int active[4]) {
         runes |= RD16(pl + 0xF3A + slot) | RD16(pl + 0x366E);
         shards |= RD16(pl + 0xF38 + slot) | RD16(pl + 0x366C);
     }
-    static const char *kLab[6] = { "", "RUNES", "SHARDS", "KILLS", "TIME", "GOLD" };
+    static const char *const kLabs[3][6] = { { "", "RUNES", "SHARDS", "KILLS", "TIME", "GOLD" }, { "", "RUNES", "TESSONS", "TU\xC9S", "TEMPS", "OR" },
+                                             { "", "RUNEN", "SCHERBEN", "BESIEGT", "ZEIT", "GOLD" } };
+    const char *const *kLab = kLabs[hud_lang()];
     int n = (side[0] != BOX_OFF) + (side[1] != BOX_OFF), k = 0;
     for (int i = 0; i < 2; i++) {
         int what = side[i];
@@ -3673,6 +3685,8 @@ static void hud_level(const int active[4]) {
         default: snprintf(buf, sizeof buf, "%d", gold); break;
         }
         g_hud_xs = 0.60f;                                     /* the GOLD / LEVEL columns' lettering */
+        float lw = hud_text_w(kLab[what], 17.0f * HUD_K), lmax = 78.0f * HUD_U2X;      /* a gap between the two */
+        if (n > 1 && lw > lmax) g_hud_xs *= lmax / lw;
         hud_text(kLab[what], x, y0 + 58.4f * HUD_K, 17.0f * HUD_K, 1, 0.86f, 0.66f, 0.36f, 1.0f);
         float ts = 21.0f * HUD_K; g_hud_xs = 0.78f;
         float w = hud_text_w(buf, ts), mw = (n == 1 ? 150.0f : 84.0f) * HUD_U2X;   /* only what fits in its column */

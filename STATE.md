@@ -5838,4 +5838,8 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - Test: out/wizc.sh <tag> <secs> [KEY=VAL] (R=wizr1 | wizp | wizv = route): blue Wizard, level 17, B1. Logs: GT_HDMLOG=1 [hdmflush] [hdmbody], GT_GORELOG=1 "LATE", GT_ITEMLOG=1 [burst].
 - HDR PEAK BRIGHTNESS: new row in game and launcher (`GT_HDRPEAK`, Auto or 400 to 4000 nits; en, fr, de; recomplauncher.json, README). For TVs that report more than they show. Medium highlights = half way to it.
   Tested: the row changes the limit live, launcher pages in 3 languages. NOT tested on an HDR screen. An in-game settings change in a test run writes to the repo's own settings.ini: put it back after.
-- INSTALLED 2026-12-31: game exe only (old = `gauntlet.exe.bak-2026-12-31`); the launcher comes with the release. The magic fix and this row are committed, not pushed.
+- BUILD TRAP: `tools/build.py runtime` links out/lifted, which was older than lift.py: an exe without the French/German text hooks (4.6 MB smaller) was installed for some minutes. out/lifted is current again
+  (2026-12-31). After a change in lift.py run `tools/relift.sh`. For an exe to install: `python -I out/pal/build.py` (add `lift` after a new lift), which uses out/pal/lifted and the profile like the release, then compare the size with the installed one.
+- CENTRE HUD in French and German (Reddit): level name (`lang_latin1` in lang.c, needs the European disc), RUNES / TESSONS, RUNEN / SCHERBEN, kills, time, gold (GT_LANG, else GT_UILANG). Accents in hud_text. Checked in B1 at 720p and 1440p.
+  Still English, all painted pictures and the same on the European disc: pickup banners (STATIC: Crystal, Fruit, Treasure, Golden Icon, Key...), the parchment maps (MAPS). They would have to be repainted.
+- INSTALLED 2026-12-31: game exe only, built with out/pal/build.py (old = `gauntlet.exe.bak-2026-12-31`); the launcher comes with the release. Everything after 218c866 is committed, not pushed.

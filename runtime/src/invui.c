@@ -3911,19 +3911,20 @@ static void draw_hud_gothic(const int active[4]) {
                 static const float kEl[4][3] = { { 1.00f, 0.36f, 0.08f }, { 0.25f, 0.55f, 1.00f }, { 1.00f, 0.82f, 0.28f }, { 0.35f, 1.00f, 0.18f } };
                 static const float kFps[4] = { 14.0f, 16.0f, 10.0f, 11.0f };
                 const float *q = kEl[st->el], *u = kEl[st->el_used], t = t_anim + 1.7f * (float)port;
-                float cx = ix + 13.0f * k, cy = GY(121.0f), sz = 40.0f * k * (1.0f + 0.12f * fl);
+                const float ks = 0.85f * k;   /* the flask, cork to foot, stays inside the frame of its box, also while it flashes (user); its magic is as much smaller */
+                float cx = ix + 13.0f * k, cy = GY(122.3f), sz = 40.0f * ks * (1.0f + 0.06f * fl);
                 if (n > 0) {
-                    goth_glow(cx, cy + 2.0f * k, (31.0f + 3.0f * sinf(t * 2.6f)) * k, q[0], q[1], q[2], A * (0.60f + 0.14f * sinf(t * 3.7f)));
+                    goth_glow(cx, cy + 2.0f * ks, (31.0f + 3.0f * sinf(t * 2.6f)) * ks, q[0], q[1], q[2], A * (0.60f + 0.14f * sinf(t * 3.7f)));
                     /* fire and acid rise from the foot of the flask, lightning and light are around its belly */
-                    float w = (st->el == 0 ? 64.0f : st->el == 3 ? 62.0f : st->el == 1 ? 54.0f : 66.0f) * k * (1.0f + 0.35f * fl);
-                    float y = st->el == 0 ? cy + 22.0f * k - w : st->el == 3 ? cy + 20.0f * k - w : cy + 3.0f * k - w * 0.5f;
+                    float w = (st->el == 0 ? 64.0f : st->el == 3 ? 62.0f : st->el == 1 ? 54.0f : 66.0f) * ks * (1.0f + 0.35f * fl);
+                    float y = st->el == 0 ? cy + 22.0f * ks - w : st->el == 3 ? cy + 20.0f * ks - w : cy + 3.0f * ks - w * 0.5f;
                     goth_fx(st->el, cx - w * 0.5f, y, w, w, t, kFps[st->el], A);
                 }
                 if (fl > 0) goth_glow(cx, cy, (30.0f + 14.0f * (1.0f - fl)) * k, u[0], u[1], u[2], A * 0.9f * fl);
                 goth_tex(i_pot, cx - sz * 0.5f, cy - sz * 0.5f, sz, sz, 0, c, c, c, A * (n > 0 ? 1.0f : 0.75f));
                 if (n > 0) {   /* the liquid: the same magic, small, over the belly of the flask */
-                    float w = 24.0f * k;
-                    goth_fx(st->el, cx - w * 0.5f, cy + 14.5f * k - w, w, w, t + 0.43f, kFps[st->el] * 0.8f, A * 0.55f);
+                    float w = 24.0f * ks;
+                    goth_fx(st->el, cx - w * 0.5f, cy + 14.5f * ks - w, w, w, t + 0.43f, kFps[st->el] * 0.8f, A * 0.55f);
                 }
                 tx0 = 33.0f;
             } else {

@@ -5854,3 +5854,6 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - hdtex.c: langart_tab.h (219 lines, made by tools/langart/table.py) says which texture gets which part of which patch. art_lay puts it over the pack file; without a pack (or GT_HDTEX=0) over the original enlarged four times. Alpha 128 = solid, as in the packs.
 - Made by tools/langart (letters.py, maps.py, banners.py) from a work folder (out/frart: HD tiles M_*.png, S_*_hd.png, font.png, fonts/ from Google Fonts). Words: the game's own French and German level names and texts.
 - Checked: B1 map and the Key banner in the game, fr with the pack, de without; English run lays nothing; all 219 table lines against the pack; all maps on one sheet. NOT seen in the game: the other maps and banners. Linux: hdtex.c compiles, not run.
+
+## Gothic V2 potion fits its box (2026-12-31)
+- The flask (40 units) was taller than the inside of its box (105 to 139.5) and covered the top frame. Now 85 % with its magic, centre 122.3, flash 6 % instead of 12 %. Checked at 3440x1440, 130 %, all four kinds. The cut-off potion the user saw was not reproduced; shop and Stats page not seen.

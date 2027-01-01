@@ -20,6 +20,9 @@
  * GT_HDLOG=1 logs every lookup, GT_HDDEBUG=1 tints replaced textures magenta.
  * Several files for one TEX0 (palette variants) and no CLUT match: the loader decodes each, box-filters it to the
  * original size and takes the closest one (mean channel difference <= 40), once per TEX0+CLUT.
+ * French and German (GT_LANG): the realm maps and the pick-up banners have English words painted into them. HUDs/<fr|de>
+ * holds see-through patches with the translated words (tools/langart); langart_tab.h says which texture gets which part of
+ * which patch. The loader lays it over the pack's picture, or over the original one enlarged when there is no pack.
  * VRAM budget: GT_HDVRAM=<MB> (default half the adapter VRAM, 512..4096). Past it, textures no cache entry holds are
  * freed oldest first; gpu_d3d11.c drops cache entries idle for 3 s so their views can go.
  */
@@ -39,6 +42,7 @@
 #include "xxhash.h"
 #include "hdtex.h"
 #include "rt.h"
+#include "langart_tab.h"   /* kLangArt: TEX0 hash -> patch */
 
 typedef struct {
     uint64_t tex0, clut;     /* clut 0 = file without a CLUT hash */
@@ -49,6 +53,7 @@ typedef struct {
     uint32_t bytes;          /* VRAM of the loaded texture with its mips */
     uint32_t used;           /* counted in g_vram */
     uint32_t *ref; int rw, rh;   /* pick entry: the original RGBA, to choose among CLUT variants of one TEX0 */
+    int art, grow;           /* art: line of kLangArt + 1 (0 = no patch); grow: no file, enlarge ref (which stays) instead */
 } Entry;
 #define SPARE_ENTS 8192      /* room for pick entries added at run time; ents is not reallocated after the scan */
 static uint64_t g_vram, g_budget;   /* bytes of loaded HD textures, cap (GT_HDVRAM=<MB>) */
@@ -60,6 +65,7 @@ static int *htab; static uint32_t hmask;      /* (tex0, clut, bits) -> entry, op
 static int *t0tab;                             /* (tex0, bits) -> entry or -2 when several files share it */
 static int g_enabled = -1, g_log, g_debug;
 static char g_dir[MAX_PATH];
+static char g_art[MAX_PATH];   /* the folder of the language's patches, "" = English */
 
 static uint64_t mix(uint64_t a, uint64_t b, uint32_t c) {
     uint64_t h = a * 0x9E3779B97F4A7C15ull ^ b * 0xC2B2AE3D27D4EB4Full ^ c;
@@ -172,6 +178,76 @@ out:
     return px;
 }
 #endif
+
+/* ---------------- translated words (kLangArt) ---------------- */
+
+static void art_init(void) {
+    const char *lang_code(void), *l = lang_code(), *o = getenv("GT_HDHUD");
+    if (!l) return;
+    const char *base[3] = { o && *o && strcmp(o, "0") ? o : "HUDs", "HUDs", "../HUDs" };
+    for (int i = 0; i < 3 && !g_art[0]; i++) {
+        char f[MAX_PATH];
+        snprintf(f, sizeof f, "%s\\%s\\map_A.png", base[i], l);
+        if (GetFileAttributesA(f) != INVALID_FILE_ATTRIBUTES) snprintf(g_art, sizeof g_art, "%s\\%s", base[i], l);
+    }
+}
+
+static int art_line(uint64_t tex0, uint32_t bits) {
+    if (!g_art[0] || !tex0) return 0;
+    for (int i = 0; i < (int)(sizeof kLangArt / sizeof *kLangArt); i++)
+        if (kLangArt[i].tex0 == tex0 && kLangArt[i].bits == (bits & 0x3FFF)) return i + 1;
+    return 0;
+}
+
+/* The original picture at four times its size (Catmull-Rom), for the patch to lie on. */
+static uint32_t *enlarge(const uint32_t *src, int w, int h, UINT *pw, UINT *ph) {
+    int W = w * 4, H = h * 4;
+    uint32_t *out = malloc((size_t)W * H * 4);
+    if (!out) return NULL;
+    float k[4][4];
+    for (int i = 0; i < 4; i++) {
+        float t = (i * 2 + 5) / 8.0f; if (t >= 1) t -= 1;   /* pixel centres: 0.625, 0.875, 0.125, 0.375 */
+        k[i][0] = ((-t + 2) * t - 1) * t / 2; k[i][1] = ((3 * t - 5) * t * t + 2) / 2;
+        k[i][2] = ((-3 * t + 4) * t + 1) * t / 2; k[i][3] = (t - 1) * t * t / 2;
+    }
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int sx = (x + 2) / 4 - 1, sy = (y + 2) / 4 - 1;
+            float c[4] = {0};
+            for (int j = 0; j < 4; j++)
+                for (int i = 0; i < 4; i++) {
+                    int px = sx + i - 1, py = sy + j - 1;
+                    px = px < 0 ? 0 : px >= w ? w - 1 : px; py = py < 0 ? 0 : py >= h ? h - 1 : py;
+                    float f = k[x & 3][i] * k[y & 3][j];
+                    uint32_t q = src[py * w + px];
+                    for (int n = 0; n < 4; n++) c[n] += f * (float)(q >> (n * 8) & 255);
+                }
+            uint32_t o = 0;
+            for (int n = 0; n < 4; n++) o |= (uint32_t)(c[n] <= 0 ? 0 : c[n] >= 255 ? 255 : c[n] + 0.5f) << (n * 8);
+            out[y * W + x] = o;
+        }
+    *pw = (UINT)W; *ph = (UINT)H;
+    return out;
+}
+
+/* Lays the language's patch over a picture of w x h. The colour changes, the picture's own alpha stays. */
+static void art_lay(uint32_t *px, UINT w, UINT h, int line) {
+    const LangArt *a = &kLangArt[line];
+    char f[MAX_PATH + 32];
+    snprintf(f, sizeof f, "%s\\%s.png", g_art, a->file);
+    UINT pw = 0, ph = 0, aw = 4u << (a->bits >> 6 & 15), ah = 4u << (a->bits >> 10 & 15);
+    uint32_t *p = decode_png(f, &pw, &ph);
+    if (!p || a->x + aw > pw || a->y + ah > ph) { LOG("[hdtex] %s: %s\n", f, p ? "wrong size" : "cannot read"); free(p); return; }
+    for (UINT y = 0; y < h; y++)
+        for (UINT x = 0; x < w; x++) {
+            uint32_t q = p[(size_t)(a->y + y * ah / h) * pw + a->x + x * aw / w], al = q >> 24, c = px[(size_t)y * w + x], o = c & 0xFF000000u;
+            if (!al) continue;
+            for (int s = 0; s < 24; s += 8) o |= (((q >> s & 255) * al + (c >> s & 255) * (255 - al) + 127) / 255) << s;
+            px[(size_t)y * w + x] = o;
+        }
+    free(p);
+    if (g_log) LOG("[hdtex] %s laid over a %ux%u picture\n", f, w, h);
+}
 
 /* Mean per-channel difference (0..255) between an HD image box-filtered down to rw x rh and the original.
  * Colour counts only where the original is visible. */
@@ -299,16 +375,17 @@ static DWORD WINAPI loader_thread(LPVOID unused) {
             if (id < 0) continue;
             Entry *e = &ents[id];
             DWORD t0 = GetTickCount();
-            if (e->ref) {   /* decided once; the entry then loads like any other */
+            if (e->ref && !e->grow) {   /* decided once; the entry then loads like any other */
                 int ok = pick(e);
                 free(e->ref); e->ref = NULL;
                 if (!ok) { if (g_log) LOG("[hdtex] pick %016llx: no close variant\n", (unsigned long long)e->tex0);
                            InterlockedExchange(&e->state, 3); continue; }
             }
             UINT w, h;
-            uint32_t *px = decode_png(pool + e->path, &w, &h);
+            uint32_t *px = e->grow ? enlarge(e->ref, e->rw, e->rh, &w, &h) : decode_png(pool + e->path, &w, &h);
+            if (px && e->art) art_lay(px, w, h, e->art - 1);
             e->srv = px ? upload(px, w, h, &e->bytes) : NULL;
-            if (g_log) LOG("[hdtex] load %s: %s (%lu ms)\n", pool + e->path, e->srv ? "ok" : "FAILED", GetTickCount() - t0);
+            if (g_log) LOG("[hdtex] load %s: %s (%lu ms)\n", e->grow ? "original" : pool + e->path, e->srv ? "ok" : "FAILED", GetTickCount() - t0);
             InterlockedExchange(&e->state, e->srv ? 2 : 3);
             static volatile LONG done;
             LONG d = InterlockedIncrement(&done);
@@ -323,10 +400,12 @@ int hdtex_enabled(void) {
     const char *env = getenv("GT_HDTEX");
     g_log = getenv("GT_HDLOG") && *getenv("GT_HDLOG") == '1';
     g_debug = getenv("GT_HDDEBUG") && *getenv("GT_HDDEBUG") == '1';
-    if (env && !strcmp(env, "0")) return 0;
+    int off = env && !strcmp(env, "0");
+    art_init();
+    if (off && !g_art[0]) return 0;
     snprintf(g_dir, sizeof g_dir, "%s", env && *env ? env : "textures");
     DWORD t0 = GetTickCount();
-    {   /* several folders, separated by ';': scanned in order, the first file for a key wins (a redraw layer first,
+    if (!off) {   /* several folders, separated by ';': scanned in order, the first file for a key wins (a redraw layer first,
          * then the full pack under it) */
         char tmp[MAX_PATH];
         snprintf(tmp, sizeof tmp, "%s", g_dir);
@@ -335,7 +414,7 @@ int hdtex_enabled(void) {
             if (*d) scan(d);
         }
     }
-    if (!n_ents) { if (env) LOG("[hdtex] no PNG files in %s\n", g_dir); return 0; }
+    if (!n_ents && !g_art[0]) { if (env) LOG("[hdtex] no PNG files in %s\n", g_dir); return 0; }
     n_pack = n_ents;
     cap_ents = n_ents + SPARE_ENTS;
     ents = realloc(ents, sizeof *ents * cap_ents);
@@ -456,9 +535,27 @@ int hdtex_find(const uint8_t *idx, int w, int h, const uint32_t *pal, uint32_t p
         id = n_ents++;
         how = "pick";
     }
+    for (int k = 0, a; k < 2; k++) {   /* a picture with words in it: the translated ones go over it (the loader: art_lay) */
+        if (!(a = art_line(k ? t4 : t8, (k ? 0x14 : 0x13) | size_bits))) continue;
+        if (id < 0 && n_ents < cap_ents) {   /* no pack file: the original, enlarged */
+            Entry *e = &ents[n_ents];
+            memset(e, 0, sizeof *e);
+            e->tex0 = k ? t4 : t8; e->clut = k ? c4 : c8; e->bits = (k ? 0x14 : 0x13) | size_bits; e->grow = 1;
+            e->ref = malloc((size_t)w * h * 4); e->rw = w; e->rh = h;
+            for (int i = 0, n = w * h; i < n; i++) {
+                uint32_t q = pal[idx[i] < pal_len ? idx[i] : 0];
+                e->ref[i] = (q >> 16 & 255) | (q & 0xFF00) | (q & 255) << 16 | (q & 0xFF000000u);
+            }
+            *probe(htab, e->tex0, e->clut, e->bits, 0) = n_ents;
+            id = n_ents++;
+            how = "words";
+        }
+        if (id >= 0 && !ents[id].art) ents[id].art = a;   /* set before hdtex_get queues it */
+        break;
+    }
     if (g_log) LOG("[hdtex] %dx%d pal %u: t8 %llx t4 %llx clut %llx/%llx -> %s %s\n", w, h, pal_len,
                    (unsigned long long)t8, (unsigned long long)t4, (unsigned long long)c8, (unsigned long long)c4, how,
-                   id >= 0 && !ents[id].ref ? pool + ents[id].path : "");
+                   id >= 0 && !ents[id].ref && !ents[id].grow ? pool + ents[id].path : "");
     return id;
 }
 
@@ -529,7 +626,7 @@ int hdtex_over_budget(void) { return g_enabled == 1 && g_budget && g_vram > g_bu
 void hdtex_trim(ID3D11Device *dev) { if (g_enabled == 1) budget_trim(dev, -1); }
 
 const char *hdtex_path(int id) {   /* the replacement file of an entry (logs) */
-    return id >= 0 && id < n_ents && pool ? pool + ents[id].path : "";
+    return id >= 0 && id < n_ents && ents[id].grow ? "original" : id >= 0 && id < n_ents && pool ? pool + ents[id].path : "";
 }
 
 ID3D11ShaderResourceView *hdtex_get(ID3D11Device *dev, int id) {

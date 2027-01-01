@@ -281,7 +281,7 @@ disc for the game itself.
 
 1. Drop the disc's `.iso` on the launcher window. Or open **Recomp Settings > Gameplay**, click **Add from a European disc**
    and pick the `.iso`. Unpack a `.7z` or `.zip` first. Only the French and German voices, movies and texts are copied, about 160 MB.
-2. Set **Game voices and text** to French or German.
+2. Set **Game voices and text** to French or German. The realm maps and the pick-up banners are then in that language too, with or without the HD textures.
 
 **The launcher and the Recomp Settings page** need no disc: click **Language** at the top right of the launcher's front page to
 switch between English, French and German. English is the default. The Recomp Settings page in the game uses the same language from

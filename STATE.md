@@ -5848,3 +5848,9 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - Small drops around a pool flickered when the camera moved: stain_ps_src hashes the seed (sin * 43758), and the seed is interpolated, so its rounding error moved the drops from pixel to pixel. Now rounded to 1/64 in the shader, spot seeds are whole 64ths. Checked: same route old/new, drops round and in place.
 - HDR, full screen, main screen: screen reports peak 400, Windows SDR white 320, so Auto leaves highlights only up to 360 nits. Works as written, little room.
 - The game is DPI aware now (main.c dpi_real_pixels, GT_DPI=0 = old): before, a 3840x2160 screen at 150 % was 2560x1440 for it and Windows stretched the picture. Checked on the 3440x1440 screen at 125 % (was 2752x1152), full screen and window; 60 fps in the Tower at 1344 lines without upscaling. Not yet run on the 4K screen itself.
+
+## French and German maps and banners (2026-12-31)
+- The 51 realm maps and 15 pick-up banners (Fruit is the same word in French) have translated words when GT_LANG is fr or de. Patches with only the changed parts: assets/HUDs/<fr|de>/map_<realm>.png, ban_<STATIC number>.png (the HUDs folder is already in both packages and copied by gt_build.py).
+- hdtex.c: langart_tab.h (219 lines, made by tools/langart/table.py) says which texture gets which part of which patch. art_lay puts it over the pack file; without a pack (or GT_HDTEX=0) over the original enlarged four times. Alpha 128 = solid, as in the packs.
+- Made by tools/langart (letters.py, maps.py, banners.py) from a work folder (out/frart: HD tiles M_*.png, S_*_hd.png, font.png, fonts/ from Google Fonts). Words: the game's own French and German level names and texts.
+- Checked: B1 map and the Key banner in the game, fr with the pack, de without; English run lays nothing; all 219 table lines against the pack; all maps on one sheet. NOT seen in the game: the other maps and banners. Linux: hdtex.c compiles, not run.

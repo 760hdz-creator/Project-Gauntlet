@@ -218,6 +218,8 @@ static DWORD WINAPI window_thread(LPVOID ev) {
     if (mp.found) { x = mp.pick.left + 32; y = mp.pick.top + 32; }
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Gauntlet Dark Legacy (recomp)", WS_OVERLAPPEDWINDOW,
                              x, y, r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
+    { RECT w, c; GetWindowRect(g_hwnd, &w); GetClientRect(g_hwnd, &c);   /* the frame is as thick as this monitor's scaling makes it */
+      if (c.right != ww || c.bottom != wh) SetWindowPos(g_hwnd, NULL, 0, 0, w.right - w.left + ww - c.right, w.bottom - w.top + wh - c.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); }
     if (dev_run) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     else { ShowWindow(g_hwnd, SW_SHOW); SetForegroundWindow(g_hwnd); }
     if (getenv("GT_FULLSCREEN") && *getenv("GT_FULLSCREEN") == '1') toggle_fullscreen(g_hwnd);

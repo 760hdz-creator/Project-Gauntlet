@@ -5847,4 +5847,4 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 ## Blood drops flicker, HDR on the main screen (2026-12-31)
 - Small drops around a pool flickered when the camera moved: stain_ps_src hashes the seed (sin * 43758), and the seed is interpolated, so its rounding error moved the drops from pixel to pixel. Now rounded to 1/64 in the shader, spot seeds are whole 64ths. Checked: same route old/new, drops round and in place.
 - HDR, full screen, main screen: screen reports peak 400, Windows SDR white 320, so Auto leaves highlights only up to 360 nits. Works as written, little room.
-- Found, not changed: the game is not DPI aware. On a 3840x2160 screen at 150 % Windows gives it 2560x1440 and stretches the picture.
+- The game is DPI aware now (main.c dpi_real_pixels, GT_DPI=0 = old): before, a 3840x2160 screen at 150 % was 2560x1440 for it and Windows stretched the picture. Checked on the 3440x1440 screen at 125 % (was 2752x1152), full screen and window; 60 fps in the Tower at 1344 lines without upscaling. Not yet run on the 4K screen itself.

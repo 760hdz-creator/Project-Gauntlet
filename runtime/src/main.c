@@ -387,6 +387,19 @@ void gt_quit_game(void) {
     ExitProcess(0);
 }
 
+#ifdef _WIN32
+/* The screen's real pixels. Without this a 3840 x 2160 screen at 150 % is 2560 x 1440 for the game and Windows stretches the
+ * picture. Before the first window. Looked up by name: Windows before 10 1703 has only the older call. GT_DPI=0: as it was. */
+static void dpi_real_pixels(void) {
+    const char *e = getenv("GT_DPI");
+    if (e && *e == '0') return;
+    HMODULE u = GetModuleHandleA("user32.dll");
+    BOOL (WINAPI *ctx)(HANDLE) = (BOOL (WINAPI *)(HANDLE))(void *)GetProcAddress(u, "SetProcessDpiAwarenessContext");
+    BOOL (WINAPI *old)(void) = (BOOL (WINAPI *)(void))(void *)GetProcAddress(u, "SetProcessDPIAware");
+    if (!(ctx && ctx((HANDLE)(LONG_PTR)-4)) && old) old();   /* -4: per monitor, version 2 */
+}
+#endif
+
 int main(int argc, char **argv) {
     const char *xbe = argc > 1 ? argv[1] : "game/Default.xbe";
 #ifdef _WIN32
@@ -409,6 +422,9 @@ int main(int argc, char **argv) {
     linux_set_argv(argv);
 #endif
     load_settings();
+#ifdef _WIN32
+    dpi_real_pixels();
+#endif
     { void det_init(void); void net_init(void); net_init(); det_init(); }   /* netplay turns deterministic mode on */
 #ifdef __ANDROID__
     setenv("GT_SCALE", "3", 0);   /* phone defaults (settings.ini in the files folder overrides) */

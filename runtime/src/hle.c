@@ -1312,21 +1312,41 @@ static void gt_prefs_poll(void) {
     }
 }
 
+/* GT_CRYSTALS=1 (cheat): every hero in the game gets all crystals (types 1 to 8, maximum at 129B0C) and all fangs,
+ * feathers and claws (129E38). Called when a gate asks (863D0, 86740) and when a count is shown (86390): the gates read the count words themselves, so filling only what is
+ * shown left them shut. */
+void gt_crystals(void) {
+    static int cheat = -1, cgen; extern int g_rs_gen;
+    if (cheat < 0 || cgen != g_rs_gen) { cgen = g_rs_gen; const char *e = getenv("GT_CRYSTALS"); cheat = e ? atoi(e) : 0; }
+    if (!cheat) return;
+    for (uint32_t i = 0; i < 4; i++) {
+        uint32_t p = 0xBB4F60u + i * 0x6140u, slot = RD32(p + 0xC);
+        if (!RD32(p + 0xE8) || slot > 0xFFu) continue;   /* +E8 = 0: nobody plays here */
+        for (uint32_t t = 1; t <= 8; t++) {
+            uint32_t w = p + 0xF52u + (slot * 0x12Au + t) * 2u;
+            int v = (int16_t)RD16(w), max = (int)RD32(0x129B0Cu + t * 4u);
+            if (v >= 0 && v < max) { WR16(w, (uint16_t)max); LOG("[cheat] P%u: crystals of colour %u: %d -> %d\n", i + 1, t, v, max); }
+        }
+        for (uint32_t t = 0; t <= 2; t++) {   /* fangs, feathers, claws: four more gates of the Tower */
+            uint32_t w = p + 0xF4Cu + (slot * 0x12Au + t) * 2u;
+            int v = (int16_t)RD16(w), max = (int)RD32(0x129E38u + t * 4u);
+            if (v >= 0 && v < max) { WR16(w, (uint16_t)max); LOG("[cheat] P%u: gate item %u: %d -> %d\n", i + 1, t, v, max); }
+        }
+    }
+}
+
 void x86_hle(X86Context *c, uint32_t va) {
     sched_maybe_yield();
     switch (va) {
     case 0x86390: { /* int PlayerNumCrystals(int player, int type), cdecl (TOWER.OBJ).
                      * Players at 0xBB4F60 (stride 0x6140); count words at +0xF52 indexed by save slot [+0xC] * 0x12A
                      * + type; a negative count means "has all" (the per-type maximum at 0x129B0C).
-                     * GT_CRYSTALS=1 (test cheat) sets each queried count to the maximum, which opens the Tower gates
-                     * (PlayerHasAllCrystals 863D0 reads the same words). */
-        static int cheat = -1, cgen; extern int g_rs_gen;
-        if (cheat < 0 || cgen != g_rs_gen) { cgen = g_rs_gen; const char *e = getenv("GT_CRYSTALS"); cheat = e ? atoi(e) : 0; }
+                     * The cheat GT_CRYSTALS: gt_crystals above. */
+        gt_crystals();
         uint32_t p = 0xBB4F60 + ARG(0) * 0x6140, type = ARG(1);
         uint32_t w = p + 0xF52 + (RD32(p + 0xC) * 0x12A + type) * 2;
         int max = (int)RD32(0x129B0C + type * 4);
         int v = (int16_t)RD16(w);
-        if (cheat && v >= 0 && v < max) WR16(w, (uint16_t)(v = max));
         if (v < 0) v = max;
         c->eax = (uint32_t)v;
         c->esp += 4;

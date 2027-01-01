@@ -1429,6 +1429,10 @@ SOURCE_PATCHES += [
     (0x64890, "L_00064936:;\n", "L_00064936:;\n    { extern void gt_fam_setup(X86Context *, uint32_t); gt_fam_setup(c, esp); }\n", 1),
     # load_player (65A10), after its InitPlayerMissiles call (levels only: the Tower keeps what was there); esi = the player
     (0x65A10, "L_00065AEE:;\n", "L_00065AEE:;\n    { extern void gt_fam_init(X86Context *, uint32_t, uint32_t); gt_fam_init(c, esp, esi); }\n", 1),
+    # PlayerHasAllCrystals (every gate asks it when it is touched): the cheat GT_CRYSTALS fills the counts first (hle.c)
+    # and AnyPlayerHasAllGargItems (the gates for fangs, feathers and claws)
+    (0x86740, "L_00086740:;\n", "L_00086740:;\n    { extern void gt_crystals(void); gt_crystals(); }\n", 1),
+    (0x863D0, "L_000863D0:;\n", "L_000863D0:;\n    { extern void gt_crystals(void); gt_crystals(); }\n", 1),
     # PlayerProcessFamiliar: where the animal flies (class data +164) comes from the animal's class, not from the hero's
     (0x63200, "0xBB4EE0u", "0xBFD5C0u", 11),
     (0x63200, "L_00063200:;\n", "L_00063200:;\n    { extern void gt_fam_data(uint32_t); gt_fam_data(RD32(esp + 4u)); }\n", 1),

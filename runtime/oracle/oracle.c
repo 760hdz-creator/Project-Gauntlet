@@ -43,6 +43,7 @@ void gt_fam_texmods(X86Context *c, uint32_t e, uint32_t p, int on) { (void)c; (v
 uint32_t gt_item_players(uint32_t n, uint32_t item) { (void)item; return n; }
 uint32_t gt_shop_rows(uint32_t table) { return table; }
 void gt_speed_merge(uint32_t p) { (void)p; }
+void gt_crystals(void) { }
 void gt_spell(uint32_t a, uint32_t b) { (void)a; (void)b; }
 int gt_verts(uint32_t e, uint32_t n) { (void)e; (void)n; return 0; }   /* the oracle runs the original drawing code */
 void gt_verts_done(void) {}

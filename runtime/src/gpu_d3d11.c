@@ -2694,7 +2694,7 @@ void gpu_gore_drops(const float p[3], float floor_y, const float dir[2], float s
         float a = gore_rnd() * 6.2832f, out = (0.5f + 1.3f * gore_rnd()) * s, push = (0.4f + 1.5f * gore_rnd()) * s, up = (1.0f + 2.2f * gore_rnd()) * s;
         for (int c = 0; c < 3; c++) g_drop[k].p[c] = p[c];
         g_drop[k].v[0] = cosf(a) * out + dir[0] * push; g_drop[k].v[1] = up; g_drop[k].v[2] = sinf(a) * out + dir[1] * push;
-        g_drop[k].floor = floor_y; g_drop[k].fresh = 1; g_drop[k].gone = 0; g_drop[k].fluid = fluid; g_drop[k].seed = gore_rnd() * 27.0f;
+        g_drop[k].floor = floor_y; g_drop[k].fresh = 1; g_drop[k].gone = 0; g_drop[k].fluid = fluid; g_drop[k].seed = floorf(gore_rnd() * 1728.0f) / 64.0f;   /* whole 64ths: stain_ps_src rounds to them */
         g_drop[k].size = (0.022f + 0.04f * gore_rnd() * gore_rnd()) * s;
         float h = p[1] - floor_y; if (h < 0.05f) h = 0.05f;
         g_drop[k].t0 = g_gore_t; g_drop[k].land = g_gore_t + (up + sqrtf(up * up + 2 * GORE_G * h)) / GORE_G;
@@ -2746,6 +2746,8 @@ static const char *stain_ps_src =
     "    float m = smoothstep(w, w * 0.55, abs(u.y)) * step(0.02, w);\n"
     "    float g = smoothstep(0.22, 0, length(u - float2(0.40, -0.30)));\n"
     "    return float4(i.d.rgb * (0.75 + 0.5 * w) + 0.22 * g, m * i.d.a * 0.95); }\n"
+    /* the seed comes interpolated: its rounding error, times 43758 in h(), tore the small drops apart and made them flicker when the camera moved */
+    "  sd = round(sd * 64) / 64;\n"
     "  bool spot = i.t0.w > 0.5; float r = puddle(u, sd, spot ? 0.7 : 1), m = smoothstep(1, spot ? 0.75 : 0.92, r);\n"
     "  int nd = spot ? 1 : 6;\n"
     "  for (int k = 0; k < nd; k++) {\n"                                     /* drops thrown out of the pool */

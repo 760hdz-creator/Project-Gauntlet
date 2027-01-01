@@ -5843,3 +5843,8 @@ Tools: out/lanhost.py (host; cmp <tag> compares), out/laptop_send/run_guest.ps1 
 - CENTRE HUD in French and German (Reddit): level name (`lang_latin1` in lang.c, needs the European disc), RUNES / TESSONS, RUNEN / SCHERBEN, kills, time, gold (GT_LANG, else GT_UILANG). Accents in hud_text. Checked in B1 at 720p and 1440p.
   Still English, all painted pictures and the same on the European disc: pickup banners (STATIC: Crystal, Fruit, Treasure, Golden Icon, Key...), the parchment maps (MAPS). They would have to be repainted.
 - INSTALLED 2026-12-31: game exe only, built with out/pal/build.py (old = `gauntlet.exe.bak-2026-12-31`); the launcher comes with the release. Everything after 218c866 is committed, not pushed.
+
+## Blood drops flicker, HDR on the main screen (2026-12-31)
+- Small drops around a pool flickered when the camera moved: stain_ps_src hashes the seed (sin * 43758), and the seed is interpolated, so its rounding error moved the drops from pixel to pixel. Now rounded to 1/64 in the shader, spot seeds are whole 64ths. Checked: same route old/new, drops round and in place.
+- HDR, full screen, main screen: screen reports peak 400, Windows SDR white 320, so Auto leaves highlights only up to 360 nits. Works as written, little room.
+- Found, not changed: the game is not DPI aware. On a 3840x2160 screen at 150 % Windows gives it 2560x1440 and stretches the picture.
